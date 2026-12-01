@@ -41,12 +41,25 @@ def verify(package_path):
                         if file.is_file() and not file.is_relative_to(ROOT / 'src/task-horizon'))
         # Check every packaged JS/CSS asset too, including lazy AI/calendar modules.
         assets = {name for name in names if name != 'task.js' and name.endswith(('.js', '.css'))}
+        wrapped_vendors = {
+            'src/vendor/xlsx.full.min.js': (b'((exports, module, require, window) => {\n',
+                                            b'\nglobalThis.__taskHorizonXlsxRuntime = exports;\n})({});\n'),
+            'src/vendor/jszip.min.js': (b'((module) => {\nconst exports = module.exports;\n',
+                                        b'\nglobalThis.__taskHorizonZipRuntime = module.exports;\n})({ exports: {} });\n'),
+        }
         for name in set(required) | assets:
             source = ROOT.joinpath(*PurePosixPath(name).parts)
-            if read(name) != source.read_bytes():
+            prefix, suffix = wrapped_vendors.get(name, (b'', b''))
+            if read(name) != prefix + source.read_bytes() + suffix:
                 raise ValueError('Package entry differs from current source: ' + name)
 
         runtime = read('task.js').decode('utf-8-sig').replace('\r\n', '\n')
+        export_header, runtime = runtime.split('\n', 1)
+        export_keys = list(dict.fromkeys(re.findall(r'(?:window|globalThis)\.([A-Za-z0-9_]+)\s*=(?!=)', runtime)))
+        export_prefix = 'globalThis.__taskHorizonExplicitWindowExportKeys = '
+        if (not export_header.startswith(export_prefix) or not export_header.endswith(';') or
+                json.loads(export_header[len(export_prefix):-1]) != export_keys):
+            raise ValueError('Packaged task runtime export list is missing or stale')
         version = re.search(r'^// @version\s+(\S+)', runtime, re.MULTILINE)
         if not version or version[1] != plugin['version']:
             raise ValueError('Packaged task runtime version differs from plugin.json')

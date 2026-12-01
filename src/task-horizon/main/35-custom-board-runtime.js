@@ -99,6 +99,7 @@
                     name: String(rawBoard.name || '').trim() || __tmT("task.untitledSubBoard"),
                     ruleId: String(rawBoard.ruleId || '').trim(),
                     groupMode: __tmNormalizeCustomBoardGroupMode(rawBoard.groupMode, legacyGroupMode),
+                    hideWhenEmpty: rawBoard.hideWhenEmpty === true,
                     color: color || '',
                     scope: __tmNormalizeCustomBoardScope(rawBoard.scope),
                 });
@@ -528,7 +529,7 @@
         const set = __tmGetActiveCustomBoardSet();
         if (!set) return;
         const current = (set.boards || []).find((board) => board.id === String(boardId || '').trim()) || null;
-        const board = current || { name: '', ruleId: '', groupMode: 'doc', color: '', scope: { mode: 'all' } };
+        const board = current || { name: '', ruleId: '', groupMode: 'doc', hideWhenEmpty: false, color: '', scope: { mode: 'all' } };
         const scope = __tmNormalizeCustomBoardScope(board.scope);
         const rules = (Array.isArray(state.filterRules) ? state.filterRules : []).filter((rule) => rule && rule.enabled !== false);
         const ruleOptions = [`<option value="">${__tmT("task.allTasks")}</option>`, ...rules.map((rule) => `<option value="${__tmEscAttr(rule.id)}" ${String(rule.id) === board.ruleId ? 'selected' : ''}>${esc(__tmGetCustomBoardRuleName(rule))}</option>`)].join('');
@@ -566,6 +567,7 @@
                     <input class="b3-text-field" data-field="docSearch" placeholder="${__tmEscAttr(__tmT("task.searchDocuments"))}" oninput="tmFilterCustomBoardDocumentOptions(this.value)">
                     <div class="tm-custom-board-document-list">${docChecks || `<p class="tm-custom-board-manager__empty">${__tmT("task.noDocumentsAvailable")}</p>`}</div>
                 </div>
+                <label class="tm-custom-board-check"><input type="checkbox" data-field="hideWhenEmpty" ${board.hideWhenEmpty === true ? 'checked' : ''}><span>${__tmT("task.hideSubBoardWhenEmpty")}</span></label>
                 <div class="tm-custom-board-color-row"><span>${__tmT("task.subBoardColor")}</span><button type="button" class="tm-custom-board-color" style="--tm-custom-board-color:${esc(color || 'var(--tm-primary-color)')};" onclick="tmPickCustomBoardColor()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.subBoardColor")}"${__tmBuildTooltipAttrs(__tmT("task.subBoardColor"), { side: 'top', ariaLabel: false })}></button><span class="tm-custom-board-color-value">${esc(color || __tmT("task.defaultColor"))}</span></div>
                 <div class="tm-prompt-buttons"><button type="button" class="tm-prompt-btn tm-prompt-btn-secondary" onclick="tmOpenCustomBoardSetManager()">${__tmT("common.cancel")}</button><button type="button" class="tm-prompt-btn tm-prompt-btn-primary" onclick="tmSaveCustomBoard()">${__tmT("common.save")}</button></div>
             </div>
@@ -578,6 +580,18 @@
             String(boardId || '').trim(),
             __tmNormalizeDocScopeDocIds(ids || []),
         ]).filter(([boardId, ids]) => !!boardId && ids.length > 0));
+    }
+
+    function __tmCloneCustomBoardSequenceScopesByBoard(value) {
+        const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+        return Object.fromEntries(Object.entries(source).map(([boardId, scopes]) => [
+            String(boardId || '').trim(),
+            (Array.isArray(scopes) ? scopes : []).map((scope) => ({
+                kind: String(scope?.kind || 'docGroup').trim() || 'docGroup',
+                boardKey: String(scope?.boardKey || '').trim(),
+                docIds: __tmNormalizeDocScopeDocIds(scope?.docIds || []),
+            })).filter((scope) => scope.boardKey && scope.docIds.length),
+        ]).filter(([boardId, scopes]) => !!boardId && scopes.length));
     }
 
     function __tmBuildCustomBoardProjectionCacheSignature(set = null) {
@@ -600,6 +614,15 @@
                 completedTasksTodayOnly: SettingsStore?.data?.completedTasksTodayOnly === true,
                 completedTasksInlineInGroups: SettingsStore?.data?.completedTasksInlineInGroups === true,
                 hideInboxFromAllTab: SettingsStore?.data?.hideInboxFromAllTab === true,
+                whiteboardSequenceMode: SettingsStore?.data?.whiteboardSequenceMode === true,
+                whiteboardSequenceScope: String(SettingsStore?.data?.whiteboardSequenceScope || 'document').trim(),
+                whiteboardSequenceShowUnplacedTasks: SettingsStore?.data?.whiteboardSequenceShowUnplacedTasks !== false,
+                whiteboardSettings: typeof __tmGetWhiteboardSettingsFingerprint === 'function'
+                    ? __tmGetWhiteboardSettingsFingerprint(SettingsStore?.data)
+                    : '',
+                whiteboardStore: typeof __tmGetWhiteboardStoreFingerprint === 'function'
+                    ? __tmGetWhiteboardStoreFingerprint(WhiteboardStore?.data)
+                    : '',
                 projectVisibilityRevision: Number(globalThis.__tmProjectVisibility?.getRevision?.() || 0) || 0,
                 dateFilter: String(dateFilter?.signature?.() || ''),
                 docGroupSettingsUpdatedAt: Number(SettingsStore?.data?.docGroupSettingsUpdatedAt || 0) || 0,
@@ -619,6 +642,7 @@
         const setId = String(boardSet?.id || '').trim();
         const columns = Array.isArray(state.customBoardProjection) ? state.customBoardProjection : null;
         const sourceDocIdsByBoard = __tmCloneCustomBoardDocIdsByBoard(state.__tmCustomBoardSourceDocIdsByBoard);
+        const sourceSequenceScopesByBoard = __tmCloneCustomBoardSequenceScopesByBoard(state.__tmCustomBoardSequenceScopesByBoard);
         const sourceDocIds = __tmGetCachedCustomBoardSourceDocIds({ sourceDocIdsByBoard });
         const signature = __tmBuildCustomBoardProjectionCacheSignature(boardSet);
         if (!setId || !columns || !signature) return false;
@@ -633,6 +657,7 @@
             setId,
             signature,
             sourceDocIdsByBoard,
+            sourceSequenceScopesByBoard,
             columns: columns.map((column) => ({
                 ...column,
                 docIds: Array.isArray(column?.docIds) ? column.docIds.slice() : [],
@@ -729,6 +754,7 @@
             tasks: Array.isArray(column?.tasks) ? column.tasks.slice() : [],
         }));
         state.__tmCustomBoardSourceDocIdsByBoard = __tmCloneCustomBoardDocIdsByBoard(cached.sourceDocIdsByBoard);
+        state.__tmCustomBoardSequenceScopesByBoard = __tmCloneCustomBoardSequenceScopesByBoard(cached.sourceSequenceScopesByBoard);
         state.customBoardProjection = columns;
         state.filteredTasks = Array.isArray(cached.allVisible) ? cached.allVisible.slice() : [];
         state.filteredDocIdsForTabs = [];
@@ -831,6 +857,7 @@
         state.filteredTasks = [];
         state.filteredDocIdsForTabs = [];
         state.__tmCustomBoardSourceDocIdsByBoard = null;
+        state.__tmCustomBoardSequenceScopesByBoard = null;
         try { render(); } catch (e) {}
         try {
             await loadSelectedDocuments({
@@ -992,6 +1019,7 @@
             name: name.slice(0, 60),
             ruleId: String(modal.querySelector('[data-field="ruleId"]')?.value || '').trim(),
             groupMode: __tmNormalizeCustomBoardGroupMode(modal.querySelector('[data-field="groupMode"]')?.value),
+            hideWhenEmpty: modal.querySelector('[data-field="hideWhenEmpty"]')?.checked === true,
             color: __tmNormalizeHexColor(modal.dataset.color, '') || '',
             scope: __tmNormalizeCustomBoardScope(scope),
         };
@@ -1137,7 +1165,11 @@
                 relevantGroupIds.add(board.scope.groupId);
                 if (board.scope.tabGroupId) relevantTabGroupIds.add(board.scope.tabGroupId);
             }
-            if (board.scope.mode === 'all') relevantGroupIds.add('all');
+            if (board.scope.mode === 'all' || board.scope.mode === 'docs') {
+                relevantGroupIds.add('all');
+                (Array.isArray(SettingsStore?.data?.docGroups) ? SettingsStore.data.docGroups : [])
+                    .forEach((group) => relevantGroupIds.add(String(group?.id || '').trim()));
+            }
         });
         const groups = (Array.isArray(SettingsStore?.data?.docGroups) ? SettingsStore.data.docGroups : [])
             .filter((group) => relevantGroupIds.has(String(group?.id || '').trim()));
@@ -1184,17 +1216,28 @@
             const rightIds = Array.isArray(rightBoardDocIds[boardId]) ? rightBoardDocIds[boardId] : [];
             if (leftIds.join('\n') !== rightIds.join('\n')) return false;
         }
+        const leftSequenceScopes = left?.boardSequenceScopes || {};
+        const rightSequenceScopes = right?.boardSequenceScopes || {};
+        const scopeBoardIds = new Set([...Object.keys(leftSequenceScopes), ...Object.keys(rightSequenceScopes)]);
+        for (const boardId of scopeBoardIds) {
+            const normalize = (items) => (Array.isArray(items) ? items : []).map((scope) => [
+                String(scope?.kind || ''), String(scope?.boardKey || ''), ...(scope?.docIds || []),
+            ].join(':')).join('\n');
+            if (normalize(leftSequenceScopes[boardId]) !== normalize(rightSequenceScopes[boardId])) return false;
+        }
         return (left?.docIds || []).join('\n') === (right?.docIds || []).join('\n');
     }
 
     function __tmRememberCustomBoardSetDocumentScopes(cacheKey, resolved, options = {}) {
         const key = String(cacheKey || '').trim();
         const boardDocIds = resolved?.boardDocIds && typeof resolved.boardDocIds === 'object' ? resolved.boardDocIds : {};
+        const boardSequenceScopes = __tmCloneCustomBoardSequenceScopesByBoard(resolved?.boardSequenceScopes);
         const docIds = __tmNormalizeDocScopeDocIds(resolved?.docIds || []);
         if (!key || !docIds.length) return resolved;
         const entry = {
             cacheKey: key,
             boardDocIds,
+            boardSequenceScopes,
             docIds,
             updatedAt: Date.now(),
             verifiedAt: Number(options?.verifiedAt ?? Date.now()) || 0,
@@ -1208,6 +1251,7 @@
                 __tmRememberDocScope(key, docIds, {
                     groupId: 'custom-board-set',
                     boardDocIds,
+                    boardSequenceScopes,
                     delayMs: Number(options?.persistDelayMs) || 1200,
                 });
             } catch (e) {}
@@ -1236,6 +1280,7 @@
             const addedDocIds = fresh.docIds.filter((docId) => !previousDocIds.has(docId));
             __tmCustomBoardProjectionCache.delete(setId);
             state.__tmCustomBoardSourceDocIdsByBoard = fresh.boardDocIds;
+        state.__tmCustomBoardSequenceScopesByBoard = fresh.boardSequenceScopes;
             let refreshed = addedDocIds.length === 0;
             if (!refreshed && addedDocIds.length <= 12 && typeof __tmRefreshAffectedDocsIncrementally === 'function') {
                 try {
@@ -1286,6 +1331,7 @@
         const set = boardSet && typeof boardSet === 'object' ? boardSet : __tmGetActiveCustomBoardSet();
         const boards = Array.isArray(set?.boards) ? set.boards : [];
         const boardDocIds = {};
+        const boardSequenceScopes = {};
         const groupCache = new Map();
         const resolveGroup = async (groupId) => {
             const gid = String(groupId || 'all').trim() || 'all';
@@ -1299,37 +1345,76 @@
             }
             return (await groupCache.get(gid)).slice();
         };
+        const makeDocGroupSequenceScope = (groupId, docIds) => ({
+            kind: 'docGroup',
+            boardKey: String(groupId || 'all').trim() || 'all',
+            docIds: __tmNormalizeDocScopeDocIds(docIds),
+        });
         const resolveBoard = async (board) => {
             const scope = __tmNormalizeCustomBoardScope(board?.scope);
+            let ids = [];
+            let sequenceScopes = [];
             if (scope.mode === 'groups') {
                 const groups = Array.from(new Set(scope.groupIds));
                 const lists = await Promise.all(groups.map(resolveGroup));
-                return Array.from(new Set(lists.flat()));
-            }
-            if (scope.mode === 'tabGroup') {
+                sequenceScopes = groups.map((groupId, index) => makeDocGroupSequenceScope(groupId, lists[index]));
+                ids = Array.from(new Set(lists.flat()));
+            } else if (scope.mode === 'tabGroup') {
                 const group = (Array.isArray(SettingsStore?.data?.docTabCustomGroups) ? SettingsStore.data.docTabCustomGroups : [])
                     .find((item) => String(item?.id || '').trim() === scope.tabGroupId) || null;
                 const owningGroupId = String(group?.docGroupId || group?.scopeGroupId || group?.documentGroupId || 'all').trim() || 'all';
-                if (!group || owningGroupId !== scope.groupId || typeof __tmExpandDocTabCustomGroup !== 'function') return [];
-                const groupDocIds = new Set(await resolveGroup(scope.groupId));
-                const extraDocs = [
-                    ...(Array.isArray(state?.allDocuments) ? state.allDocuments : []),
-                    ...(Array.isArray(state?.taskTree) ? state.taskTree : []),
-                ];
-                const expanded = __tmExpandDocTabCustomGroup(group, extraDocs);
-                return Array.from(expanded.keys()).filter((docId) => groupDocIds.has(docId));
+                if (group && owningGroupId === scope.groupId && typeof __tmExpandDocTabCustomGroup === 'function') {
+                    const groupDocIds = new Set(await resolveGroup(scope.groupId));
+                    const extraDocs = [
+                        ...(Array.isArray(state?.allDocuments) ? state.allDocuments : []),
+                        ...(Array.isArray(state?.taskTree) ? state.taskTree : []),
+                    ];
+                    const expanded = __tmExpandDocTabCustomGroup(group, extraDocs);
+                    ids = Array.from(expanded.keys()).filter((docId) => groupDocIds.has(docId));
+                    sequenceScopes = [
+                        makeDocGroupSequenceScope(scope.groupId, Array.from(groupDocIds)),
+                        {
+                            kind: 'tabGroup',
+                            boardKey: __tmBuildDocTabCustomGroupActiveId(scope.tabGroupId),
+                            docIds: ids,
+                        },
+                    ];
+                }
+            } else if (scope.mode === 'docs') {
+                ids = scope.docIds.slice();
+                const groups = Array.isArray(SettingsStore?.data?.docGroups) ? SettingsStore.data.docGroups : [];
+                const groupScopes = await Promise.all(groups.map(async (group) => {
+                    const groupId = String(group?.id || '').trim();
+                    return { groupId, docIds: await resolveGroup(groupId) };
+                }));
+                const selectedIds = new Set(ids);
+                sequenceScopes = groupScopes.map(({ groupId, docIds }) => makeDocGroupSequenceScope(
+                    groupId,
+                    docIds.filter((docId) => selectedIds.has(docId)),
+                ));
+                const coveredIds = new Set(sequenceScopes.flatMap((item) => item.docIds));
+                const ungroupedIds = ids.filter((docId) => !coveredIds.has(docId));
+                if (ungroupedIds.length) sequenceScopes.push(makeDocGroupSequenceScope('all', ungroupedIds));
+                if (!sequenceScopes.length && ids.length) {
+                    const fallbackGroupId = String(resolveOptions?.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+                    sequenceScopes = [makeDocGroupSequenceScope(fallbackGroupId, ids)];
+                }
+            } else {
+                ids = await resolveGroup('all');
+                sequenceScopes = [makeDocGroupSequenceScope('all', ids)];
             }
-            if (scope.mode === 'docs') return scope.docIds.slice();
-            return resolveGroup('all');
+            return { docIds: ids, sequenceScopes };
         };
 
         const docIds = new Set();
         await Promise.all(boards.map(async (board) => {
-            const ids = await resolveBoard(board);
+            const resolved = await resolveBoard(board);
+            const ids = resolved.docIds;
             boardDocIds[board.id] = ids;
+            boardSequenceScopes[board.id] = resolved.sequenceScopes;
             ids.forEach((id) => docIds.add(id));
         }));
-        return { boardDocIds, docIds: Array.from(docIds).sort() };
+        return { boardDocIds, boardSequenceScopes, docIds: Array.from(docIds).sort() };
     }
 
     async function __tmResolveCustomBoardSetDocumentScopes(boardSet = null, resolveOptions = {}) {
@@ -1345,6 +1430,7 @@
             if (memoryEntry) {
                 const cachedResolved = {
                     boardDocIds: Object.fromEntries(Object.entries(memoryEntry.boardDocIds || {}).map(([id, ids]) => [id, ids.slice()])),
+                    boardSequenceScopes: __tmCloneCustomBoardSequenceScopesByBoard(memoryEntry.boardSequenceScopes),
                     docIds: memoryEntry.docIds.slice(),
                 };
                 const verifiedAt = Number(memoryEntry.verifiedAt) || 0;
@@ -1357,9 +1443,11 @@
                 if (typeof __tmLoadDocScopeCacheStore === 'function') await __tmLoadDocScopeCacheStore();
                 const cached = typeof __tmGetCachedDocScope === 'function' ? __tmGetCachedDocScope(cacheKey) : null;
                 const boardDocIds = __tmNormalizeCachedCustomBoardDocIds(cached?.boardDocIds, set?.boards);
-                if (cached && boardDocIds) {
+                const boardSequenceScopes = __tmCloneCustomBoardSequenceScopesByBoard(cached?.boardSequenceScopes);
+                if (cached && boardDocIds && Object.keys(boardSequenceScopes).length) {
                     const cachedResolved = {
                         boardDocIds,
+                        boardSequenceScopes,
                         docIds: __tmNormalizeDocScopeDocIds(cached.docIds || []),
                     };
                     __tmRememberCustomBoardSetDocumentScopes(cacheKey, cachedResolved, { verifiedAt: 0, persist: false });
@@ -1383,6 +1471,7 @@
         const flatTasks = globalThis.__tmTaskStore?.getFlatMap?.() || state.flatTasks || {};
         const allTasks = Object.values(flatTasks).filter((task) => task && typeof task === 'object');
         const docIdsByBoard = state.__tmCustomBoardSourceDocIdsByBoard || {};
+        const sequenceScopesByBoard = __tmCloneCustomBoardSequenceScopesByBoard(state.__tmCustomBoardSequenceScopesByBoard);
         const rules = (Array.isArray(state.filterRules) ? state.filterRules : []).filter((rule) => rule && rule.enabled !== false);
         const keyword = String(state.searchKeyword || '').trim();
         const searchFields = keyword && typeof __tmGetTaskSearchFields === 'function'
@@ -1560,7 +1649,35 @@
             scopeTasks.forEach((task) => {
                 if (!visited.has(String(task?.id || '').trim())) traverse([task]);
             });
-            return { ...board, rule, docIds: Array.from(docIds), tasks };
+            let sequenceTasks = tasks;
+            if (typeof __tmApplyWhiteboardSequenceFilter === 'function' && SettingsStore?.data?.whiteboardSequenceMode) {
+                const boardSequenceScopes = sequenceScopesByBoard[board.id] || [];
+                if (String(SettingsStore.data.whiteboardSequenceScope || 'document').trim() === 'document' || !boardSequenceScopes.length) {
+                    sequenceTasks = __tmApplyWhiteboardSequenceFilter(tasks);
+                } else {
+                    const sequenceSource = __tmNormalizeWhiteboardSequenceScope(SettingsStore.data.whiteboardSequenceScope);
+                    const tabGroupSequenceScopes = boardSequenceScopes.filter((scope) => scope.kind === 'tabGroup');
+                    const applicableSequenceScopes = sequenceSource === 'tabGroup' && tabGroupSequenceScopes.length
+                        ? tabGroupSequenceScopes
+                        : boardSequenceScopes.filter((scope) => scope.kind === 'docGroup');
+                    const sequenced = new Set();
+                    applicableSequenceScopes.forEach((scope) => {
+                        const scopeDocIds = new Set(scope.docIds || []);
+                        const scopeTasks = tasks.filter((task) => scopeDocIds.has(String(task?.root_id || task?.docId || '').trim()));
+                        __tmApplyWhiteboardSequenceFilter(scopeTasks, {
+                            whiteboardScope: {
+                                kind: scope.kind,
+                                boardKey: scope.boardKey,
+                                docIds: scopeDocIds,
+                                docId: '',
+                                tabGroupId: scope.kind === 'tabGroup' ? String(scope.boardKey || '').replace(/^__tm_doc_tab_group__:/, '') : '',
+                            },
+                        }).forEach((task) => sequenced.add(String(task?.id || '').trim()));
+                    });
+                    sequenceTasks = tasks.filter((task) => sequenced.has(String(task?.id || '').trim()));
+                }
+            }
+            return { ...board, rule, docIds: Array.from(docIds), tasks: sequenceTasks };
         });
         const allVisible = [];
         const seenTaskIds = new Set();

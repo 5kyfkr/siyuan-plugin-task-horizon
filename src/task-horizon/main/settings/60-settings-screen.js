@@ -3233,6 +3233,12 @@
                             </select>`,
                             { style: 'margin-bottom:10px;', controlMode: 'stack' }
                         )}
+                        ${renderSingleSwitchSetting(
+                            __tmT("settings.whiteboardSequenceShowUnplacedTasks"),
+                            __tmT("settings.whenEnabledWhiteboardSequenceShowUnplacedTasks"),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.whiteboardSequenceShowUnplacedTasks !== false ? 'checked' : ''} onchange="updateWhiteboardSequenceShowUnplacedTasks(this.checked)">`,
+                            { style: 'margin-bottom:10px;' }
+                        )}
                         ${renderSingleFieldSetting(
                             __tmT("settings.defaultWhiteboardTextSize"),
                             __tmT("settings.theDefaultFontSizeForTextCreatedInText"),

@@ -362,13 +362,14 @@ test('every task retains one row regardless of attachment count', async () => {
     assert.match(h.messages.at(-1).message, /2 条任务/);
 });
 
-test('lazy XLSX export works with read-only CommonJS exports in the host window', async () => {
+test('lazy XLSX export uses an external script and preserves host CommonJS exports', async () => {
     const h = fixture([task(1)]);
     const hostExports = Object.freeze({});
     const hostModule = { exports: hostExports };
     const windowXlsx = {};
     const consoleErrors = [];
-    const xlsxSource = read('src/vendor/xlsx.full.min.js');
+    const xlsxSource = '((exports, module, require, window) => {\n' + read('src/vendor/xlsx.full.min.js')
+        + '\nglobalThis.__taskHorizonXlsxRuntime = exports;\n})({});';
     const source = read('index.js');
     const loaderStart = source.indexOf('const loadScriptText =');
     const loaderEnd = source.indexOf('const loadStyleText =', loaderStart);
@@ -380,21 +381,25 @@ test('lazy XLSX export works with read-only CommonJS exports in the host window'
         exports: hostExports,
         module: hostModule,
         XLSX: windowXlsx,
-        fetchPluginResourceText: async (filename) => {
-            assert.equal(filename, '/src/vendor/xlsx.full.min.js');
-            loadCount += 1;
-            return xlsxSource;
-        },
-        releasePluginResourceText() {},
+        setTimeout,
+        clearTimeout,
     });
     h.context.document.head = {
-        appendChild(script) { vm.runInContext(script.textContent, h.context); },
+        appendChild(script) {
+            assert.equal(script.src, '/plugins/siyuan-plugin-task-horizon/src/vendor/xlsx.full.min.js');
+            assert.equal(script.textContent, undefined);
+            loadCount += 1;
+            vm.runInContext(xlsxSource, h.context);
+            script.onload();
+        },
     };
     vm.runInContext(`
         Object.assign(globalThis, window);
         window = globalThis;
-        const TASK_SCRIPT_PATH = '/task.js';
-        const XLSX_VENDOR_SCRIPT_PATH = '/src/vendor/xlsx.full.min.js';
+        const XLSX_VENDOR_SCRIPT_PATH = '/data/plugins/siyuan-plugin-task-horizon/src/vendor/xlsx.full.min.js';
+        const RESOURCE_FETCH_TIMEOUT_MS = 1000;
+        const taskScriptController = undefined;
+        const taskUsesDevSources = false;
         const __tmDeferredScriptLoaders = new Map();
         ${source.slice(loaderStart, loaderEnd)}
         ${registerLoader}
@@ -420,6 +425,17 @@ test('vendored ZIP loads in a browser global and native bridge reads files witho
     const browser = vm.createContext({ setTimeout, clearTimeout, Uint8Array, ArrayBuffer });
     vm.runInContext(read('src/vendor/jszip.min.js'), browser);
     assert.equal(typeof browser.JSZip, 'function');
+    const hostExports = Object.freeze({ host: true });
+    const wrappedBrowser = vm.createContext({ setTimeout, clearTimeout, Uint8Array, ArrayBuffer,
+        module: { exports: hostExports }, exports: hostExports });
+    const wrappedZip = '((module) => {\nconst exports = module.exports;\n'
+        + read('src/vendor/jszip.min.js')
+        + '\nglobalThis.__taskHorizonZipRuntime = module.exports;\n})({ exports: {} });';
+    vm.runInContext(wrappedZip, wrappedBrowser);
+    assert.equal(typeof wrappedBrowser.__taskHorizonZipRuntime, 'function');
+    assert.strictEqual(wrappedBrowser.module.exports, hostExports,
+        'the packaged ZIP loader must not replace SiYuan’s CommonJS exports');
+    assert.strictEqual(wrappedBrowser.exports, hostExports);
     const source = read('index.js');
     const bridge = vm.runInNewContext(fragment(source, 'const decodeTaskHorizonFilePathPart =', 'const normalizeTaskDevScriptPath =')
         + '\nreadTaskHorizonLocalAttachmentFile;', { require, URL, Uint8Array });

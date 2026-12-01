@@ -24,6 +24,9 @@ assert.doesNotMatch(desktopMenuSource, /白板顺序模式（/, 'desktop menu mu
 assert.match(actionsSource, /updateWhiteboardSequenceScope[\s\S]*?__tmRecomputeTaskProjection\(/, 'changing the sequence source must immediately reapply filters');
 assert.match(kanbanSource, /respectSequenceProjection && !filteredRawTaskById\.has\(taskId\)/, 'kanban attached-task injection must respect sequence-filtered tasks');
 assert.match(kanbanSource, /respectSequenceProjection && !filteredRawTaskById\.has\(childId\)\) return;/, 'kanban must not inject descendants below a sequence-hidden child');
+assert.match(fs.readFileSync(path.join(root, 'src/task-horizon/main/35-custom-board-runtime.js'), 'utf8'), /boardSequenceScopes\[board\.id\][\s\S]*?whiteboardScope:/, 'combination-board global sequence must use each sub-board document scope');
+assert.match(fs.readFileSync(path.join(root, 'src/task-horizon/main/35-custom-board-runtime.js'), 'utf8'), /scope\.mode === 'groups'[\s\S]*?makeDocGroupSequenceScope\(groupId/, 'multi-group sub-boards must resolve each group whiteboard separately');
+assert.match(fs.readFileSync(path.join(root, 'src/task-horizon/main/35-custom-board-runtime.js'), 'utf8'), /sequenceSource === 'tabGroup' && tabGroupSequenceScopes\.length[\s\S]*?kind === 'docGroup'/, 'tab-group and document-group global-whiteboard sources must follow the corresponding sub-board scope');
 
 const sequenceStart = filterSource.indexOf('function __tmIsTaskAndDescDoneForSequence');
 const sequenceEnd = filterSource.indexOf('async function __tmTryRestoreCurrentDocTabViewSnapshot');
@@ -36,6 +39,8 @@ const tasks = {
 };
 const context = require('./whiteboard-tab-group-scope.test.js').createHarness();
 context.SettingsStore.data.whiteboardSequenceMode = true;
+context.SettingsStore.data.whiteboardSequenceShowUnplacedTasks = false;
+context.SettingsStore.data.whiteboardPlacedTaskIds = { a: true, b: true, c: true, d: true };
 context.SettingsStore.data.whiteboardSequenceScope = 'document';
 context.state.viewMode = 'list';
 context.state.flatTasks = tasks;
@@ -44,10 +49,10 @@ context.__tmTaskBoundary = { getTask: (id) => tasks[id] || null };
 
 vm.runInContext(`
     function __tmGetTaskDocIdById(id) { return state.flatTasks[id]?.docId || ''; }
-    function __tmGetWhiteboardGlobalBoardState() {
-        return globalThis.__testGlobalBoard || { placedTaskIds: { a: true, b: true }, detachedChildren: {} };
+    function __tmGetWhiteboardGlobalBoardState(groupId) {
+        return globalThis.__testGlobalBoards?.[groupId] || globalThis.__testGlobalBoard || { placedTaskIds: { a: true, b: true, c: true }, detachedChildren: {} };
     }
-    function __tmGetWhiteboardGlobalTaskLinks() { return globalThis.__testGlobalLinks || [{ from: 'a', to: 'b' }]; }
+    function __tmGetWhiteboardGlobalTaskLinks(groupId) { return globalThis.__testGlobalLinksByGroup?.[groupId] || globalThis.__testGlobalLinks || [{ from: 'a', to: 'b' }]; }
     function __tmGetManualTaskLinksRuntime() { return { byDoc: new Map(globalThis.__testManualLinksByDoc || []) }; }
     function __tmResolveWhiteboardTaskParentId(id) { return state.flatTasks[id]?.parentTaskId || ''; }
     function __tmIsWhiteboardChildDetached(id) { return globalThis.__testDetachedChildren?.has(id) || false; }
@@ -59,6 +64,52 @@ vm.runInContext(`
     globalThis.__testApplyWhiteboardSequenceFilter = __tmApplyWhiteboardSequenceFilter;
 `, context, { filename: 'whiteboard-sequence-scope-runtime.js' });
 assert.deepEqual(Array.from(context.__tmGetWhiteboardLinkSourceOptions(), option => option.value), ['document', 'global', 'tabGroup']);
+
+Object.assign(tasks, {
+    d: { id: 'd', docId: 'doc-b', root_id: 'doc-b', parentTaskId: '', done: false, children: [] },
+});
+context.state.flatTasks = tasks;
+context.SettingsStore.data.whiteboardSequenceScope = 'global';
+context.SettingsStore.data.whiteboardSequenceShowUnplacedTasks = true;
+context.__testGlobalBoards = {
+    work: { placedTaskIds: { b: true, d: true }, detachedChildren: {} },
+    parent: { placedTaskIds: { b: true, d: true }, detachedChildren: {} },
+};
+context.__testGlobalLinksByGroup = {
+    work: [{ from: 'b', to: 'd' }],
+    parent: [{ from: 'd', to: 'b' }],
+};
+const workBoardScope = { kind: 'docGroup', boardKey: 'work', docIds: new Set(['doc-b']) };
+assert.deepEqual(
+    Array.from(context.__testBuildWhiteboardSequenceVisibleTaskSet([tasks.b, tasks.d], { whiteboardScope: workBoardScope })).sort(),
+    ['b'],
+    'a combination-board sub-board must follow its selected document group global whiteboard rather than the active group',
+);
+assert.deepEqual(
+    Array.from(context.__testBuildWhiteboardSequenceVisibleTaskSet([tasks.b, tasks.d], { whiteboardScope: { ...workBoardScope, boardKey: 'parent' } })).sort(),
+    ['d'],
+    'different document-group global whiteboards must retain independent link graphs',
+);
+context.__testGlobalBoards.work = { placedTaskIds: { b: true }, detachedChildren: {} };
+context.__testGlobalLinksByGroup.work = [{ from: 'b', to: 'd' }];
+assert.deepEqual(
+    Array.from(context.__testBuildWhiteboardSequenceVisibleTaskSet([tasks.b, tasks.d], { whiteboardScope: workBoardScope })).sort(),
+    ['b', 'd'],
+    'a link with an endpoint absent from the selected group global whiteboard must not sequence either endpoint',
+);
+context.SettingsStore.data.whiteboardSequenceShowUnplacedTasks = false;
+assert.deepEqual(
+    Array.from(context.__testBuildWhiteboardSequenceVisibleTaskSet([tasks.b, tasks.d], { whiteboardScope: workBoardScope })).sort(),
+    ['b'],
+    'disabling the unplaced-task setting must hide tasks outside the selected group global whiteboard',
+);
+delete tasks.d;
+context.state.flatTasks = tasks;
+context.SettingsStore.data.whiteboardSequenceShowUnplacedTasks = false;
+delete context.__testGlobalBoards;
+delete context.__testGlobalLinksByGroup;
+context.__testGlobalBoard = { placedTaskIds: { a: true, b: true }, detachedChildren: {} };
+context.__testGlobalLinks = [{ from: 'a', to: 'b' }];
 
 const candidates = Object.values(tasks);
 context.SettingsStore.data.whiteboardSequenceScope = 'document';
@@ -103,6 +154,7 @@ Object.assign(tasks, {
     'child-b': { id: 'child-b', docId: 'doc-subtask', root_id: 'doc-subtask', parentTaskId: 'parent', done: false, children: [] },
     'child-c': { id: 'child-c', docId: 'doc-subtask', root_id: 'doc-subtask', parentTaskId: 'parent', done: false, children: [] },
 });
+context.SettingsStore.data.whiteboardPlacedTaskIds = Object.fromEntries(Object.keys(tasks).map(id => [id, true]));
 const childCandidates = [tasks.parent, tasks['child-a'], tasks['child-b'], tasks['child-c']];
 context.state.activeDocId = 'all';
 context.state.viewMode = 'list';
@@ -189,6 +241,7 @@ Object.assign(tasks, {
     'old-pending-child': { id: 'old-pending-child', docId: 'doc-subtask', root_id: 'doc-subtask', parentTaskId: 'old-version', done: false, children: [] },
     'old-next': { id: 'old-next', docId: 'doc-subtask', root_id: 'doc-subtask', done: false, children: [] },
 });
+context.SettingsStore.data.whiteboardPlacedTaskIds = Object.fromEntries(Object.keys(tasks).map(id => [id, true]));
 tasks.parent.done = false;
 tasks['child-a'].done = true;
 context.__testGlobalBoard = { placedTaskIds: { parent: true, 'old-plan': true, 'old-version': true, 'old-next': true }, detachedChildren: {} };

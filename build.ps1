@@ -77,8 +77,16 @@ function Build-TaskHorizonMainFromManifest {
         $null = $builder.AppendLine()
     }
 
-    [System.IO.File]::WriteAllText((Join-Path $TempPluginDir 'task.js'), $builder.ToString(), $utf8NoBom)
-    Remove-Item -LiteralPath $sourceRoot -Recurse -Force
+    $code = $builder.ToString()
+    $exportKeys = @([regex]::Matches($code, '(?:window|globalThis)\.([A-Za-z0-9_]+)\s*=(?!=)') |
+        ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    $exportsJson = ConvertTo-Json -InputObject $exportKeys -Compress
+    [System.IO.File]::WriteAllText((Join-Path $TempPluginDir 'task.js'), "globalThis.__taskHorizonExplicitWindowExportKeys = $exportsJson;`n$code", $utf8NoBom)
+
+    $resolvedSource = (Resolve-Path -LiteralPath $sourceRoot).Path
+    $expectedSource = Join-Path (Resolve-Path -LiteralPath $TempPluginDir).Path 'src\task-horizon'
+    if ($resolvedSource -ne $expectedSource) { throw "Unexpected build source directory: $resolvedSource" }
+    Remove-Item -LiteralPath $resolvedSource -Recurse -Force
 }
 
 try {
@@ -111,6 +119,14 @@ try {
 
     Get-ChildItem -Path $pluginDir -Exclude $excludePaths | Copy-Item -Destination $tempDir -Recurse -Force
     Build-TaskHorizonMainFromManifest -TempPluginDir $tempDir
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $xlsxPath = Join-Path $tempDir 'src\vendor\xlsx.full.min.js'
+    $zipPath = Join-Path $tempDir 'src\vendor\jszip.min.js'
+    $xlsx = [System.IO.File]::ReadAllText($xlsxPath)
+    $zip = [System.IO.File]::ReadAllText($zipPath)
+    # Keep browser exports private without adding or renaming package entries.
+    [System.IO.File]::WriteAllText($xlsxPath, "((exports, module, require, window) => {`n$xlsx`nglobalThis.__taskHorizonXlsxRuntime = exports;`n})({});`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText($zipPath, "((module) => {`nconst exports = module.exports;`n$zip`nglobalThis.__taskHorizonZipRuntime = module.exports;`n})({ exports: {} });`n", $utf8NoBom)
 
     Get-ChildItem -Path $tempDir -Filter '*.zip' -File -ErrorAction SilentlyContinue | ForEach-Object {
         try { Remove-Item -LiteralPath $_.FullName -Force } catch {}
@@ -153,6 +169,11 @@ with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compressleve
     Write-Host ("Pack success: {0}" -f $output)
 } finally {
     if (Test-Path -LiteralPath $tempDir) {
-        Remove-Item -LiteralPath $tempDir -Recurse -Force
+        $resolvedTempDir = (Resolve-Path -LiteralPath $tempDir).Path
+        $expectedTempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\', '/')
+        if ([System.IO.Path]::GetDirectoryName($resolvedTempDir) -ne $expectedTempRoot) {
+            throw "Unexpected build staging directory: $resolvedTempDir"
+        }
+        Remove-Item -LiteralPath $resolvedTempDir -Recurse -Force
     }
 }

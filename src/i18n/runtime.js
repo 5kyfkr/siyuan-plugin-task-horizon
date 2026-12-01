@@ -78,6 +78,6 @@
     }
 
     const api = Object.freeze({ createI18n, normalizeLanguage, normalizePreference });
-    if (typeof module === 'object' && module.exports) module.exports = api;
     if (typeof document !== 'undefined') (root.__taskHorizonHostBridge ||= {}).i18nRuntime = api;
+    else if (typeof module === 'object' && module.exports) module.exports = api;
 })(globalThis);

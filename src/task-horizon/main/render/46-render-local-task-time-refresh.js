@@ -311,9 +311,9 @@ return ok;
         return valid && (touched || !sawNode);
     }
 
-    function __tmApplyTaskCardDateChipState(node, task) {
+    function __tmApplyTaskCardDateChipState(node, task, view) {
         if (!(node instanceof HTMLElement)) return;
-        const hasDateValue = !!String(__tmGetTaskCardDateValue(task) || '').trim();
+        const hasDateValue = !!String(__tmGetTaskCardDateValue(task, view) || '').trim();
         node.classList.add('tm-kanban-chip--date');
         node.classList.toggle('tm-kanban-chip--date-has-value', hasDateValue);
         node.classList.toggle('tm-kanban-chip--date-empty', !hasDateValue);
@@ -370,13 +370,13 @@ return ok;
         };
         const dateNode = card.querySelector('[data-tm-task-time-field="date"]');
         const dateEnabled = cardFields.has('date');
-        const dateShouldExist = dateEnabled && __tmShouldRenderTaskCardDate(taskForRender);
+        const dateShouldExist = dateEnabled && __tmShouldRenderTaskCardDate(taskForRender, 'kanban');
         if (dateNode instanceof HTMLElement) {
             if (!dateShouldExist) {
                 dateNode.remove();
             } else {
-                dateNode.textContent = __tmFormatTaskCardDateValue(taskForRender) || __tmT("calendar.due");
-                __tmApplyTaskCardDateChipState(dateNode, taskForRender);
+                dateNode.textContent = __tmFormatTaskCardDateValue(taskForRender, 'kanban') || __tmT("calendar.due");
+                __tmApplyTaskCardDateChipState(dateNode, taskForRender, 'kanban');
             }
             touched = true;
         } else if (dateShouldExist) {
@@ -435,18 +435,18 @@ return ok;
             }
         } catch (e) {}
         try { __tmSyncWhiteboardDependencyClassesInDOM?.(); } catch (e) {}
-        const dateShouldExist = cardFields.has('date') && __tmShouldRenderTaskCardDate(task);
+        const dateShouldExist = cardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'whiteboard');
         if (dateNodes.length) {
             if (!dateShouldExist) return false;
         } else if (dateShouldExist) {
             return false;
         }
-        const text = __tmFormatTaskCardDateValue(task) || __tmT("calendar.due");
+        const text = __tmFormatTaskCardDateValue(task, 'whiteboard') || __tmT("calendar.due");
         const focusHtml = __tmGetTaskTomatoSummaryHtml(task);
         dateNodes.forEach((node) => {
             if (!(node instanceof HTMLElement)) return;
             node.textContent = text;
-            __tmApplyTaskCardDateChipState(node, task);
+            __tmApplyTaskCardDateChipState(node, task, 'whiteboard');
         });
         focusNodes.forEach((node) => {
             if (!(node instanceof HTMLElement)) return;

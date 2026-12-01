@@ -275,9 +275,12 @@
         return __tmTaskCardAlwaysShowFieldEnabled('status') || __tmTaskCardStatusHasValue(task);
     }
 
-    function __tmGetTaskCardDateValue(task) {
+    function __tmGetTaskCardDateValue(task, view = '') {
         if (__tmIsCheckinTask(task)) return __tmGetTaskCheckinCurrentDate(task);
-        return String(task?.completionTime || '').trim() || String(task?.startDate || '').trim();
+        const completionTime = String(task?.completionTime || '').trim();
+        if (completionTime) return completionTime;
+        if (String(view || '').trim() && __tmTaskCardFieldEnabled(view, 'startDate')) return '';
+        return String(task?.startDate || '').trim();
     }
 
     function __tmGetTaskDateFieldDisplayValue(task, field) {
@@ -374,7 +377,7 @@
         return !!targetKey && dueKey < targetKey;
     }
 
-    function __tmFormatTaskCardDateValue(task) {
+    function __tmFormatTaskCardDateValue(task, view = '') {
         if (__tmIsCheckinTask(task)) {
             const date = __tmGetTaskCheckinCurrentDate(task);
             if (!date) return __tmT("settings.checkInScheduleEnded");
@@ -383,11 +386,11 @@
             }
             return __tmT("task.nextCheckIn", { value1: __tmFormatTaskCardDateValueFromValue(date) });
         }
-        return __tmFormatTaskCardDateValueFromValue(__tmGetTaskCardDateValue(task));
+        return __tmFormatTaskCardDateValueFromValue(__tmGetTaskCardDateValue(task, view));
     }
 
-    function __tmShouldRenderTaskCardDate(task) {
-        return __tmTaskCardAlwaysShowFieldEnabled('date') || !!String(__tmGetTaskCardDateValue(task) || '').trim();
+    function __tmShouldRenderTaskCardDate(task, view = '') {
+        return __tmTaskCardAlwaysShowFieldEnabled('date') || !!String(__tmGetTaskCardDateValue(task, view) || '').trim();
     }
 
     function __tmShouldRenderTaskCardRemainingTime(task, dateVisible = false) {

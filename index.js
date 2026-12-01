@@ -558,6 +558,8 @@ const unwrapGetFileText = (raw) => {
 const __tmResourceTextCache = new Map();
 const __tmResourceTextInflight = new Map();
 const __tmDeferredScriptLoaders = new Map();
+let taskScriptController;
+let taskUsesDevSources = false;
 
 const hasTaskMainRuntime = () => {
     try {
@@ -879,6 +881,7 @@ const buildTaskDevCombinedCode = async (scripts) => {
 };
 
 const loadTaskDevManifestScripts = async () => {
+    const signal = taskScriptController?.signal;
     let text = "";
     try {
         text = await fetchPluginResourceText(TASK_DEV_MANIFEST_PATH);
@@ -900,7 +903,7 @@ const loadTaskDevManifestScripts = async () => {
             return { status: "error", scripts: [] };
         }
         const combinedCode = await buildTaskDevCombinedCode(scripts);
-        if (!combinedCode) {
+        if (!combinedCode || signal?.aborted) {
             return { status: "error", scripts };
         }
         rememberTaskWindowExportKeys(combinedCode);
@@ -936,6 +939,7 @@ const ensureTaskMainLoaded = async () => {
     const devLoad = await loadTaskDevManifestScripts();
     if (devLoad.status === "loaded") {
         if (hasTaskMainRuntime()) {
+            taskUsesDevSources = true;
             return true;
         }
         console.error("[task-horizon] task dev main loaded but runtime mount is unavailable", devLoad.scripts);
@@ -949,23 +953,41 @@ const ensureTaskMainLoaded = async () => {
 };
 
 const loadScriptText = async (path, sourceName) => {
-    const isXlsxScript = path === XLSX_VENDOR_SCRIPT_PATH;
     try {
-        const code = await fetchPluginResourceText(path);
-        if (path === TASK_SCRIPT_PATH) {
-            rememberTaskWindowExportKeys(code);
+        const signal = taskScriptController?.signal;
+        if (signal?.aborted) return false;
+        if (taskUsesDevSources && (path === XLSX_VENDOR_SCRIPT_PATH || path === ZIP_VENDOR_SCRIPT_PATH)) {
+            // Release builds apply this isolation to the existing vendor files.
+            let code;
+            try { code = await fetchPluginResourceText(path); }
+            finally { releasePluginResourceText(path); }
+            if (signal?.aborted) return false;
+            const script = document.createElement("script");
+            script.textContent = path === XLSX_VENDOR_SCRIPT_PATH
+                ? `((exports, module, require, window) => {\n${code}\nglobalThis.__taskHorizonXlsxRuntime = exports;\n})({});`
+                : `((module) => {\nconst exports = module.exports;\n${code}\nglobalThis.__taskHorizonZipRuntime = module.exports;\n})({ exports: {} });`;
+            document.head.appendChild(script);
+            script.remove();
+            return true;
         }
-
-        const script = document.createElement("script");
-        // Capture SheetJS in a private CommonJS export with browser file handling.
-        const scriptCode = isXlsxScript
-            ? `((exports, module, require, window) => {\n${code}\nglobalThis.__taskHorizonXlsxRuntime = exports;\n})({});`
-            : code;
-        script.textContent = scriptCode + `\n//# sourceURL=${sourceName}`;
-        document.head.appendChild(script);
-        script.remove();
-
-        return true;
+        return await new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            const finish = (error) => {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", cancel);
+                script.onload = script.onerror = null;
+                script.remove();
+                if (error) reject(error);
+                else resolve(!signal?.aborted);
+            };
+            const cancel = () => finish();
+            const timer = setTimeout(() => finish(new Error("Script load timed out")), RESOURCE_FETCH_TIMEOUT_MS);
+            signal?.addEventListener("abort", cancel, { once: true });
+            script.onload = () => finish();
+            script.onerror = () => finish(new Error(`Unable to load ${script.src}`));
+            script.src = path.slice("/data".length);
+            try { document.head.appendChild(script); } catch (error) { finish(error); }
+        });
     } catch (e) {
         const msg = String(e?.message || e || "");
         if (msg.includes("getFile error: 404") || msg.includes("file does not exist")) {
@@ -974,8 +996,6 @@ const loadScriptText = async (path, sourceName) => {
         }
         console.error("[task-horizon] load script failed", sourceName, e);
         return false;
-    } finally {
-        releasePluginResourceText(path);
     }
 };
 
@@ -1042,7 +1062,7 @@ const hasXlsxRuntime = () => {
 };
 
 const hasZipRuntime = () => {
-    const candidates = [globalThis.JSZip, globalThis.module?.exports, globalThis.exports];
+    const candidates = [globalThis.__taskHorizonZipRuntime, globalThis.JSZip, globalThis.module?.exports, globalThis.exports];
     return candidates.some((candidate) => typeof candidate === "function" && typeof candidate.prototype?.generateAsync === "function");
 };
 
@@ -1232,6 +1252,8 @@ module.exports = class TaskHorizonPlugin extends Plugin {
 
     async onload() {
         this._taskCountBadgeStartupReady = false;
+        taskScriptController = new AbortController();
+        taskUsesDevSources = false;
         clearPluginResourceTextCache();
         globalThis.__taskHorizonHostBridge = createTaskHorizonHostBridge(this);
         await this.initializeTaskLanguage();
@@ -3438,6 +3460,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
     }
 
     onunload() {
+        taskScriptController?.abort();
         try { globalThis.__tmPublicApiRuntime?.cleanup?.(this); } catch (e) {}
         clearPluginResourceTextCache();
         this._taskDataChangedQueued = false;
@@ -3543,6 +3566,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
         try { delete globalThis.__taskHorizonEnsureXlsxModuleLoaded; } catch (e) {}
         try { delete globalThis.__taskHorizonXlsxRuntime; } catch (e) {}
         try { delete globalThis.__taskHorizonEnsureZipModuleLoaded; } catch (e) {}
+        try { delete globalThis.__taskHorizonZipRuntime; } catch (e) {}
         try { delete globalThis.__taskHorizonMount; } catch (e) {}
         try { delete globalThis.__TaskManagerCleanup; } catch (e) {}
         try { delete globalThis.__taskHorizonMountToken; } catch (e) {}

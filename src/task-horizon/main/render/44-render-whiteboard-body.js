@@ -997,8 +997,8 @@
                     const selected = String(state.whiteboardSelectedTaskId || '').trim() === tid;
                     const content = String(task?.content || '').trim();
                     const taskDone = isWhiteboardTaskDone(task);
-                    const dateValue = __tmGetTaskCardDateValue(task);
-                    const dateTxt = dateValue ? __tmFormatTaskCardDateValue(task) : '';
+                    const dateValue = __tmGetTaskCardDateValue(task, 'whiteboard');
+                    const dateTxt = dateValue ? __tmFormatTaskCardDateValue(task, 'whiteboard') : '';
                     const childTasks = children.map((cid) => taskById.get(cid)).filter(Boolean);
                     const directChildStats = getWhiteboardDirectChildStats(task, childTasks);
                     const totalChildren = Number(directChildStats.total) || 0;
@@ -1101,7 +1101,7 @@
                     if (whiteboardCardFields.has('priority') && __tmShouldRenderTaskCardPriority(task)) metaParts.push(priorityChip);
                     if (whiteboardCardFields.has('status') && __tmShouldRenderTaskCardStatus(task) && statusChip) metaParts.push(statusChip);
                     if (whiteboardCardFields.has('startDate')) metaParts.push(__tmRenderTaskCardStartDateHtml(task, 'whiteboard', editableMeta));
-                    if (whiteboardCardFields.has('date') && __tmShouldRenderTaskCardDate(task)) {
+                    if (whiteboardCardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'whiteboard')) {
                         const dateChipClass = `${dateValue ? ' tm-kanban-chip--date-has-value' : ' tm-kanban-chip--date-empty'}${isTaskOverdue ? ' tm-kanban-chip--date-overdue' : ''}`;
                         metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--date${dateChipClass}" data-tm-task-time-field="date" style="cursor:${editableMeta ? 'pointer' : 'default'};" ${editableMeta ? `onclick="tmWhiteboardEditDate('${escSq(tid)}', event)"` : ''} title="${editableMeta ? __tmT("calendar.clickToPickADate") : ''}">${esc(dateTxt || __tmT("calendar.due"))}</span>`);
                     }

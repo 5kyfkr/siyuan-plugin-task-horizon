@@ -1319,7 +1319,7 @@
 
     async function __tmExcelDownloadAttachmentBundle(XLSX, wb, filename, files) {
         await globalThis.__taskHorizonEnsureZipModuleLoaded?.();
-        const Zip = [globalThis.JSZip, globalThis.module?.exports, globalThis.exports]
+        const Zip = [globalThis.__taskHorizonZipRuntime, globalThis.JSZip, globalThis.module?.exports, globalThis.exports]
             .find((candidate) => typeof candidate === 'function' && typeof candidate.prototype?.generateAsync === 'function');
         if (!Zip) throw new Error(__tmT("settings.attachmentPackagingComponentNotLoaded"));
         const zip = new Zip();

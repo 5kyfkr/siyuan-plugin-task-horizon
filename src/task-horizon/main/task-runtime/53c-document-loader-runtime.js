@@ -1145,9 +1145,11 @@
                 if (!scopeResult?.ok) throw scopeResult?.error || new Error('custom-board-scope');
                 const resolvedScopes = scopeResult.result;
                 state.__tmCustomBoardSourceDocIdsByBoard = resolvedScopes.boardDocIds;
+                state.__tmCustomBoardSequenceScopesByBoard = resolvedScopes.boardSequenceScopes;
                 allDocIds = resolvedScopes.docIds;
             } else {
                 state.__tmCustomBoardSourceDocIdsByBoard = null;
+                state.__tmCustomBoardSequenceScopesByBoard = null;
                 allDocIds = await resolveDocIdsFromGroups(resolveScopeOptions);
             }
         } catch (error) {
@@ -1221,6 +1223,7 @@
                             verifyCachedScope: false,
                         });
                         state.__tmCustomBoardSourceDocIdsByBoard = resolvedScopes.boardDocIds;
+                        state.__tmCustomBoardSequenceScopesByBoard = resolvedScopes.boardSequenceScopes;
                         allDocIds = resolvedScopes.docIds;
                         scopeReadError = null;
                     } catch (error) {

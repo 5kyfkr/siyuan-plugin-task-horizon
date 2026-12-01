@@ -78,6 +78,24 @@ PYEOF
     rm -rf "$SOURCE_ROOT"
 fi
 
+# Match the release-only asset preparation in build.ps1.
+python3 - "$TEMP_DIR" <<'PYEOF'
+import json, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+task = root / 'task.js'
+code = task.read_bytes()
+keys = list(dict.fromkeys(re.findall(r'(?:window|globalThis)\.([A-Za-z0-9_]+)\s*=(?!=)', code.decode('utf-8'))))
+task.write_bytes(b'globalThis.__taskHorizonExplicitWindowExportKeys = ' + json.dumps(keys, separators=(',', ':')).encode() + b';\n' + code)
+for name, prefix, suffix in [
+    ('xlsx.full.min.js', b'((exports, module, require, window) => {\n', b'\nglobalThis.__taskHorizonXlsxRuntime = exports;\n})({});\n'),
+    ('jszip.min.js', b'((module) => {\nconst exports = module.exports;\n', b'\nglobalThis.__taskHorizonZipRuntime = module.exports;\n})({ exports: {} });\n'),
+]:
+    vendor = root / 'src' / 'vendor' / name
+    vendor.write_bytes(prefix + vendor.read_bytes() + suffix)
+PYEOF
+
 # Drop any stray .zip files at the temp root before packaging
 find "$TEMP_DIR" -maxdepth 1 -type f -name '*.zip' -delete
 

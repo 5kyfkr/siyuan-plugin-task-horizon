@@ -6,6 +6,15 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.0
+
+- **Board sets** add Whiteboard order mode. Tasks connected on the whiteboard follow its links; tasks not placed on it can remain visible using the existing filters and sorting, with a setting to toggle them. Empty sub-boards can also be hidden automatically, and Whiteboard order display is improved in board-set views.
+- **Kanban and board-set cards** no longer show the start date twice after it is set.
+- **Remote kernels** fix a plugin loading failure.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.5.9
 
 - **Recurring tasks and reminders**
@@ -20,9 +29,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - **Mobile** fixes duplicate Task Horizon entries in the top-bar drawer.
 - **Quickbar** waits for date edits to finish saving.
 - **Check-in rewards** now work when you check a task’s checkbox directly in a document.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.5.8
 

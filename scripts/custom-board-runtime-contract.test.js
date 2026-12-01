@@ -86,6 +86,7 @@ const context = {
 context.window = context;
 context.globalThis = context;
 vm.createContext(context);
+vm.runInContext("function __tmBuildDocTabCustomGroupActiveId(id) { return `__tm_doc_tab_group__:${encodeURIComponent(String(id || ''))}`; } function __tmNormalizeWhiteboardSequenceScope(scope) { return String(scope || '').toLowerCase() === 'tabgroup' ? 'tabGroup' : (String(scope || '').toLowerCase() === 'global' ? 'global' : 'document'); }", context);
 vm.runInContext(runtimeSource, context, { filename: '35-custom-board-runtime.js' });
 const migrationStart = storeSource.indexOf('    function __tmNormalizeCustomBoardGroupMode(');
 const migrationEnd = storeSource.indexOf('    // 设置存储', migrationStart);
@@ -192,7 +193,7 @@ context.SettingsStore.data.customBoardSets = [];
     context.__tmLoadDocScopeCacheStore = async () => null;
     context.__tmGetCachedDocScope = (key) => compositeScopeCache.get(key) || null;
     context.__tmRememberDocScope = (key, docIds, options = {}) => {
-        compositeScopeCache.set(key, { key, docIds: docIds.slice(), boardDocIds: options.boardDocIds || {} });
+        compositeScopeCache.set(key, { key, docIds: docIds.slice(), boardDocIds: options.boardDocIds || {}, boardSequenceScopes: options.boardSequenceScopes || {} });
         return true;
     };
     context.SettingsStore.data.customBoardSets = [{
@@ -211,11 +212,13 @@ context.SettingsStore.data.customBoardSets = [];
     };
     const firstScope = await vm.runInContext('__tmResolveCustomBoardSetDocumentScopes()', context);
     const secondScope = await vm.runInContext('__tmResolveCustomBoardSetDocumentScopes()', context);
-    assert.equal(scopeResolutionCalls, 1, 'the combination-board document scope must reuse the existing scope cache across repeated loads');
+    assert.equal(scopeResolutionCalls, 2, 'the combination-board scope must resolve the additional document group needed to map selected documents to their global whiteboards');
     assert.deepEqual(Array.from(firstScope.docIds), ['doc-a1', 'doc-b1']);
     assert.deepEqual(Array.from(secondScope.boardDocIds['board-a']), ['doc-a1']);
     assert.ok(Array.from(compositeScopeCache.values()).some((entry) => entry.boardDocIds?.['board-b']?.includes('doc-b1')),
         'composite combination-board scopes must persist per-board membership through the existing doc-scope cache API');
+    assert.ok(Array.from(compositeScopeCache.values()).some((entry) => entry.boardSequenceScopes?.['board-b']?.some((scope) => scope.boardKey === 'groupB' && scope.docIds.includes('doc-b1'))),
+        'combination-board document scopes must preserve the owning group key for global whiteboard links');
     assert.equal(vm.runInContext(
         "__tmNormalizeCachedCustomBoardDocIds({ 'board-a': [] }, [{ id: 'board-a' }])",
         context,
@@ -623,6 +626,10 @@ context.SettingsStore.data.customBoardSets = [];
     assert.deepEqual(plain.boardDocIds['both-groups'].sort(), ['doc-a1', 'doc-b-child', 'doc-b-tab', 'doc-b1']);
     assert.deepEqual(plain.boardDocIds['tab-in-b'].sort(), ['doc-b-child', 'doc-b-tab'],
         'tab-group membership must be intersected with its owning document group');
+    assert.ok(plain.boardSequenceScopes['tab-in-b'].some((scope) => scope.kind === 'docGroup' && scope.boardKey === 'groupB' && scope.docIds.includes('doc-b1')),
+        'a tab-group sub-board must retain its owning document-group global whiteboard scope');
+    assert.ok(plain.boardSequenceScopes['tab-in-b'].some((scope) => scope.kind === 'tabGroup' && scope.boardKey === '__tm_doc_tab_group__:tab-b' && scope.docIds.includes('doc-b-tab')),
+        'a tab-group sub-board must retain its own tab-group global whiteboard scope');
     assert.deepEqual(plain.docIds, ['doc-a1', 'doc-b-child', 'doc-b-tab', 'doc-b1', 'doc-c1'],
         'scope unions must cross document groups and be independent of the active group');
 
@@ -703,6 +710,30 @@ context.SettingsStore.data.customBoardSets = [];
     );
     delete context.__tmDateFilter;
     context.state.filterRules[0].keepMatchedTaskSubtree = false;
+    context.SettingsStore.data.whiteboardSequenceMode = true;
+    context.state.__tmCustomBoardSequenceScopesByBoard = {
+        'board-projection': [
+            { kind: 'docGroup', boardKey: 'work-group', docIds: ['doc-a1'] },
+            { kind: 'tabGroup', boardKey: '__tm_doc_tab_group__:work-tabs', docIds: ['doc-a1'] },
+        ],
+    };
+    const appliedSequenceScopes = [];
+    context.__tmApplyWhiteboardSequenceFilter = (tasks, options = {}) => {
+        appliedSequenceScopes.push(options?.whiteboardScope?.boardKey || 'document');
+        return tasks;
+    };
+    context.SettingsStore.data.whiteboardSequenceScope = 'global';
+    vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    assert.equal(appliedSequenceScopes.at(-1), 'work-group',
+        'combination-board global sequence must use the sub-board document group, independent of the active group');
+    context.SettingsStore.data.whiteboardSequenceScope = 'tabGroup';
+    vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    assert.equal(appliedSequenceScopes.at(-1), '__tm_doc_tab_group__:work-tabs',
+        'combination-board tab-group sequence must use the sub-board tab group');
+    context.SettingsStore.data.whiteboardSequenceScope = 'document';
+    vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    assert.equal(appliedSequenceScopes.at(-1), 'document',
+        'combination-board document sequence must continue using each task document whiteboard');
     vm.runInContext('__tmBuildCustomBoardProjection()', context);
     context.state.__tmLoadedDocIdsForTasks = ['doc-a1'];
     assert.equal(vm.runInContext('__tmRememberCurrentCustomBoardProjectionCache()', context), true,

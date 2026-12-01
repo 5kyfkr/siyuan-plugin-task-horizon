@@ -2678,6 +2678,16 @@
         }
     };
 
+    window.updateWhiteboardSequenceShowUnplacedTasks = async function(enabled) {
+        SettingsStore.data.whiteboardSequenceShowUnplacedTasks = !!enabled;
+        await SettingsStore.save();
+        try { __tmRecomputeTaskProjection({ reason: 'whiteboard-sequence-unplaced-tasks' }); } catch (e) {}
+        if (state.settingsModal) showSettings();
+        if (state.modal && document.body.contains(state.modal)) {
+            if (!__tmRerenderCurrentViewInPlace(state.modal)) render();
+        }
+    };
+
     window.updateWhiteboardNoteDefaultFontSize = async function(value) {
         const n = Number(value);
         SettingsStore.data.whiteboardNoteDefaultFontSize = Number.isFinite(n) ? Math.max(10, Math.min(40, Math.round(n))) : 20;

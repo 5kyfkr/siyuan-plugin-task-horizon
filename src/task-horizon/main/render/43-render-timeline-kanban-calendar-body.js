@@ -1373,8 +1373,8 @@
                     fallbackColor: taskDone ? '#9e9e9e' : '#757575',
                     fallbackName: taskDone ? __tmT("quickbar.done") : (defaultUndoneOpt?.name || __tmT("homepage.toDo")),
                 });
-                const timeTxt = __tmGetTaskCardDateValue(task);
-                const dateTxt = timeTxt ? __tmFormatTaskCardDateValue(task) : '';
+                const timeTxt = __tmGetTaskCardDateValue(task, 'kanban');
+                const dateTxt = timeTxt ? __tmFormatTaskCardDateValue(task, 'kanban') : '';
                 const isTaskOverdue = __tmIsTaskCardDateOverdue(task, completedTodayKey);
                 const directChildStats = getDirectChildStats(task);
                 const totalChildren = directChildStats.total;
@@ -1391,7 +1391,7 @@
                 if (kanbanCardFields.has('priority') && __tmShouldRenderTaskCardPriority(task)) metaParts.push(priorityChip);
                 if (kanbanCardFields.has('status') && __tmShouldRenderTaskCardStatus(task) && statusChip) metaParts.push(statusChip);
                 if (kanbanCardFields.has('startDate')) metaParts.push(__tmRenderTaskCardStartDateHtml(task, 'kanban'));
-                if (kanbanCardFields.has('date') && __tmShouldRenderTaskCardDate(task)) {
+                if (kanbanCardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'kanban')) {
                     const dateChipClass = `${timeTxt ? ' tm-kanban-chip--date-has-value' : ' tm-kanban-chip--date-empty'}${isTaskOverdue ? ' tm-kanban-chip--date-overdue' : ''}`;
                     metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--date${dateChipClass}" data-tm-task-time-field="date" onclick="tmKanbanPickDate('${id}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToPickADate")}">${esc(dateTxt || __tmT("calendar.due"))}</span>`);
                 }
@@ -1859,7 +1859,11 @@
                     return () => renderActiveGroups() + renderCompletedRootGroup();
                 };
                 const customBoardNavItems = [];
-                const customColumnsHtml = customBoardColumns.map((column) => {
+                const visibleCustomBoardColumns = state.__tmCustomBoardLoading === true
+                    ? customBoardColumns
+                    : customBoardColumns.filter((column) => column?.hideWhenEmpty !== true
+                        || (Array.isArray(column?.tasks) && column.tasks.length > 0));
+                const customColumnsHtml = visibleCustomBoardColumns.map((column) => {
                     const boardId = String(column?.id || '').trim();
                     const boardGroupMode = __tmNormalizeCustomBoardGroupMode(column?.groupMode);
                     const columnKey = `custom:${boardId}`;
@@ -2075,10 +2079,10 @@
                     columnPatch.handled = true;
                     return customColumnsHtml;
                 }
-                const emptyHtml = customBoardColumns.length ? '' : `<div class="tm-kanban-col" data-kind="custom" data-status="custom:empty" data-col-key="custom:empty" style="width:${kanbanColW}px;min-width:${kanbanColW}px;max-width:${kanbanColW}px;--tm-kanban-lane-color:var(--tm-primary-color);">
+                const emptyHtml = visibleCustomBoardColumns.length ? '' : `<div class="tm-kanban-col" data-kind="custom" data-status="custom:empty" data-col-key="custom:empty" style="width:${kanbanColW}px;min-width:${kanbanColW}px;max-width:${kanbanColW}px;--tm-kanban-lane-color:var(--tm-primary-color);">
                     <div class="tm-kanban-col-body">
-                        <div class="tm-kanban-empty">${__tmT("task.noSubBoardsYet")}</div>
-                        <button type="button" class="tm-btn tm-btn-info bc-btn bc-btn--sm" onclick="tmOpenCustomBoardSetManager()" style="margin:auto;">${__tmRenderLucideIcon('plus')}<span>${__tmT("task.addSubBoard")}</span></button>
+                        <div class="tm-kanban-empty">${__tmT(customBoardColumns.length ? "task.noSubBoardsWithTasks" : "task.noSubBoardsYet")}</div>
+                        <button type="button" class="tm-btn tm-btn-info bc-btn bc-btn--sm" onclick="tmOpenCustomBoardSetManager()" style="margin:auto;">${__tmRenderLucideIcon(customBoardColumns.length ? 'settings-2' : 'plus')}<span>${__tmT(customBoardColumns.length ? "task.manageCombinationBoards" : "task.addSubBoard")}</span></button>
                     </div>
                 </div>`;
                 const customBoardNavHtml = renderKanbanBoardNavHtml(customBoardNavItems);

@@ -2926,6 +2926,7 @@
             alwaysShowTaskDocHeadingGroups: data.alwaysShowTaskDocHeadingGroups ? 1 : 0,
             whiteboardSequenceMode: data.whiteboardSequenceMode ? 1 : 0,
             whiteboardSequenceScope: __tmNormalizeWhiteboardSequenceScope(data.whiteboardSequenceScope),
+            whiteboardSequenceShowUnplacedTasks: data.whiteboardSequenceShowUnplacedTasks !== false ? 1 : 0,
             customTaskOrder: (typeof __tmBuildCustomTaskOrderFingerprint === 'function' && __tmRuleSortsUseCustomOrderField(rule))
                 ? __tmBuildCustomTaskOrderFingerprint(rule, opts.docIds || state?.__tmLoadedDocIdsForTasks || [])
                 : '',
@@ -4216,6 +4217,21 @@
         return out;
     }
 
+    function __tmNormalizeDocScopeSequenceScopes(input) {
+        const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+        const out = {};
+        Object.entries(source).forEach(([boardId0, scopes0]) => {
+            const boardId = String(boardId0 || '').trim();
+            const scopes = (Array.isArray(scopes0) ? scopes0 : []).map((scope) => ({
+                kind: String(scope?.kind || 'docGroup').trim() || 'docGroup',
+                boardKey: String(scope?.boardKey || '').trim(),
+                docIds: __tmNormalizeDocScopeDocIds(scope?.docIds || []),
+            })).filter((scope) => scope.boardKey && scope.docIds.length);
+            if (boardId && scopes.length) out[boardId] = scopes;
+        });
+        return out;
+    }
+
     function __tmNormalizeDocScopeCache(raw = null) {
         const source = (raw && typeof raw === 'object') ? raw : {};
         const sourceScopes = (source.scopes && typeof source.scopes === 'object') ? source.scopes : {};
@@ -4248,6 +4264,8 @@
                 });
                 if (Object.keys(boardDocIds).length) normalizedEntry.boardDocIds = boardDocIds;
             }
+            const boardSequenceScopes = __tmNormalizeDocScopeSequenceScopes(entry.boardSequenceScopes);
+            if (Object.keys(boardSequenceScopes).length) normalizedEntry.boardSequenceScopes = boardSequenceScopes;
             scopes[key] = normalizedEntry;
         });
         return {
@@ -4292,6 +4310,8 @@
                 });
                 if (Object.keys(boardDocIds).length) normalized.boardDocIds = boardDocIds;
             }
+            const boardSequenceScopes = __tmNormalizeDocScopeSequenceScopes(entry.boardSequenceScopes);
+            if (Object.keys(boardSequenceScopes).length) normalized.boardSequenceScopes = boardSequenceScopes;
             const addedBytes = __tmEstimateJsonByteSize(key) + __tmEstimateJsonByteSize(normalized) + 2;
             if (bytes + addedBytes > __TM_DOC_SCOPE_CACHE_MAX_BYTES) break;
             out.scopes[key] = normalized;
@@ -4386,6 +4406,8 @@
                     __tmNormalizeDocScopeDocIds(ids0 || []),
                 ]).filter(([boardId, ids0]) => !!boardId && ids0.length > 0));
             }
+            const boardSequenceScopes = __tmNormalizeDocScopeSequenceScopes(entry.boardSequenceScopes);
+            if (Object.keys(boardSequenceScopes).length) cached.boardSequenceScopes = boardSequenceScopes;
             return cached;
         } catch (e) {
             return null;
@@ -4418,6 +4440,8 @@
             });
             if (Object.keys(boardDocIds).length) entry.boardDocIds = boardDocIds;
         }
+        const boardSequenceScopes = __tmNormalizeDocScopeSequenceScopes(opts.boardSequenceScopes);
+        if (Object.keys(boardSequenceScopes).length) entry.boardSequenceScopes = boardSequenceScopes;
         store.scopes[key] = entry;
         __tmDocScopeCachePending.set(key, entry);
         const nextStore = __tmPruneDocScopeCacheToLimits(store);
@@ -5425,6 +5449,7 @@
             whiteboardGlobalBoardsByGroup: __tmNormalizeWhiteboardGlobalBoardsByGroupMap(src.whiteboardGlobalBoardsByGroup),
             whiteboardSequenceMode: !!src.whiteboardSequenceMode,
             whiteboardSequenceScope: __tmNormalizeWhiteboardSequenceScope(src.whiteboardSequenceScope),
+            whiteboardSequenceShowUnplacedTasks: src.whiteboardSequenceShowUnplacedTasks !== false,
         };
     }
 
@@ -9231,6 +9256,7 @@
             whiteboardGlobalBoardsByGroup: {},
             whiteboardSequenceMode: false,
             whiteboardSequenceScope: 'document',
+            whiteboardSequenceShowUnplacedTasks: true,
             collapseAllIncludesGroups: false,
             serverSyncOnManualRefresh: false,
             serverSyncSessionStateOnManualRefresh: false,
@@ -9961,6 +9987,7 @@
                                 if (typeof cloudData.whiteboardAllTabsLayoutMode === 'string') this.data.whiteboardAllTabsLayoutMode = cloudData.whiteboardAllTabsLayoutMode;
                                 if (typeof cloudData.whiteboardSequenceMode === 'boolean') this.data.whiteboardSequenceMode = cloudData.whiteboardSequenceMode;
                                 if (typeof cloudData.whiteboardSequenceScope === 'string') this.data.whiteboardSequenceScope = __tmNormalizeWhiteboardSequenceScope(cloudData.whiteboardSequenceScope);
+                                if (typeof cloudData.whiteboardSequenceShowUnplacedTasks === 'boolean') this.data.whiteboardSequenceShowUnplacedTasks = cloudData.whiteboardSequenceShowUnplacedTasks;
                                 __tmAssignWhiteboardSettingsState(this.data, cloudData);
                                 if (cloudData.docColorMap && typeof cloudData.docColorMap === 'object') this.data.docColorMap = cloudData.docColorMap;
                                 if (typeof cloudData.docColorSeed === 'number') this.data.docColorSeed = cloudData.docColorSeed;
@@ -10554,6 +10581,7 @@
             this.data.whiteboardGlobalBoardsByGroup = Storage.get('tm_whiteboard_global_boards_by_group', this.data.whiteboardGlobalBoardsByGroup) || {};
             this.data.whiteboardSequenceMode = Storage.get('tm_whiteboard_sequence_mode', this.data.whiteboardSequenceMode);
             this.data.whiteboardSequenceScope = __tmNormalizeWhiteboardSequenceScope(Storage.get('tm_whiteboard_sequence_scope', this.data.whiteboardSequenceScope));
+            this.data.whiteboardSequenceShowUnplacedTasks = Storage.get('tm_whiteboard_sequence_show_unplaced_tasks', this.data.whiteboardSequenceShowUnplacedTasks) !== false;
             this.data.docColorMap = Storage.get('tm_doc_color_map', this.data.docColorMap) || {};
             this.data.docColorSeed = Storage.get('tm_doc_color_seed', this.data.docColorSeed);
             this.data.docDefaultColorScheme = Storage.get('tm_doc_default_color_scheme', this.data.docDefaultColorScheme) || this.data.docDefaultColorScheme;
@@ -11170,6 +11198,7 @@
             Storage.set('tm_whiteboard_global_boards_by_group', this.data.whiteboardGlobalBoardsByGroup || {});
             Storage.set('tm_whiteboard_sequence_mode', !!this.data.whiteboardSequenceMode);
             Storage.set('tm_whiteboard_sequence_scope', __tmNormalizeWhiteboardSequenceScope(this.data.whiteboardSequenceScope));
+            Storage.set('tm_whiteboard_sequence_show_unplaced_tasks', this.data.whiteboardSequenceShowUnplacedTasks !== false);
             Storage.set('tm_doc_color_map', this.data.docColorMap || {});
             Storage.set('tm_doc_color_seed', Number(this.data.docColorSeed) || 1);
             Storage.set('tm_doc_default_color_scheme', this.data.docDefaultColorScheme || { palette: 'random', seed: Number(this.data.docColorSeed) || 1, baseColor: '#3b82f6' });
@@ -11569,6 +11598,7 @@
             this.data.whiteboardAllTabsLayoutMode = __tmNormalizeWhiteboardAllTabsLayoutMode(this.data.whiteboardAllTabsLayoutMode);
             this.data.whiteboardSequenceMode = !!this.data.whiteboardSequenceMode;
             this.data.whiteboardSequenceScope = __tmNormalizeWhiteboardSequenceScope(this.data.whiteboardSequenceScope);
+            this.data.whiteboardSequenceShowUnplacedTasks = this.data.whiteboardSequenceShowUnplacedTasks !== false;
             const wbPlaced0 = (this.data.whiteboardPlacedTaskIds && typeof this.data.whiteboardPlacedTaskIds === 'object' && !Array.isArray(this.data.whiteboardPlacedTaskIds))
                 ? this.data.whiteboardPlacedTaskIds
                 : {};

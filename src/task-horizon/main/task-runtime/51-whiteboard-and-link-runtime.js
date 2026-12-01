@@ -8279,9 +8279,9 @@ return false;
         if (__tmTaskCardFieldEnabled(viewKey, 'startDate')) {
             metaParts.push(__tmRenderTaskCardStartDateHtml(taskLike, viewKey, editableWhiteboard));
         }
-        if (__tmTaskCardFieldEnabled(viewKey, 'date') && __tmShouldRenderTaskCardDate(taskLike)) {
-            const dateValue = __tmGetTaskCardDateValue(taskLike);
-            const dateText = dateValue ? __tmFormatTaskCardDateValue(taskLike) : '';
+        if (__tmTaskCardFieldEnabled(viewKey, 'date') && __tmShouldRenderTaskCardDate(taskLike, viewKey)) {
+            const dateValue = __tmGetTaskCardDateValue(taskLike, viewKey);
+            const dateText = dateValue ? __tmFormatTaskCardDateValue(taskLike, viewKey) : '';
             const dateChipClass = `${dateValue ? ' tm-kanban-chip--date-has-value' : ' tm-kanban-chip--date-empty'}${__tmIsTaskCardDateOverdue(taskLike) ? ' tm-kanban-chip--date-overdue' : ''}`;
             if (viewKey === 'whiteboard') {
                 metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--date${dateChipClass}" data-tm-task-time-field="date" style="cursor:${editableWhiteboard ? 'pointer' : 'default'};" ${editableWhiteboard ? `onclick="tmWhiteboardEditDate('${escSq(tid)}', event)"` : ''} title="${editableWhiteboard ? __tmT("calendar.clickToPickADate") : ''}">${esc(dateText || __tmT("calendar.due"))}</span>`);

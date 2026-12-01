@@ -11498,11 +11498,22 @@ return Number(state.contextInteractionQuietUntil || 0);
         return cycleNodes;
     }
 
-    function __tmBuildWhiteboardSequenceModel(candidateTasks) {
+    function __tmBuildWhiteboardSequenceModel(candidateTasks, options = {}) {
         const list = Array.isArray(candidateTasks) ? candidateTasks : [];
-        if (!list.length) return { visible: null, sequenceChildRoots: new Set() };
-        const sequenceScope = __tmNormalizeWhiteboardSequenceScope(SettingsStore.data.whiteboardSequenceScope);
-        const whiteboardScope = __tmResolveWhiteboardScope({ source: sequenceScope });
+        if (!list.length) return { visible: null, sequenceChildRoots: new Set(), unplacedTaskIds: new Set() };
+        const sequenceOptions = options && typeof options === 'object' ? options : {};
+        const sequenceScope = __tmNormalizeWhiteboardSequenceScope(
+            sequenceOptions.sequenceScope ?? SettingsStore.data.whiteboardSequenceScope
+        );
+        const whiteboardScope = sequenceOptions.whiteboardScope && typeof sequenceOptions.whiteboardScope === 'object'
+            ? sequenceOptions.whiteboardScope
+            : __tmResolveWhiteboardScope({
+                source: sequenceScope,
+                activeDocId: sequenceOptions.activeDocId,
+                currentGroupId: sequenceOptions.currentGroupId,
+                docIds: sequenceOptions.docIds,
+                docs: sequenceOptions.docs,
+            });
         const useGlobalSequence = !!whiteboardScope.boardKey;
         const sequenceTasks = useGlobalSequence
             ? (() => {
@@ -11520,11 +11531,37 @@ return Number(state.contextInteractionQuietUntil || 0);
             : list;
         const orderMap = new Map(sequenceTasks.map((t, i) => [String(t?.id || '').trim(), i]));
         const taskIds = Array.from(orderMap.keys()).filter(Boolean);
-        if (!taskIds.length) return { visible: null, sequenceChildRoots: new Set() };
+        if (!taskIds.length) return { visible: null, sequenceChildRoots: new Set(), unplacedTaskIds: new Set() };
 
         const globalBoard = useGlobalSequence ? __tmGetWhiteboardGlobalBoardState(whiteboardScope.boardKey) : null;
         const globalPlacedTaskIds = (globalBoard?.placedTaskIds && typeof globalBoard.placedTaskIds === 'object') ? globalBoard.placedTaskIds : {};
+        const localPlacedTaskIds = !useGlobalSequence && typeof __tmGetWhiteboardPlacedTaskMap === 'function'
+            ? __tmGetWhiteboardPlacedTaskMap()
+            : null;
+        const placementStateAvailable = useGlobalSequence || !!localPlacedTaskIds;
+        const placedTaskIds = useGlobalSequence ? globalPlacedTaskIds : (localPlacedTaskIds || {});
         const globalDetachedChildren = (globalBoard?.detachedChildren && typeof globalBoard.detachedChildren === 'object') ? globalBoard.detachedChildren : {};
+        const isDetachedInSequenceScope = (id) => {
+            if (!useGlobalSequence) return __tmIsWhiteboardChildDetached(id);
+            const item = globalDetachedChildren[String(id || '').trim()];
+            return !!(item && typeof item === 'object' && item.detached === true);
+        };
+        const isTaskPlacedInSequenceScope = (id) => {
+            const taskId = String(id || '').trim();
+            if (!taskId || !placementStateAvailable) return !!taskId;
+            if (placedTaskIds[taskId]) return true;
+            let childId = taskId;
+            let parentId = String(__tmResolveWhiteboardTaskParentId(childId) || '').trim();
+            const seen = new Set([taskId]);
+            while (parentId && !seen.has(parentId)) {
+                if (isDetachedInSequenceScope(childId)) return false;
+                if (placedTaskIds[parentId]) return true;
+                seen.add(parentId);
+                childId = parentId;
+                parentId = String(__tmResolveWhiteboardTaskParentId(childId) || '').trim();
+            }
+            return false;
+        };
         const globalLinks = useGlobalSequence ? __tmGetWhiteboardScopeLinks(whiteboardScope) : [];
         const byDoc = new Map();
         if (useGlobalSequence) {
@@ -11542,22 +11579,28 @@ return Number(state.contextInteractionQuietUntil || 0);
                 byDoc.get(did).add(id);
             });
         }
-        if (!byDoc.size) return { visible: null, sequenceChildRoots: new Set() };
+        if (!byDoc.size) return { visible: null, sequenceChildRoots: new Set(), unplacedTaskIds: new Set() };
 
         const manualLinksRuntime = __tmGetManualTaskLinksRuntime();
         const manualLinksByDoc = manualLinksRuntime.byDoc instanceof Map ? manualLinksRuntime.byDoc : new Map();
         const visible = new Set();
         const sequenceChildRoots = new Set();
+        const unplacedTaskIds = new Set();
+        list.forEach((task) => {
+            const id = String(task?.id || '').trim();
+            if (id && !isTaskPlacedInSequenceScope(id)) unplacedTaskIds.add(id);
+        });
 
         byDoc.forEach((nodes, docId) => {
             const docLinks = useGlobalSequence
                 ? globalLinks
                 : (Array.isArray(manualLinksByDoc.get(docId)) ? manualLinksByDoc.get(docId) : []);
-            const isDetachedInScope = (id) => {
-                if (!useGlobalSequence) return __tmIsWhiteboardChildDetached(id);
-                const item = globalDetachedChildren[String(id || '').trim()];
-                return !!(item && typeof item === 'object' && item.detached === true);
-            };
+            const validDocLinks = docLinks.filter((ln) => {
+                const from = String(ln?.from || '').trim();
+                const to = String(ln?.to || '').trim();
+                return !!from && !!to && isTaskPlacedInSequenceScope(from) && isTaskPlacedInSequenceScope(to);
+            });
+            const isDetachedInScope = isDetachedInSequenceScope;
             const linkedChildRoots = new Set();
             const detachedChildRoots = new Set();
             const nestedLinkedChildRoots = new Set();
@@ -11575,7 +11618,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                 ).trim();
                 return !!parentDocId && parentDocId === docId;
             };
-            docLinks.forEach((ln) => {
+            validDocLinks.forEach((ln) => {
                 const from = String(ln?.from || '').trim();
                 const to = String(ln?.to || '').trim();
                 [from, to].forEach((id) => {
@@ -11624,7 +11667,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             seqNodes.forEach((id) => {
                 adj.set(id, []);
             });
-            docLinks.forEach((ln) => {
+            validDocLinks.forEach((ln) => {
                 const from = String(ln?.from || '').trim();
                 const to = String(ln?.to || '').trim();
                 if (!from || !to || from === to) return;
@@ -11749,11 +11792,14 @@ return Number(state.contextInteractionQuietUntil || 0);
             });
         });
 
-        return { visible, sequenceChildRoots };
+        if (SettingsStore.data.whiteboardSequenceShowUnplacedTasks !== false) {
+            unplacedTaskIds.forEach((id) => visible.add(id));
+        }
+        return { visible, sequenceChildRoots, unplacedTaskIds };
     }
 
-    function __tmBuildWhiteboardSequenceVisibleTaskSet(candidateTasks) {
-        return __tmBuildWhiteboardSequenceModel(candidateTasks).visible;
+    function __tmBuildWhiteboardSequenceVisibleTaskSet(candidateTasks, options = {}) {
+        return __tmBuildWhiteboardSequenceModel(candidateTasks, options).visible;
     }
 
     function __tmBuildWhiteboardSequenceActiveTaskList(tasks, sequenceChildRoots = new Set()) {
@@ -11807,12 +11853,13 @@ return Number(state.contextInteractionQuietUntil || 0);
         });
     }
 
-    function __tmApplyWhiteboardSequenceFilter(tasks) {
+    function __tmApplyWhiteboardSequenceFilter(tasks, options = {}) {
         const list = Array.isArray(tasks) ? tasks : [];
         if (!list.length) return list;
         if (state.viewMode === 'whiteboard') return list;
         if (!SettingsStore.data.whiteboardSequenceMode) return list;
-        const sequenceModel = __tmBuildWhiteboardSequenceModel(list);
+        const sequenceOptions = options && typeof options === 'object' ? options : {};
+        const sequenceModel = __tmBuildWhiteboardSequenceModel(list, sequenceOptions);
         const hasCompletedTasks = list.some((task) => {
             try {
                 return typeof __tmIsTaskDoneEffective === 'function'
@@ -11825,20 +11872,32 @@ return Number(state.contextInteractionQuietUntil || 0);
         if (hasCompletedTasks) {
             const activeList = __tmBuildWhiteboardSequenceActiveTaskList(list, sequenceModel.sequenceChildRoots);
             if (activeList.length > 0 && activeList.length < list.length) {
-                const activeVisibleSet = __tmBuildWhiteboardSequenceModel(activeList).visible;
+                const activeVisibleSet = __tmBuildWhiteboardSequenceModel(activeList, sequenceOptions).visible;
                 if (activeVisibleSet instanceof Set && activeVisibleSet.size) {
                     return list.filter((task) => {
                         const taskDone = typeof __tmIsTaskDoneEffective === 'function'
                             ? __tmIsTaskDoneEffective(task)
                             : !!task?.done;
-                        return taskDone || activeVisibleSet.has(String(task?.id || '').trim());
+                        const taskId = String(task?.id || '').trim();
+                        return taskDone || activeVisibleSet.has(taskId)
+                            || (SettingsStore.data.whiteboardSequenceShowUnplacedTasks !== false
+                                && sequenceModel.unplacedTaskIds?.has?.(taskId));
                     });
                 }
             }
         }
         const visibleSet = sequenceModel.visible;
-        if (!(visibleSet instanceof Set) || !visibleSet.size) return list;
-        return list.filter((task) => visibleSet.has(String(task?.id || '').trim()));
+        const unplacedTaskIds = sequenceModel.unplacedTaskIds instanceof Set ? sequenceModel.unplacedTaskIds : new Set();
+        if (!(visibleSet instanceof Set) || !visibleSet.size) {
+            if (SettingsStore.data.whiteboardSequenceShowUnplacedTasks === false) {
+                return list.filter((task) => !unplacedTaskIds.has(String(task?.id || '').trim()));
+            }
+            return list;
+        }
+        return list.filter((task) => {
+            const id = String(task?.id || '').trim();
+            return visibleSet.has(id) || (SettingsStore.data.whiteboardSequenceShowUnplacedTasks !== false && unplacedTaskIds.has(id));
+        });
     }
 
     async function __tmTryRestoreCurrentDocTabViewSnapshot(docId, groupId) {
