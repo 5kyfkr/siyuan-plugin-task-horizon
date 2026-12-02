@@ -11,6 +11,7 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - **Board sets** add Whiteboard order mode. Tasks connected on the whiteboard follow its links; tasks not placed on it can remain visible using the existing filters and sorting, with a setting to toggle them. Empty sub-boards can also be hidden automatically, and Whiteboard order display is improved in board-set views.
 - **Kanban and board-set cards** no longer show the start date twice after it is set.
 - **Remote kernels** fix a plugin loading failure.
+- **Calendar** fixes the preview falling out of alignment with the time grid when you drag a schedule’s edge in the sidebar. The saved times now match the final preview.
 
 <details>
 <summary>Previous releases</summary>

@@ -7177,6 +7177,30 @@
         return { start, allDay: false, timeCol };
     }
 
+    function updatePrototypeTimedResizeRange(drag, edge, start, end, timedTarget, fallbackDeltaMs) {
+        const fallbackBase = edge === 'end' ? end : start;
+        const target = timedTarget?.start instanceof Date
+            ? timedTarget.start.getTime()
+            : fallbackBase.getTime() + fallbackDeltaMs;
+        const minimumDuration = 30 * 60000;
+        drag.previewStart = edge === 'start'
+            ? new Date(Math.min(target, end.getTime() - minimumDuration))
+            : new Date(start.getTime());
+        drag.previewEnd = edge === 'end'
+            ? new Date(Math.max(target, start.getTime() + minimumDuration))
+            : new Date(end.getTime());
+    }
+
+    function applyPrototypeTimedResizeGeometry(drag, edge, dayStart, metrics) {
+        const startMinute = dayStart ? (drag.previewStart.getTime() - dayStart.getTime()) / 60000 : NaN;
+        const endMinute = dayStart ? (drag.previewEnd.getTime() - dayStart.getTime()) / 60000 : NaN;
+        const top = Number.isFinite(startMinute) ? prototypeTimelineYForMinute(startMinute, metrics) : drag.originTopPx;
+        const bottom = Number.isFinite(endMinute) ? prototypeTimelineYForMinute(endMinute, metrics) : drag.originTopPx + drag.originHeightPx;
+        const height = Math.max(24, bottom - top);
+        drag.eventEl.style.setProperty('top', `${Math.round(edge === 'start' ? bottom - height : top)}px`, 'important');
+        drag.eventEl.style.setProperty('height', `${Math.round(height)}px`, 'important');
+    }
+
     function buildPrototypeTimedDragPreview(eventApi, drag) {
         const projected = Object.create(eventApi);
         const keepOrigin = eventApi.allDay === true;
@@ -21853,6 +21877,34 @@
                     try { visualEl.classList.remove('tm-proto-event--dragging'); } catch (e) {}
                     if (drag.previewRendered || drag.previewMode === 'timed') queueSidePrototypeRender();
                 };
+                const updateSideScheduleResizePreview = (drag, event) => {
+                    // Preview repaints replace the canvas. Resolve the target from the mounted grid.
+                    const canvas = surface.querySelector('.tm-proto-time-canvas');
+                    const scrollTop = canvas?.closest('.tm-proto-time-scroll')?.scrollTop;
+                    if (sidePrototypeDragScrollSnapshot && Number.isFinite(scrollTop)) {
+                        sidePrototypeDragScrollSnapshot.scrollTop = scrollTop;
+                    }
+                    const settings = getSettings();
+                    const timedTarget = resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY);
+                    const minute = prototypeTimelineMinutesAtPoint(canvas, event.clientY, settings);
+                    const minuteDelta = Number.isFinite(minute) && Number.isFinite(drag.timePointerMinute)
+                        ? Math.round((minute - drag.timePointerMinute) / 15) * 15
+                        : 0;
+                    updatePrototypeTimedResizeRange(drag, drag.edge, drag.originStart, drag.originEnd, timedTarget, minuteDelta * 60000);
+                    const previewKey = `${drag.id}|timed|${drag.previewStart.getTime()}|${drag.previewEnd.getTime()}`;
+                    drag.previewMode = 'timed';
+                    if (drag.previewKey !== previewKey) {
+                        drag.previewKey = previewKey;
+                        const changed = drag.previewStart.getTime() !== drag.originStart.getTime()
+                            || drag.previewEnd.getTime() !== drag.originEnd.getTime();
+                        if (changed || drag.previewRendered) {
+                            try { renderSidePrototype(); } catch (e) { queueSidePrototypeRender(); }
+                        }
+                    }
+                    const activeCanvas = drag.eventEl.closest('.tm-proto-time-canvas');
+                    const metrics = getPrototypeTimelineMetricsFromCanvas(activeCanvas, settings);
+                    applyPrototypeTimedResizeGeometry(drag, drag.edge, drag.timeDayStart, metrics);
+                };
                 bindPrototypeSurfacePointerHandler(surface, 'pointerdown', (event) => {
                     const target = event.target instanceof Element ? event.target : null;
                     if (typeof event.button === 'number' && event.button !== 0) {
@@ -21871,9 +21923,10 @@
                         // cancel the calendar pointer gesture before its preview.
                         if (event.pointerType === 'mouse' && eventEl.classList.contains('tm-proto-span-bar')) event.preventDefault();
                         const resizeHandle = target?.closest?.('[data-tm-proto-resize]');
-                        const edge = String(resizeHandle?.getAttribute?.('data-tm-proto-resize') || '').trim();
+                        const handleEdge = String(resizeHandle?.getAttribute?.('data-tm-proto-resize') || '').trim();
+                        const edge = handleEdge === 'start' || handleEdge === 'end' ? handleEdge : '';
                         const isTouchPointer = event.pointerType === 'touch' || event.pointerType === 'pen';
-                        const isTouchResize = isTouchPointer && (edge === 'start' || edge === 'end');
+                        const isTouchResize = isTouchPointer && !!edge;
                         if (isTouchResize && sidePrototypeSelectedEventId !== id) return;
                         if (!isTouchPointer) {
                             sidePrototypeSelectedEventId = id;
@@ -21909,7 +21962,9 @@
                             startY: Number(event.clientY) || 0,
                             // Only a previously selected card exposes immediate touch resizing.
                             started: !isTouchPointer || isTouchResize, moved: false,
-                            edge: edge === 'start' || edge === 'end' ? edge : '', timer: 0,
+                            edge, timer: 0,
+                            timedScheduleResize: !!edge && !!timeDayKey && eventApi.allDay !== true
+                                && eventApi.extendedProps?.__tmSource === 'schedule',
                             originTransform: visualEl instanceof HTMLElement ? (visualEl.style.transform || '') : '',
                             originTop: visualEl instanceof HTMLElement ? (visualEl.style.top || '') : '',
                             originHeight: visualEl instanceof HTMLElement ? (visualEl.style.height || '') : '',
@@ -22027,6 +22082,8 @@
                                     drag.previewKey = '';
                                     try { queueSidePrototypeRender(); } catch (e) {}
                                 }
+                            } else if (eventApi && drag.timedScheduleResize) {
+                                updateSideScheduleResizePreview(drag, event);
                             } else if (eventApi && eventApi.allDay !== true && drag.visualEl instanceof HTMLElement && drag.originRect && drag.timeColRect) {
                                 const liveSettings = getSettings();
                                 const canvas = drag.timeCanvas instanceof HTMLElement
@@ -22175,17 +22232,22 @@
                             ? resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY)
                             : null;
                         const oldDurationMin = Math.max(30, Math.round((oldEnd - oldStart) / 60000 / 15) * 15);
-                        const minuteDelta = eventApi.allDay !== true && Number.isFinite(Number(drag.previewMinuteDelta))
+                        if (drag.timedScheduleResize && sidePrototypeDragScrollSnapshot) {
+                            const scroller = timeCanvas?.closest('.tm-proto-time-scroll');
+                            if (scroller) sidePrototypeDragScrollSnapshot.scrollTop = scroller.scrollTop;
+                        }
+                        // Commit the range already displayed during the resize, as in the main grid.
+                        const minuteDelta = drag.timedScheduleResize ? 0 : (eventApi.allDay !== true && Number.isFinite(Number(drag.previewMinuteDelta))
                             ? Number(drag.previewMinuteDelta)
                             : (eventApi.allDay !== true && Number.isFinite(Number(drag.timePointerMinute))
                                 && Number.isFinite(prototypeTimelineMinutesAtPoint(timeCanvas, event.clientY, liveSettings))
                                 ? Math.round((prototypeTimelineMinutesAtPoint(timeCanvas, event.clientY, liveSettings) - Number(drag.timePointerMinute)) / 15) * 15
-                                : 0);
-                        const pointerDate = drag.edge === 'start' && drag.previewStart instanceof Date
+                                : 0));
+                        const pointerDate = drag.timedScheduleResize ? null : (drag.edge === 'start' && drag.previewStart instanceof Date
                             ? new Date(drag.previewStart.getTime())
                             : (drag.edge === 'end' && drag.previewEnd instanceof Date
                                 ? new Date(drag.previewEnd.getTime())
-                                : (eventApi.allDay !== true ? toDate(event.clientY) : null));
+                                : (eventApi.allDay !== true ? toDate(event.clientY) : null)));
                         let nextStart = eventApi.allDay === true
                             ? new Date(oldStart.getTime())
                             : (drag.previewStart instanceof Date
@@ -22371,11 +22433,12 @@
             if (nextTimeScroller instanceof HTMLElement && Number.isFinite(previousTimeScrollTop)) {
                 try { nextTimeScroller.scrollTop = previousTimeScrollTop; } catch (e) {}
             }
-            if (nextTimeScroller instanceof HTMLElement && Number.isFinite(restoreTimeScrollTop)) {
+            // During resize, preserve the live scroll position copied above.
+            if (!sidePrototypeEventDrag?.timedScheduleResize && nextTimeScroller instanceof HTMLElement && Number.isFinite(restoreTimeScrollTop)) {
                 const restoreCanvas = nextTimeScroller.querySelector('.tm-proto-time-canvas');
                 const restoreHourHeight = restoreCanvas?.dataset.tmProtoHourHeight;
                 const restoreScroll = () => {
-                    if (!nextTimeScroller.isConnected) return;
+                    if (!nextTimeScroller.isConnected || sidePrototypeEventDrag?.timedScheduleResize) return;
                     if (restoreCanvas?.dataset.tmProtoHourHeight !== restoreHourHeight) return;
                     try { nextTimeScroller.scrollTop = restoreTimeScrollTop; } catch (e) {}
                 };
@@ -33592,24 +33655,10 @@
                                 ? new Date(drag.originEnd.getTime())
                                 : (protoEventEnd(eventApi) || (previewStartBase ? new Date(previewStartBase.getTime() + 30 * 60000) : null));
                             if (previewStartBase && previewEndBase) {
-                                // A resize handle can move across time-grid
-                                // columns. For edge resizes, use the absolute
-                                // date/time under the pointer instead of only
-                                // adding a minute delta to the original edge;
-                                // otherwise dragging Sep 1 16:00 to Sep 2
-                                // 16:00 is interpreted as Sep 1 + 6.5 hours.
-                                const fallbackResizeBase = drag.resizeEdge === 'end' ? previewEndBase : previewStartBase;
-                                const resizeTarget = timedTarget?.start instanceof Date
-                                    ? new Date(timedTarget.start.getTime())
-                                    : new Date(fallbackResizeBase.getTime() + dayDelta * 86400000 + minuteDelta * 60000);
-                                if (drag.resizeEdge === 'start') {
-                                    const latestStart = new Date(previewEndBase.getTime() - 30 * 60000);
-                                    drag.previewStart = resizeTarget < latestStart ? resizeTarget : latestStart;
-                                    drag.previewEnd = new Date(previewEndBase.getTime());
-                                } else if (drag.resizeEdge === 'end') {
-                                    drag.previewStart = new Date(previewStartBase.getTime());
-                                    const earliestEnd = new Date(previewStartBase.getTime() + 30 * 60000);
-                                    drag.previewEnd = resizeTarget > earliestEnd ? resizeTarget : earliestEnd;
+                                if (drag.resizeEdge) {
+                                    // The target grid column determines the actual date when crossing days.
+                                    updatePrototypeTimedResizeRange(drag, drag.resizeEdge, previewStartBase, previewEndBase,
+                                        timedTarget, dayDelta * 86400000 + minuteDelta * 60000);
                                 } else {
                                     const dayDeltaMs = dayDelta * 86400000;
                                     drag.previewStart = new Date(previewStartBase.getTime() + dayDeltaMs + minuteDelta * 60000);
@@ -33650,33 +33699,13 @@
                                  const activeDayStart = activeDayKey
                                      ? protoDayStart(new Date(`${activeDayKey}T00:00:00`))
                                      : null;
-                                 if (drag.resizeEdge === 'start') {
+                                 if (drag.resizeEdge) {
                                      const dayStart = activeDayStart instanceof Date
                                          ? activeDayStart
                                          : (drag.timeDayStart instanceof Date
                                              ? drag.timeDayStart
                                              : protoDayStart(previewStartBase));
-                                     const startMinute = dayStart ? (drag.previewStart.getTime() - dayStart.getTime()) / 60000 : NaN;
-                                     const endMinute = dayStart ? (drag.previewEnd.getTime() - dayStart.getTime()) / 60000 : NaN;
-                                     const mappedTop = Number.isFinite(startMinute) ? prototypeTimelineYForMinute(startMinute, metrics) : drag.originTopPx;
-                                     const mappedBottom = Number.isFinite(endMinute) ? prototypeTimelineYForMinute(endMinute, metrics) : (drag.originTopPx + drag.originHeightPx);
-                                     const nextHeight = Math.max(24, mappedBottom - mappedTop);
-                                     const nextTop = mappedBottom - nextHeight;
-                                     drag.eventEl.style.setProperty('top', `${Math.round(nextTop)}px`, 'important');
-                                     drag.eventEl.style.setProperty('height', `${Math.round(nextHeight)}px`, 'important');
-                                 } else if (drag.resizeEdge === 'end') {
-                                     const dayStart = activeDayStart instanceof Date
-                                         ? activeDayStart
-                                         : (drag.timeDayStart instanceof Date
-                                             ? drag.timeDayStart
-                                             : protoDayStart(previewStartBase));
-                                     const startMinute = dayStart ? (drag.previewStart.getTime() - dayStart.getTime()) / 60000 : NaN;
-                                     const endMinute = dayStart ? (drag.previewEnd.getTime() - dayStart.getTime()) / 60000 : NaN;
-                                     const mappedTop = Number.isFinite(startMinute) ? prototypeTimelineYForMinute(startMinute, metrics) : drag.originTopPx;
-                                     const mappedBottom = Number.isFinite(endMinute) ? prototypeTimelineYForMinute(endMinute, metrics) : (drag.originTopPx + drag.originHeightPx);
-                                     const nextHeight = Math.max(24, mappedBottom - mappedTop);
-                                     drag.eventEl.style.setProperty('top', `${Math.round(mappedTop)}px`, 'important');
-                                     drag.eventEl.style.setProperty('height', `${Math.round(nextHeight)}px`, 'important');
+                                     applyPrototypeTimedResizeGeometry(drag, drag.resizeEdge, dayStart, metrics);
                                  } else {
                                     drag.eventEl.style.setProperty('transform', `translate(${Math.round(dayDelta * columnWidth)}px, ${Math.round(deltaPx)}px)`, 'important');
                                 }

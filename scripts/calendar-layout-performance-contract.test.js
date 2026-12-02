@@ -151,7 +151,7 @@ assert.match(
 );
 assert.match(
     source,
-    /const resizeTarget = timedTarget\?\.start instanceof Date[\s\S]*if \(drag\.resizeEdge === 'start'\)[\s\S]*const latestStart = new Date\(previewEndBase\.getTime\(\) - 30 \* 60000\)[\s\S]*else if \(drag\.resizeEdge === 'end'\)[\s\S]*const earliestEnd = new Date\(previewStartBase\.getTime\(\) \+ 30 \* 60000\)/,
+    /if \(drag\.resizeEdge\) \{\s*\/\/ The target grid column[^\r\n]*\s*updatePrototypeTimedResizeRange\(drag, drag\.resizeEdge, previewStartBase, previewEndBase,\s*timedTarget, dayDelta \* 86400000 \+ minuteDelta \* 60000\)/,
     'timed resize handles must use the absolute pointer date so cross-day edge adjustments work',
 );
 assert.match(
