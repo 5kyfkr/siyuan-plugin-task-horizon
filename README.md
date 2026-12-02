@@ -8,10 +8,19 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 ## What's new in 3.6.0
 
-- **Board sets** add Whiteboard order mode. Tasks connected on the whiteboard follow its links; tasks not placed on it can remain visible using the existing filters and sorting, with a setting to toggle them. Empty sub-boards can also be hidden automatically, and Whiteboard order display is improved in board-set views.
-- **Kanban and board-set cards** no longer show the start date twice after it is set.
-- **Remote kernels** fix a plugin loading failure.
-- **Calendar** fixes the preview falling out of alignment with the time grid when you drag a schedule’s edge in the sidebar. The saved times now match the final preview.
+**Board sets**
+- Add Whiteboard order mode. Linked tasks follow whiteboard link order; tasks outside the whiteboard can remain visible under existing filters and sorting, with a setting to toggle them.
+- Optionally hide sub-boards with no matching tasks and improve Whiteboard order display in board-set views.
+- Fix pinned tasks being grouped and ordered incorrectly in custom board columns.
+
+**Kanban and board-set cards**
+- Fix the duplicate start date shown after setting a card's start date.
+
+**Remote kernels**
+- Fix a plugin loading failure.
+
+**Calendar**
+- Fix sidebar schedule-resize previews falling out of alignment with the time grid. Saved times now match the final preview.
 
 <details>
 <summary>Previous releases</summary>

@@ -1583,7 +1583,7 @@
                 const indentCh = Number(opt?.indentCh);
                 const leftIndent = Number.isFinite(indentCh) && indentCh > 0 ? `${indentCh}ch` : '0';
                 const titleColor = String(color || '').trim();
-                const groupBg = titleColor ? __tmGroupBgFromLabelColor(titleColor, isDark) : '';
+                const groupBg = String(opt?.background || '').trim() || (titleColor ? __tmGroupBgFromLabelColor(titleColor, isDark) : '');
                 const dropKind = String(opt?.dropKind || '').trim();
                 const dropDocId = String(opt?.dropDocId || '').trim();
                 const dropHeadingId = String(opt?.dropHeadingId || '').trim();
@@ -1725,6 +1725,8 @@
                     const activeRootTasks = doneSplit.active;
                     const completedRootTasks = doneSplit.done;
                     const renderGroupItems = renderKanbanGroupItems;
+                    const pinWithinCustomBoardGroups = !!SettingsStore.data.pinTasksWithinGroups
+                        && customBoardGroupMode !== 'none';
                     const renderCompletedGroupTitle = (groupKey, labelHtml, count) => {
                         const collapsed = __tmIsCompletedRootGroupKey(groupKey)
                             ? __tmIsCompletedRootGroupCollapsed(groupKey) : state.collapsedGroups?.has(groupKey) === true;
@@ -1739,6 +1741,34 @@
                     const orderMap = new Map(rootTasks.map((task, index) => [String(task?.id || '').trim(), index]).filter(([id]) => !!id));
                     const fallbackCompare = (a, b) => (orderMap.get(String(a?.id || '').trim()) ?? Infinity)
                         - (orderMap.get(String(b?.id || '').trim()) ?? Infinity);
+                    const sortCustomBoardTasks = (items) => {
+                        const list = Array.isArray(items) ? items : [];
+                        if (pinWithinCustomBoardGroups && typeof __tmSortPinnedTasksFirst === 'function') {
+                            return __tmSortPinnedTasksFirst(list, fallbackCompare);
+                        }
+                        list.sort(fallbackCompare);
+                        return list;
+                    };
+                    const isPinnedTask = (task) => {
+                        if (typeof __tmIsTaskPinned === 'function') return __tmIsTaskPinned(task);
+                        const value = task?.pinned;
+                        return value === true || value === 1 || value === '1'
+                            || ['true', 'yes'].includes(String(value || '').trim().toLowerCase());
+                    };
+                    const pinnedRootTasks = pinWithinCustomBoardGroups
+                        ? [] : activeRootTasks.filter(isPinnedTask).sort(fallbackCompare);
+                    const groupedRootTasks = pinWithinCustomBoardGroups
+                        ? activeRootTasks.slice() : activeRootTasks.filter((task) => !isPinnedTask(task));
+                    const renderPinnedRootGroup = () => {
+                        if (!pinnedRootTasks.length) return '';
+                        const groupKey = 'custom:' + boardId + ':pinned';
+                        const collapsed = state.collapsedGroups?.has(groupKey) === true;
+                        const labelHtml = '<span style="display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--tm-pinned-color);"><span class="tm-checklist-group-pin-icon" style="transform:translateY(-1px);">'
+                            + __tmRenderBadgeIcon('pin', 14) + '</span><span>' + __tmT("kernel.pin") + '</span></span>';
+                        const title = renderGroupTitle(groupKey, labelHtml, pinnedRootTasks.length, 'var(--tm-pinned-color)', { collapsed, background: 'var(--tm-pinned-bg)' });
+                        const body = renderGroupItems(() => pinnedRootTasks.map(renderRootTask).join(''), collapsed);
+                        return '<div class="tm-kanban-group">' + title + body + '</div>';
+                    };
                     const renderCompletedTaskGroups = (items, parentKey) => {
                         const groups = getCompletedGroups(items, {
                             parentKey,
@@ -1781,6 +1811,7 @@
                             });
                             const headingAction = renderHeadingGroupCreateAction(docId, String(bucket.id || '').trim() || '__none__');
                             const headingContextMenu = __tmBuildHeadingGroupContextMenuAttrs(docId, String(bucket.id || '').trim() || '__none__');
+                            sortCustomBoardTasks(headingTasks);
                             const body = renderGroupItems(() => headingTasks.map(renderRootTask).join(''), headingCollapsed);
                             return `<div class="tm-kanban-group">${renderGroupTitle(headingKey, headingTitle, headingTasks.length, '', { indentCh, contextMenuAttrs: headingContextMenu, actionHtml: headingAction })}${body}</div>`;
                         }).join('');
@@ -1798,10 +1829,10 @@
                     };
                     const prepareActiveGroups = () => {
                     if (customBoardGroupMode === 'none') {
-                        return () => activeRootTasks.map(renderRootTask).join('');
+                        return () => groupedRootTasks.map(renderRootTask).join('');
                     }
                     const groups = new Map();
-                    activeRootTasks.forEach((task, index) => {
+                    groupedRootTasks.forEach((task, index) => {
                         const info = customBoardGroupInfo(task, customBoardGroupMode);
                         if (!info) return;
                         const key = String(info.key || '').trim();
@@ -1837,10 +1868,11 @@
                         const createDocAction = docId && docId !== '__unknown__'
                             ? `<button class="tm-group-create-btn tm-kanban-create-btn tm-kanban-group-add" type="button" title="${globalThis.__taskHorizonHostBridge.i18n.html("common.newTask")}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("common.newTask")}" onpointerdown="event.stopPropagation()" onclick="event.preventDefault();event.stopPropagation();tmQuickAddOpenForDoc('${escSq(docId)}');">${__tmRenderLucideIcon('plus')}</button>`
                             : '';
+                        const orderedGroupItems = sortCustomBoardTasks(group.items.slice());
                         const groupBody = collapsed && progressiveKanbanRender && !hideDocTitle
                             ? renderGroupItems('', true) : showHeadingGroups
-                            ? renderCustomBoardHeadingGroups(docId, group.items, hideDocTitle ? false : collapsed, hideDocTitle ? 0 : 2)
-                            : renderGroupItems(() => group.items.map(renderRootTask).join(''), collapsed);
+                            ? renderCustomBoardHeadingGroups(docId, orderedGroupItems, hideDocTitle ? false : collapsed, hideDocTitle ? 0 : 2)
+                            : renderGroupItems(() => orderedGroupItems.map(renderRootTask).join(''), collapsed);
                         if (showHeadingGroups && hideDocTitle) return groupBody;
                         return `<div class="tm-kanban-group">
                             <div class="tm-kanban-group-title${dropKind ? ' tm-kanban-group-title--droppable' : ''}" data-group-key="${esc(groupKey)}" aria-expanded="${collapsed ? 'false' : 'true'}" onclick="tmToggleGroupCollapse('${escSq(groupKey)}', event)" style="color:${esc(group.color)};"${dropAttrs}${dropHandlers}>
@@ -1856,7 +1888,7 @@
                     }).join('');
                     };
                     const renderActiveGroups = prepareActiveGroups();
-                    return () => renderActiveGroups() + renderCompletedRootGroup();
+                    return () => renderPinnedRootGroup() + renderActiveGroups() + renderCompletedRootGroup();
                 };
                 const customBoardNavItems = [];
                 const visibleCustomBoardColumns = state.__tmCustomBoardLoading === true
