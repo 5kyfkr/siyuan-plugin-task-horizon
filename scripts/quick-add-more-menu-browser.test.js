@@ -63,6 +63,8 @@ console.log('PASS legacy preference migration and file-authoritative desktop/mob
 const production = [
     section(read('30-dialogs-and-ui-foundation.js'), '    function __tmNormalizeLucideIconName(', '    function __tmRenderInlineIcon('),
     section(services, '    const __tmModalStack = [];', '    function __tmGetTodayDateKey('),
+    section(services, '    function __tmCreateDocPositionIndex(', '    function __tmGetDocAliasValue('),
+    section(services, '    function __tmDecodeHtmlEntities(', '    function __tmRenderDocGroupLabel('),
     section(read('30-dialogs-and-ui-foundation.js'), '    function __tmNormalizeTaskInputLine(', '    function showConfirm('),
     fn(stores, '__tmBuildCustomFieldOptionRuntime'),
     fn(stores, '__tmNormalizeQuickAddFieldVisibility'),
@@ -93,7 +95,7 @@ async function setup(page, theme = 'dark') {
     await page.addStyleTag({ content: fs.readFileSync(path.join(root, 'task-horizon.css'), 'utf8') });
     await page.addStyleTag({ content: `:root{--tm-text-color:${theme === 'dark' ? '#e0e0e0' : '#252525'};--tm-secondary-text:${theme === 'dark' ? '#aaa' : '#666'};--tm-card-bg:${theme === 'dark' ? '#202224' : '#fff'};--tm-primary-color:#528aa2;--tm-border-color:${theme === 'dark' ? '#444' : '#ddd'};--tm-hover-bg:${theme === 'dark' ? '#ffffff12' : '#00000008'};--tm-modal-overlay:#0008;--tm-input-bg:var(--tm-card-bg);--b3-theme-background:var(--tm-card-bg);--b3-theme-primary:#528aa2}body{margin:0;font:14px system-ui;background:${theme === 'dark' ? '#141619' : '#f6f6f6'}}.tm-prompt-box{background:var(--tm-card-bg);color:var(--tm-text-color)}.b3-switch{appearance:none;width:28px;height:16px;border-radius:10px;background:#888;position:relative;cursor:pointer}.b3-switch:checked{background:#528aa2}.b3-switch:after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:white}.b3-switch:checked:after{left:14px}.tm-btn-primary{background:#528aa2;color:white}.tm-inline-editor{position:fixed;background:var(--tm-card-bg);border:1px solid var(--tm-border-color)}*{animation:none!important}` });
     await page.evaluate(() => {
-        window.state = {};
+        window.state = { allDocuments: [{ id: 'doc-a', icon: '1f4cb' }] };
         window.SettingsStore = { data: { columnOrder: ['cf:dev', 'cf:link'], customStatusOptions: [
             { id: 'todo', name: '待办', color: '#528aa2' }, { id: 'doing', name: '进行中', color: '#ad854f' },
         ], quickAddFieldVisibility: {}, quickAddMobileFieldVisibility: {} }, save: async () => {
@@ -228,6 +230,7 @@ async function run() {
         assert.equal(await pinButton.getAttribute('aria-pressed'), 'true', 'the default pin setting checks the new-task pin option');
         assert.equal(await pinButton.evaluate(button => button.nextElementSibling?.classList.contains('tm-quick-add-doc')), true, 'pin option appears before document selection');
         const documentButton = page.locator('.tm-quick-add-doc');
+        assert.equal(await documentButton.locator('#tmQuickAddDocIcon').textContent(), '📋');
         const documentBackground = await backgroundRgb(documentButton);
         const documentTransform = await documentButton.evaluate(button => getComputedStyle(button).transform);
         await hoverCenter(page, documentButton);

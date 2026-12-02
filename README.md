@@ -6,6 +6,19 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.1
+
+**Task creation**
+- Refresh the document picker with shortcuts to today's daily note and the last selection, recent documents, document groups, and the current save location.
+- Improve keyboard navigation and focus restoration; use a bottom sheet on mobile.
+
+**Document pickers**
+- Show document icons when creating tasks, searching documents, configuring document groups and document weights, or changing a task's document.
+- Fix document-tree disclosure arrows, checkboxes, and indentation under theme overrides.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.0
 
 **Board sets**
@@ -21,9 +34,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 **Calendar**
 - Fix sidebar schedule-resize previews falling out of alignment with the time grid. Saved times now match the final preview.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.5.9
 

@@ -76,7 +76,7 @@ assert.match(settingsScreen, /data-tm-doc-picker-dialog hidden aria-hidden="true
 assert.doesNotMatch(settingsScreen, /id="manualDocId"/, 'document-group settings must no longer expose the manual ID field');
 assert.match(docGroupActions, /window\.tmCloseSettingsDocPicker = function\(options = \{\}\)/, 'document picker modal must expose a close action');
 assert.match(settingsScreen, /data-tm-doc-picker-notebook[\s\S]*?<span class="tm-doc-group-manager__picker-chevron"/, 'notebook rows must retain one custom disclosure chevron');
-assert.match(settingsScreen, /hasChildren[\s\S]*?picker-chevron-placeholder/, 'leaf rows must reserve the disclosure column');
+assert.match(styles, /\.tm-doc-group-manager__picker-label\s*\{[^}]*grid-column:\s*3;/, 'branch and leaf labels must start after the disclosure column');
 assert.match(styles, /\.tm-doc-group-manager__picker-tree details > summary::marker\s*\{[^}]*content:\s*none !important;/, 'document picker must suppress native disclosure markers');
 assert.match(styles, /\.tm-doc-group-manager__picker-tree details > summary::before\s*\{[^}]*content:\s*none !important;/, 'document picker must suppress theme-provided disclosure markers');
 assert.match(styles, /\.tm-doc-group-manager__picker-row\s*\{[^}]*grid-template-columns:\s*calc\(var\(--tm-doc-picker-depth, 0\) \* 18px\) 18px minmax\(0, 1fr\)/, 'document rows must reserve one fixed disclosure column');

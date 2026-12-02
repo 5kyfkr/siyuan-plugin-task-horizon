@@ -156,7 +156,8 @@ async function runUpdateNewTaskDocId(data, value, mounted = true) {
     assert.equal(resolveDocName({ allDocuments: [], taskTree: [] }, [], 'doc-missing'), '未知文档');
     assert.match(runtime, /window\.tmQuickAddRenderMeta[\s\S]*__tmResolveQuickAddDocName\(qa\.docId\)/);
     assert.doesNotMatch(runtime, /__tmQuickAddDebug\('runtime-open:/, 'quick-add runtime must not emit temporary open timing logs');
-    assert.match(runtime, /tm-prompt-title[^>]*style="margin:0;">选择文档<\/div>[\s\S]*id="tmQuickAddDocPickerCloseBtn"[\s\S]*>快捷<\/div>/, 'the document picker close button must be in the title row');
+    assert.match(runtime, /<header class="tm-quick-add-picker__header">\s*<h2[^>]*>选择文档<\/h2>\s*<button[^>]*id="tmQuickAddDocPickerCloseBtn"[^>]*>[\s\S]*?<\/header>/, 'the document picker close button must be in the title row');
+    assert.equal(require('../i18n/zh-CN.json')['task.lastChoice'], '上次：{defaultDocName}');
     assert.equal((runtime.match(/id="tmQuickAddDocPickerCloseBtn"/g) || []).length, 1, 'the document picker must reuse one close button');
     assert.match(runtime, /if \(target\.id === 'tmQuickAddCloseBtn'\)/, 'the main close handler must target only the main quick-add button');
     assert.doesNotMatch(runtime, /target\.matches\('\.tm-btn-gray'\)/, 'the document picker close button must not close the main quick-add form');

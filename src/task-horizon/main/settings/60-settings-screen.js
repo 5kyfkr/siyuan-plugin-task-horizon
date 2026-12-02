@@ -95,6 +95,7 @@
         const disabledIds = options.disabledIds || new Set();
         const singleSelect = options.singleSelect === true;
         const icon = (name, size) => __tmRenderLucideIcon(name, '', { size });
+        const fallbackDocIcon = icon('file-text', 14);
         const renderNode = (node, depth = 0) => {
             const docId = String(node?.id || '').trim();
             if (!docId) return '';
@@ -108,15 +109,12 @@
                 <${rowTag} class="tm-doc-group-manager__picker-row${alreadyAdded ? ' is-added' : ''}"
                     data-tm-doc-picker-row data-tm-doc-picker-search="${esc(searchText)}"
                     style="--tm-doc-picker-depth:${Math.max(0, depth)}">
-                    <span class="tm-doc-group-manager__picker-indent" aria-hidden="true"></span>
-                    ${hasChildren
-                        ? `<span class="tm-doc-group-manager__picker-chevron" aria-hidden="true">${icon('chevron-right', 14)}</span>`
-                        : '<span class="tm-doc-group-manager__picker-chevron-placeholder" aria-hidden="true"></span>'}
+                    ${hasChildren ? `<span class="tm-doc-group-manager__picker-chevron" aria-hidden="true">${icon('chevron-right', 14)}</span>` : ''}
                     <label class="tm-doc-group-manager__picker-label" onclick="event.stopPropagation()">
                         <input type="${singleSelect ? 'radio' : 'checkbox'}" ${singleSelect ? 'name="tm-document-location"' : ''} data-tm-doc-picker-checkbox value="${esc(docId)}"
                             ${checked ? 'checked' : ''}${alreadyAdded ? ' disabled' : ''}
                             ${singleSelect ? '' : `onchange="tmToggleSettingsDocPickerSelection('${escSq(docId)}', this.checked)"`}>
-                        <span class="tm-doc-group-manager__picker-doc-icon">${icon('file-text', 14)}</span>
+                        ${__tmRenderDocIcon(node.doc, { size: 14, className: 'tm-doc-group-manager__picker-doc-icon', fallbackHtml: `<span class="tm-doc-group-manager__picker-doc-icon">${fallbackDocIcon}</span>` })}
                         <span class="tm-doc-group-manager__picker-name" title="${esc(node.path || displayName)}">${esc(displayName)}</span>
                         ${alreadyAdded ? `<span class="tm-doc-group-manager__picker-status">${__tmT("settings.added")}</span>` : ''}
                     </label>

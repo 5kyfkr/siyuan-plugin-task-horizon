@@ -5779,6 +5779,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             const placeholder = String(options?.placeholder || '').trim() || __tmT("task.enterADocumentNameAliasOrId");
             const emptyText = String(options?.emptyText || '').trim() || __tmT("calendar.noMatchingDocuments");
             const limit = Math.max(20, Math.min(200, Math.round(Number(options?.limit) || 80)));
+            const fallbackDocIcon = __tmRenderLucideIcon('file-text');
 
             modal.innerHTML = `
                 <div class="tm-prompt-box" style="width:min(92vw,560px);max-height:78vh;display:flex;flex-direction:column;">
@@ -5832,12 +5833,13 @@ return Number(state.contextInteractionQuietUntil || 0);
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'tm-btn tm-btn-secondary';
-                    row.style.cssText = 'display:block;width:100%;padding:10px 12px;margin-bottom:6px;text-align:left;justify-content:flex-start;';
+                    row.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;margin-bottom:6px;text-align:left;justify-content:flex-start;';
                     const metaParts = [];
                     if (doc.alias && doc.alias !== doc.displayName && doc.alias !== doc.name) metaParts.push(__tmT("task.alias", { alias: doc.alias }));
                     metaParts.push(doc.id);
                     row.innerHTML = `
-                        <div style="min-width:0;">
+                        ${__tmRenderDocIcon(doc, { size: 14, fallbackHtml: fallbackDocIcon })}
+                        <div style="min-width:0;flex:1;">
                             <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(doc.displayName || doc.name || __tmT("kernel.untitledDocument"))}</div>
                             <div style="margin-top:3px;font-size:12px;color:var(--tm-secondary-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(metaParts.join(' · '))}</div>
                         </div>
@@ -10173,6 +10175,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         state.__priorityDocDeltaPickerUnstack = __tmModalStackBind(() => window.tmClosePriorityDocDeltaPicker?.());
 
         const listEl = picker.querySelector('#tmPriorityDocDeltaList');
+        const fallbackDocIcon = __tmRenderLucideIcon('file-text');
 
         const renderGroup = (label, docs0, groupKey, initialOpen = false) => {
             const wrap = document.createElement('div');
@@ -10195,7 +10198,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     const row = document.createElement('div');
                     const checked = id === selected;
                     row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer;';
-                    row.innerHTML = `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(resolveDocName(id))}</div><div style="margin-left:10px;">${checked ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️'}</div>`;
+                    row.innerHTML = `<div style="display:flex;align-items:center;gap:6px;min-width:0;">${__tmRenderDocIcon(id, { size: 14, fallbackHtml: fallbackDocIcon })}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(resolveDocName(id))}</span></div><div style="margin-left:10px;">${checked ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️'}</div>`;
                     row.onclick = () => window.tmPriorityDocDeltaSelectDoc?.(id);
                     body.appendChild(row);
                 });
@@ -19920,6 +19923,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         'arrow-clockwise': 'M244,56v48a12,12,0,0,1-12,12H184a12,12,0,1,1,0-24H201.1l-19-17.38c-.13-.12-.26-.24-.38-.37A76,76,0,1,0,127,204h1a75.53,75.53,0,0,0,52.15-20.72,12,12,0,0,1,16.49,17.45A99.45,99.45,0,0,1,128,228h-1.37A100,100,0,1,1,198.51,57.06L220,76.72V56a12,12,0,0,1,24,0Z',
         'arrow-left': 'M228,128a12,12,0,0,1-12,12H69l51.52,51.51a12,12,0,0,1-17,17l-72-72a12,12,0,0,1,0-17l72-72a12,12,0,0,1,17,17L69,116H216A12,12,0,0,1,228,128Z',
         'book-open-text': 'M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z',
+        'clock-counter-clockwise': 'M140,80v41.21l34.17,20.5a12,12,0,1,1-12.34,20.58l-40-24A12,12,0,0,1,116,128V80a12,12,0,0,1,24,0ZM128,28A99.38,99.38,0,0,0,57.24,57.34c-4.69,4.74-9,9.37-13.24,14V64a12,12,0,0,0-24,0v40a12,12,0,0,0,12,12H72a12,12,0,0,0,0-24H57.77C63,86,68.37,80.22,74.26,74.26a76,76,0,1,1,1.58,109,12,12,0,0,0-16.48,17.46A100,100,0,1,0,128,28Z',
         repeat: 'M20,128A76.08,76.08,0,0,1,96,52h99l-3.52-3.51a12,12,0,1,1,17-17l24,24a12,12,0,0,1,0,17l-24,24a12,12,0,0,1-17-17L195,76H96a52.06,52.06,0,0,0-52,52,12,12,0,0,1-24,0Zm204-12a12,12,0,0,0-12,12,52.06,52.06,0,0,1-52,52H61l3.52-3.51a12,12,0,1,0-17-17l-24,24a12,12,0,0,0,0,17l24,24a12,12,0,1,0,17-17L61,204h99a76.08,76.08,0,0,0,76-76A12,12,0,0,0,224,116Z',
         'arrows-clockwise': 'M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,0,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z',
         'arrows-in-line-horizontal': 'M140,40V216a12,12,0,0,1-24,0V40a12,12,0,0,1,24,0ZM64.49,87.51a12,12,0,0,0-17,17L59,116H16a12,12,0,0,0,0,24H59L47.51,151.51a12,12,0,0,0,17,17l32-32a12,12,0,0,0,0-17ZM240,116H197l11.52-11.51a12,12,0,0,0-17-17l-32,32a12,12,0,0,0,0,17l32,32a12,12,0,0,0,17-17L197,140h43a12,12,0,0,0,0-24Z',

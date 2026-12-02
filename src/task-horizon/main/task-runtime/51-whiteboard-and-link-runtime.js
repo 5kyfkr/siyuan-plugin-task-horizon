@@ -10988,6 +10988,7 @@ return false;
                 tip.textContent = __tmT("task.noOtherDocumentsWithTasksInTheCurrentGroup");
                 wrap.appendChild(tip);
             }
+            const fallbackDocIcon = __tmRenderLucideIcon('file-text');
             docs.forEach((doc) => {
                 const btn = document.createElement('button');
                 btn.className = 'tm-btn tm-btn-secondary';
@@ -10995,9 +10996,13 @@ return false;
                 btn.style.fontSize = '12px';
                 btn.style.textAlign = 'left';
                 btn.style.justifyContent = 'flex-start';
-                btn.style.display = 'block';
+                btn.style.display = 'flex';
+                btn.style.alignItems = 'center';
+                btn.style.gap = '6px';
                 btn.style.width = '100%';
-                btn.textContent = __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument"));
+                const docName = __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument"));
+                btn.innerHTML = `${__tmRenderDocIcon(doc, { size: 14, fallbackHtml: fallbackDocIcon })}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(docName)}</span>`;
+                btn.title = docName;
                 btn.onclick = async () => {
                     await saveDoc(String(doc?.id || '').trim(), close);
                 };

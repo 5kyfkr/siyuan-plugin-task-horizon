@@ -28,6 +28,8 @@ const addStart = detail.indexOf("                if (target.hasAttribute('data-t
 const addEnd = detail.indexOf('                const index = __tmResolveTaskDetailAttachmentActionIndex', addStart);
 assert.ok(addStart >= 0 && addEnd > addStart);
 const production = [stack,
+    api.slice(api.indexOf('    function __tmCreateDocPositionIndex('), api.indexOf('    function __tmGetDocAliasValue(')),
+    api.slice(api.indexOf('    function __tmDecodeHtmlEntities('), api.indexOf('    function __tmRenderDocGroupLabel(')),
     dialogs.slice(dialogs.indexOf('    function __tmNormalizeLucideIconName('), dialogs.indexOf('    function __tmRenderInlineIcon(')),
     ...['__tmNormalizeTaskAttachmentBlockId', '__tmBuildTaskAttachmentBlockToken', '__tmNormalizeTaskAttachmentPath', '__tmNormalizeTaskAttachmentPaths'].map(name => fn(store, name)),
     ...['__tmUpdateTaskAttachmentsField', '__tmCreateTaskAttachmentDocument', '__tmOpenTaskAttachmentPicker'].map(name => fn(attachments, name)),
@@ -67,9 +69,10 @@ const fixtureScript = `
         { id:'20261025080000-child1', name:'复盘附件', path:'/工作/项目计划/复盘附件', notebook:'box-1' },
         { id:'20261025080000-child2', name:'会议纪要', path:'/工作/项目计划/复盘附件/会议纪要', notebook:'box-1' },
         { id:'20261025080000-root1', name:'独立文档', path:'/工作/独立文档', notebook:'box-1' },
-        { id:'20261025080000-parent2', name:'项目资料', path:'/归档/项目资料', notebook:'box-2' },
+        { id:'20261025080000-parent2', name:'项目资料', path:'/归档/项目资料', notebook:'box-2', icon:'1f4c1' },
     ];
     window.creates = []; window.patches = []; window.opened = []; window.hints = [];
+    const state = { allDocuments: docs };
     window.mode = { createFail:false, saveFail:false, holdSave:false };
     const API = {
         ${apiMethods}
@@ -160,12 +163,17 @@ async function run() {
         await page.getByLabel('文档标题', { exact: true }).fill('复盘纪要');
         await page.locator('[data-tm-attachment-create-location]').click();
         await page.locator('.tm-document-location-picker [data-tm-doc-picker-tree][aria-busy="false"]').waitFor();
-        await page.addStyleTag({ content: '.tm-document-location-picker summary { list-style: disclosure-closed !important; } .tm-document-location-picker summary::before { content: "\\25B6" !important; display: inline !important; }' });
+        await page.addStyleTag({ content: `
+            .tm-document-location-picker summary { list-style: disclosure-closed !important; padding-inline-start: 8px; }
+            .tm-document-location-picker summary::before { content: "\\25B6" !important; display: inline !important; }
+            .tm-document-location-picker span:empty { display: none !important; }
+        ` });
         assert.equal(await page.locator('.tm-document-location-picker').count(), 1);
         assert.equal(await page.locator('.tm-task-attachment-picker-modal').count(), 1);
         const branchLayout = await page.locator('.tm-document-location-picker .tm-doc-group-manager__picker-branch').first().evaluate(branch => {
             const summary = branch.querySelector(':scope > summary');
             const parentRow = summary.querySelector('.tm-doc-group-manager__picker-row');
+            branch.open = true;
             const childSummary = branch.querySelector(':scope > .tm-doc-group-manager__picker-children > .tm-doc-group-manager__picker-branch > summary');
             const notebook = branch.closest('.tm-doc-group-manager__picker-notebook');
             const rootLeafRow = notebook.querySelector(':scope > .tm-doc-group-manager__picker-notebook-docs > .tm-doc-group-manager__picker-item:not(.tm-doc-group-manager__picker-branch) > .tm-doc-group-manager__picker-row');
@@ -180,7 +188,9 @@ async function run() {
                 childToggleCount: childSummary.querySelectorAll('.tm-doc-group-manager__picker-chevron').length,
                 checkboxVisible: !!parentRow.querySelector('[data-tm-doc-picker-checkbox]'),
                 parentCheckboxLeft: parentRow.querySelector('[data-tm-doc-picker-checkbox]').getBoundingClientRect().left,
-                rootLeafCheckboxLeft: rootLeafRow.querySelector('[data-tm-doc-picker-checkbox]').getBoundingClientRect().left
+                rootLeafCheckboxLeft: rootLeafRow.querySelector('[data-tm-doc-picker-checkbox]').getBoundingClientRect().left,
+                parentRowLeft: parentRow.getBoundingClientRect().left,
+                childCheckboxLeft: childSummary.querySelector('[data-tm-doc-picker-checkbox]').getBoundingClientRect().left
             };
         });
         assert.equal(branchLayout.summaryDisplay, 'block');
@@ -191,11 +201,15 @@ async function run() {
         assert.equal(branchLayout.parentToggleCount, 1);
         assert.equal(branchLayout.childToggleCount, 1);
         assert.equal(branchLayout.checkboxVisible, true);
-        assert.equal(branchLayout.parentCheckboxLeft, branchLayout.rootLeafCheckboxLeft);
+        assert.equal(branchLayout.parentCheckboxLeft, branchLayout.rootLeafCheckboxLeft, 'branch and leaf controls share the same column under theme overrides');
+        assert.equal(branchLayout.parentCheckboxLeft - branchLayout.parentRowLeft, 24, 'the disclosure column remains reserved');
+        assert.equal(branchLayout.childCheckboxLeft - branchLayout.parentCheckboxLeft, 18, 'only nesting adds indentation');
         await page.keyboard.press('Escape');
         assert.equal(await page.locator('.tm-task-attachment-picker-modal').count(), 1);
         await page.locator('[data-tm-attachment-create-location]').click();
         await page.locator('[data-tm-doc-picker-search-input]').fill('归档');
+        const targetRow = page.locator('[data-tm-doc-picker-row]').filter({ has: page.getByRole('radio', { name: '项目资料', exact: true }) });
+        assert.equal(await targetRow.locator('.tm-doc-icon').textContent(), '📁');
         await page.getByRole('radio', { name:'项目资料', exact:true }).check();
         await page.getByRole('button', { name:'选择位置', exact:true }).click();
         assert.match(await page.locator('[data-tm-attachment-create-location]').textContent(), /归档\/项目资料/);

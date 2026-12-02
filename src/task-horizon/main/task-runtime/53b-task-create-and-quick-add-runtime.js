@@ -4132,7 +4132,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                         <button type="button" id="tmQuickAddPinBtn" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-pin" onclick="tmQuickAddTogglePinned()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("kernel.pin")}" title="${globalThis.__taskHorizonHostBridge.i18n.html(qa.pinned ? "ai.unpin" : "kernel.pin")}" aria-pressed="${qa.pinned ? 'true' : 'false'}">
                             ${__tmRenderLucideIcon('pin')}
                         </button>${relation ? '' : `<button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-doc" onclick="tmQuickAddOpenDocPicker()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.selectDocument")}">
-                            ${__tmRenderLucideIcon('file-text')}<span id="tmQuickAddDocName">${__tmT("kernel.documents")}</span>
+                            <span id="tmQuickAddDocIcon" class="tm-doc-icon" aria-hidden="true">${__tmRenderLucideIcon('file-text')}</span><span id="tmQuickAddDocName">${__tmT("kernel.documents")}</span>
                         </button>`}
                         <div class="tm-quick-add-date-wrap">
                             <button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-date" onclick="tmQuickAddOpenDatePicker()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.setDate2")}" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.datesRepeatsAndReminders")}">
@@ -4347,11 +4347,18 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         try {
             const qa = state.quickAdd || {};
 
-            // 更新文档按钮文字
-            const docName = qa.docMode === 'dailyNote'
+            // 更新文档按钮的图标和名称
+            const isDailyNote = qa.docMode === 'dailyNote';
+            const docName = isDailyNote
                 ? __tmT("settings.todaySDailyNote")
                 : __tmResolveQuickAddDocName(qa.docId);
             const docBtn = document.getElementById('tmQuickAddDocName');
+            const docIcon = document.getElementById('tmQuickAddDocIcon');
+            if (docIcon) {
+                docIcon.innerHTML = isDailyNote
+                    ? __tmRenderLucideIcon('calendar-days')
+                    : __tmRenderDocIcon(qa.docId, { size: 14, fallbackHtml: __tmRenderLucideIcon('file-text') });
+            }
             if (docBtn) {
                 docBtn.textContent = docName;
                 docBtn.parentElement.title = __tmT("task.addTo", { docName: docName });
@@ -4646,140 +4653,134 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         window.tmQuickAddRenderMeta?.();
     };
 
-    window.tmQuickAddOpenDocPicker = async function() {
+    window.tmQuickAddOpenDocPicker = function() {
         const qa = state.quickAdd;
         if (!qa) return;
-        if (state.quickAddDocPicker) {
-            state.__quickAddDocPickerUnstack?.();
-            state.__quickAddDocPickerUnstack = null;
-            try { state.quickAddDocPicker.remove(); } catch (e) {}
-            state.quickAddDocPicker = null;
-        }
-        const groups = SettingsStore.data.docGroups || [];
-        // 移除未分组逻辑
+        window.tmQuickAddCloseDocPicker();
 
-        const resolveDocName = (docId) => __tmResolveQuickAddDocName(docId);
-        const defaultUsesLastSelection = __tmNormalizeNewTaskDefaultLocationMode(SettingsStore.data.newTaskDefaultLocationMode) === 'lastSelected';
-        const defaultLocation = await __tmResolveQuickAddInitialLocation();
-        const defaultDocIsDailyNote = defaultLocation?.mode === 'dailyNote';
-        const defaultDocId = String(defaultLocation?.docId || '').trim();
-        const defaultDocName = defaultDocIsDailyNote
-            ? __tmT("settings.todaySDailyNote")
-            : (defaultDocId ? resolveDocName(defaultDocId) : __tmT("common.notSet"));
-        const defaultDocReady = defaultDocIsDailyNote || !!defaultDocId;
-        const defaultLocationLabel = defaultUsesLastSelection
-            ? __tmT("task.lastChoice", { defaultDocName: defaultDocName })
-            : __tmT("task.inboxDocument", { defaultDocName: defaultDocName });
+        const opener = document.activeElement;
+        const groups = SettingsStore.data.docGroups || [];
+        const resolveDocName = __tmResolveQuickAddDocName;
+        const isDailyNote = qa.docMode === 'dailyNote';
+        const todayName = __tmT("settings.todaySDailyNote");
+        const lastLocation = __tmGetQuickAddLastLocation();
+        const lastName = lastLocation?.mode === 'dailyNote'
+            ? todayName
+            : (lastLocation ? resolveDocName(lastLocation.docId) : __tmT("task.noLastChoice"));
+        const lastLabel = esc(__tmT("task.lastChoice", { defaultDocName: lastName }));
+        const currentName = esc(isDailyNote ? todayName : resolveDocName(qa.docId));
+        const closeLabel = esc(__tmT("common.close"));
         const recentDocs = __tmGetQuickAddRecentDocs();
-        const recentSectionHtml = recentDocs.length > 0 ? `
-                <div style="border:1px solid var(--tm-border-color);border-radius:8px;margin-bottom:8px;overflow:hidden;">
-                    <div style="padding:8px 10px;background:var(--tm-header-bg);font-weight:600;">${__tmT("task.recent")}</div>
-                    <div style="padding:6px 10px;">
-                        ${recentDocs.map((doc) => {
-                            const id = String(doc?.id || '').trim();
-                            const checked = qa.docMode !== 'dailyNote' && qa.docId === id;
-                            const name = esc(String(doc?.name || resolveDocName(id) || __tmT("kernel.untitledDocument")));
-                            const path = String(doc?.path || '').trim();
-                            return `
-                                <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer;" onclick="tmQuickAddSelectDoc('${escSq(id)}')">
-                                    <div style="min-width:0;flex:1;">
-                                        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</div>
-                                        ${path ? `<div style="margin-top:2px;font-size:12px;color:var(--tm-secondary-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(path)}</div>` : ''}
-                                    </div>
-                                    <div style="margin-left:10px;">${checked ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️'}</div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-        ` : '';
+        const fallbackDocIcon = __tmRenderLucideIcon('file-text');
+        const renderDocRow = (id, name, docPath = '') => {
+            const selected = !isDailyNote && qa.docId === id;
+            return `<button type="button" class="tm-quick-add-picker__row${selected ? ' is-selected' : ''}" data-doc-id="${esc(id)}" title="${esc(docPath ? `${name}\n${docPath}` : name)}">
+                ${__tmRenderDocIcon(id, { size: 14, fallbackHtml: fallbackDocIcon })}
+                <span class="tm-quick-add-picker__text">${esc(name)}</span>
+                ${selected ? '<span class="tm-selection-check" aria-hidden="true"></span>' : ''}
+            </button>`;
+        };
 
         const picker = document.createElement('div');
-        picker.className = 'tm-quick-add-modal';
-        picker.style.zIndex = '100011';
+        picker.className = 'tm-quick-add-modal tm-quick-add-modal--doc-picker';
         picker.innerHTML = `
-            <div class="tm-prompt-box" style="width:min(92vw,520px);max-height:70vh;overflow:auto;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
-                    <div class="tm-prompt-title" style="margin:0;">${__tmT("task.selectDocument")}</div>
-                    <button class="tm-btn tm-btn-gray" id="tmQuickAddDocPickerCloseBtn" onclick="tmQuickAddCloseDocPicker()" style="padding: 6px 12px; font-size: 13px;">${__tmT("common.close")}</button>
-                </div>
-                <div style="border:1px solid var(--tm-border-color);border-radius:8px;margin-bottom:8px;overflow:hidden;">
-                    <div style="padding:8px 10px;background:var(--tm-header-bg);font-weight:600;">${__tmT("task.quick")}</div>
-                    <div style="padding:6px 10px;">
-                        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer;" onclick="tmQuickAddUseTodayDiary();tmQuickAddCloseDocPicker();">
-                            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${__tmT("settings.todaySDailyNote")}</div>
-                            <div style="margin-left:10px;">${qa.docMode === 'dailyNote' ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️'}</div>
-                        </div>
-                        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:${defaultDocReady ? 'pointer' : 'not-allowed'};opacity:${defaultDocReady ? 1 : 0.6};" onclick="${defaultDocReady ? `tmQuickAddUseDefaultDoc();tmQuickAddCloseDocPicker();` : ''}">
-                            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(defaultLocationLabel)}</div>
-                            <div style="margin-left:10px;">${defaultDocIsDailyNote ? (qa.docMode === 'dailyNote' ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️') : (qa.docMode !== 'dailyNote' && qa.docId === defaultDocId ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️')}</div>
-                        </div>
+            <section class="tm-quick-add-picker" role="dialog" aria-modal="true" aria-labelledby="tmQuickAddDocPickerTitle">
+                <header class="tm-quick-add-picker__header">
+                    <h2 id="tmQuickAddDocPickerTitle">${__tmT("task.selectDocument")}</h2>
+                    <button type="button" class="tm-quick-add-picker__close" id="tmQuickAddDocPickerCloseBtn" aria-label="${closeLabel}" title="${closeLabel}">${__tmRenderLucideIcon('x')}</button>
+                </header>
+                <div class="tm-quick-add-picker__body">
+                    <div class="tm-quick-add-picker__shortcuts">
+                        <button type="button" data-location="today" class="tm-quick-add-picker__shortcut" title="${esc(todayName)}">
+                            ${__tmRenderLucideIcon('calendar-days')}<span class="tm-quick-add-picker__text">${esc(todayName)}</span>
+                        </button>
+                        <button type="button" data-location="last" class="tm-quick-add-picker__shortcut" title="${lastLabel}" ${lastLocation ? '' : 'disabled'}>
+                            ${__tmRenderLucideIcon('clock-counter-clockwise')}<span class="tm-quick-add-picker__text">${lastLabel}</span>
+                        </button>
                     </div>
+                    ${recentDocs.length ? `
+                        <h3 class="tm-quick-add-picker__label">${__tmT("task.recent")}</h3>
+                        <div class="tm-quick-add-picker__recent">
+                            ${recentDocs.map((doc) => renderDocRow(doc.id, doc.name, doc.path)).join('')}
+                        </div>
+                    ` : ''}
+                    <div id="tmQuickAddDocList"></div>
                 </div>
-                ${recentSectionHtml}
-                <div id="tmQuickAddDocList"></div>
-            </div>
-        `;
+                <footer class="tm-quick-add-picker__footer">
+                    <span>${__tmT("task.saveTo")}</span><strong class="tm-quick-add-picker__text" title="${currentName}">${currentName}</strong>
+                </footer>
+            </section>`;
         document.body.appendChild(picker);
         state.quickAddDocPicker = picker;
-        __tmApplyPopupOpenAnimation(picker, picker.querySelector('.tm-prompt-box'), {
-            mode: window.matchMedia?.('(max-width: 640px)')?.matches ? 'sheet' : 'center'
+        const surface = picker.firstElementChild;
+        const close = picker.querySelector('#tmQuickAddDocPickerCloseBtn');
+        __tmApplyPopupOpenAnimation(picker, surface, {
+            mode: window.matchMedia?.('(max-width: 520px), (max-width: 950px) and (max-height: 500px) and (pointer: coarse)')?.matches ? 'sheet' : 'center'
         });
 
-        state.__quickAddDocPickerUnstack = __tmModalStackBind(() => window.tmQuickAddCloseDocPicker?.());
+        const unstack = __tmModalStackBind(() => window.tmQuickAddCloseDocPicker());
+        state.__quickAddDocPickerUnstack = () => {
+            unstack();
+            if (picker.contains(document.activeElement) && opener?.isConnected) opener.focus({ preventScroll: true });
+        };
+        close.focus({ preventScroll: true });
+        picker.addEventListener('keydown', (e) => {
+            if (e.key !== 'Tab') return;
+            const buttons = [...surface.querySelectorAll('button:enabled')].filter((button) => !button.closest('[hidden]'));
+            const last = buttons[buttons.length - 1];
+            if (e.shiftKey ? document.activeElement === close : document.activeElement === last) {
+                e.preventDefault();
+                (e.shiftKey ? last : close).focus();
+            }
+        });
 
         picker.onclick = (e) => {
-            if (e.target === picker) window.tmQuickAddCloseDocPicker?.();
+            if (e.target === picker || close.contains(e.target)) {
+                window.tmQuickAddCloseDocPicker();
+                return;
+            }
+            const button = e.target.closest('button[data-doc-id], button[data-location]');
+            if (!button || button.disabled) return;
+            const { docId, location } = button.dataset;
+            if (docId) {
+                window.tmQuickAddSelectDoc(docId);
+            } else if (location === 'today' || lastLocation?.mode === 'dailyNote') {
+                window.tmQuickAddUseTodayDiary();
+            } else if (lastLocation?.docId) {
+                window.tmQuickAddSelectDoc(lastLocation.docId);
+            }
         };
 
         const listEl = picker.querySelector('#tmQuickAddDocList');
-        const renderGroup = (label, docs, groupKey, initialOpen = false) => {
+        const renderGroup = (label, docs, groupKey) => {
             const wrap = document.createElement('div');
-            wrap.style.cssText = 'border:1px solid var(--tm-border-color);border-radius:8px;margin-bottom:8px;overflow:hidden;';
-            const head = document.createElement('div');
-            head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--tm-header-bg);cursor:pointer;';
-            head.innerHTML = `<div style="font-weight:600;">${esc(label)}</div><div style="opacity:0.75;">${initialOpen ? '▾' : '▸'}</div>`;
+            wrap.className = 'tm-quick-add-picker__group';
+            const head = document.createElement('button');
+            head.type = 'button';
+            head.className = 'tm-quick-add-picker__group-toggle';
+            head.title = label;
+            head.setAttribute('aria-expanded', 'false');
+            head.innerHTML = `${__tmRenderLucideIcon('chevron-right')}<span class="tm-quick-add-picker__text">${esc(label)}</span>`;
             const body = document.createElement('div');
-            body.style.cssText = `padding:6px 10px;display:${initialOpen ? 'block' : 'none'};`;
+            body.className = 'tm-quick-add-picker__group-body';
+            body.hidden = true;
 
-            // 渲染文档列表的辅助函数
+            const renderStatus = (key) => `<div class="tm-quick-add-picker__status">${__tmT(key)}</div>`;
             const renderDocs = (docList) => {
-                body.innerHTML = '';
-                if (docList.length === 0) {
-                    body.innerHTML = `<div style="color:var(--tm-secondary-text);padding:8px 0;font-size:13px;">${__tmT("task.noDocuments")}</div>`;
-                    return;
-                }
-                docList.forEach(d => {
-                    const id = String(d?.id || d || '').trim();
-                    if (!id) return;
-                    const row = document.createElement('div');
-                    const checked = id === qa.docId;
-                    row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:8px 0;cursor:pointer;';
-                    row.innerHTML = `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(resolveDocName(id))}</div><div style="margin-left:10px;">${checked ? '<span class="tm-selection-check" aria-hidden="true"></span>' : '◻️'}</div>`;
-                    row.onclick = () => window.tmQuickAddSelectDoc?.(id);
-                    body.appendChild(row);
-                });
+                body.innerHTML = docList.map((doc) => {
+                    const id = String(doc?.id || doc || '').trim();
+                    return id ? renderDocRow(id, resolveDocName(id)) : '';
+                }).join('') || renderStatus("task.noDocuments");
             };
-
-            // 初始状态下不渲染文档列表，或者渲染配置的文档（视需求而定）
-            // 用户要求：点击后展示全部以查询到有任务的文档名，而不只是设置中的文档
-            // 所以初始状态可以是空的或者只显示配置文档，展开时再动态加载
-            if (initialOpen) {
-                renderDocs(docs); // 初始展开时先显示配置的
-            }
 
             // 点击分组标题展开/折叠
             head.onclick = async () => {
-                const open = body.style.display !== 'none';
-                if (!open) {
-                    // 展开时
-                    body.style.display = 'block';
-                    head.lastElementChild.textContent = '▾';
-
-                    // 动态查询该分组下所有包含任务的文档
+                body.hidden = !body.hidden;
+                head.setAttribute('aria-expanded', String(!body.hidden));
+                if (!body.hidden) {
+                    // 按需查询分组下的文档。
                     if (groupKey) {
-                        // 显示加载中状态
-                        body.innerHTML = `<div style="color:var(--tm-secondary-text);padding:8px 0;font-size:13px;">${__tmT("task.loadingDocuments")}</div>`;
+                        body.innerHTML = renderStatus("task.loadingDocuments");
                         try {
                             // 使用 SQL 查询：假设 docGroups 配置的是根文档或目录
                             // 但 docGroups 配置的是文档列表。
@@ -4868,9 +4869,6 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     } else {
                         renderDocs(docs);
                     }
-                } else {
-                    body.style.display = 'none';
-                    head.lastElementChild.textContent = '▸';
                 }
             };
 
@@ -4885,6 +4883,12 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             // 传递 group.id 以便进行动态查询
             listEl.appendChild(renderGroup(__tmResolveDocGroupName(g), docs, String(g?.id || '')));
         });
+        if (listEl.childElementCount) {
+            const label = document.createElement('h3');
+            label.className = 'tm-quick-add-picker__label';
+            label.textContent = __tmT("task.documentGroups");
+            listEl.prepend(label);
+        }
     };
 
     window.tmQuickAddCloseDocPicker = function() {
