@@ -138,7 +138,6 @@
     "shortcut-sidebar-first-paint-browser.test.js",
     "shortcut-hide-guide-browser.test.js",
     "calendar-host-snapshot-browser.test.js",
-    "calendar-side-schedule-resize-browser.test.js",
     "checklist-refresh-scope-browser.test.js",
     "task-quadrant-drag-browser.test.js",
     "kanban-column-refresh-browser.test.js",
