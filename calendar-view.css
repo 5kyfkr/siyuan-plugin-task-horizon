@@ -1124,7 +1124,10 @@
     border-bottom: 1.5px solid var(--tm-secondary-text);
     transform: translateY(2px) rotate(45deg);
     opacity: 0.75;
-}.tm-calendar-nav-section--collapsed .tm-calendar-nav-chevron{
+}.tm-calendar-nav-chevron{
+    transition: transform 0.16s ease;
+}.tm-calendar-nav-section--collapsed .tm-calendar-nav-chevron,
+.tm-calendar-nav-chevron[data-tm-collapsed="true"]{
     transform: rotate(-45deg);
 }.tm-calendar-filters{
     background: var(--tm-bg-color);
@@ -1744,6 +1747,12 @@
     background: transparent !important;
     box-shadow: none !important;
     overflow: visible;
+}.tm-calendar-nav-wrap{
+    width: calc(100% + 8px);
+    margin-right: -8px;
+}.tm-calendar-nav-wrap > .tm-calendar-nav{
+    flex: 0 0 calc(100% - 8px);
+    width: calc(100% - 8px);
 }.tm-calendar-nav{
     gap: 6px;
 }.tm-calendar-nav-section{

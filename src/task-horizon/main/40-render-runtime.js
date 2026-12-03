@@ -43,6 +43,14 @@
         }
     }
 
+    function __tmRenderCalendarLeftSidebarToggleIcon() {
+        return '<svg class="tm-calendar-left-sidebar-toggle__icon" viewBox="0 0 256 256" width="16" height="16" aria-hidden="true" style="display:block;fill:currentColor;flex:0 0 auto;"><path fill="currentColor" stroke="none" d="M216,36H40A20,20,0,0,0,20,56V200a20,20,0,0,0,20,20H216a20,20,0,0,0,20-20V56A20,20,0,0,0,216,36ZM44,104H72v20H44ZM72,60V80H44V60ZM44,148H72v48H44Zm168,48H96V60H212Z"></path></svg>';
+    }
+
+    function __tmRenderCalendarRightSideDockToggleIcon() {
+        return '<svg class="tm-calendar-right-side-dock-toggle__icon" viewBox="0 0 256 256" width="16" height="16" aria-hidden="true" style="display:block;fill:currentColor;flex:0 0 auto;"><g transform="translate(256 0) scale(-1 1)"><path fill="currentColor" stroke="none" d="M216,36H40A20,20,0,0,0,20,56V200a20,20,0,0,0,20,20H216a20,20,0,0,0,20-20V56A20,20,0,0,0,216,36ZM44,104H72v20H44ZM72,60V80H44V60ZM44,148H72v48H44Zm168,48H96V60H212Z"></path></g></svg>';
+    }
+
     function __tmRenderNow(renderCleanup = {}) {
         const renderMode = state.attachmentLibraryOpen
             ? 'attachments'
@@ -681,7 +689,7 @@
         const canRenderCalendarSidebarCompactToggle = __tmIsTopbarButtonVisible('calendarSidebar');
         const showCalendarSidebarDesktopToolbarToggle = false;
         const calendarSidebarCompactButtonHtml = canRenderCalendarSidebarCompactToggle
-            ? `<button class="tm-btn tm-btn-info tm-calendar-sidebar-toggle-compact${showCalendarSidebarCompactToggle ? ' tm-calendar-sidebar-toggle-compact--visible' : ''} bc-btn bc-btn--sm" data-tm-calendar-compact-toggle="1" onclick="tmCalendarToggleSidebar()" aria-hidden="${showCalendarSidebarCompactToggle ? 'false' : 'true'}" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: none; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmPhosphorBoldSvg('sidebar', { size: 16, className: 'tm-calendar-sidebar-toggle__icon' })}</button>`
+            ? `<button class="tm-btn tm-btn-info tm-calendar-sidebar-toggle-compact${showCalendarSidebarCompactToggle ? ' tm-calendar-sidebar-toggle-compact--visible' : ''} bc-btn bc-btn--sm" data-tm-calendar-compact-toggle="1" onclick="tmCalendarToggleSidebar()" aria-hidden="${showCalendarSidebarCompactToggle ? 'false' : 'true'}" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: none; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmRenderCalendarLeftSidebarToggleIcon()}</button>`
             : '';
         const showCalendarSideDockTopbarAction = !!(
             __tmIsTopbarButtonVisible('calendarSidebar')
@@ -744,7 +752,9 @@
                     ? ` aria-pressed="${def.active ? 'true' : 'false'}" aria-expanded="${state.searchBarOpen ? 'true' : 'false'}"`
                     : '';
                 const iconHtml = id === 'calendarSidebar'
-                    ? __tmPhosphorBoldSvg('sidebar', { size: 16, className: 'tm-calendar-sidebar-toggle__icon' })
+                    ? (compact
+                        ? __tmRenderCalendarLeftSidebarToggleIcon()
+                        : __tmRenderCalendarRightSideDockToggleIcon())
                     : __tmRenderLucideIcon(def.icon, '', def.iconStyle ? { style: def.iconStyle } : {});
                 const hiddenStyle = keepUnavailableCalendarAction ? ' display:none;' : '';
                 const actionDataAttr = id === 'calendarSidebar' ? ` data-tm-topbar-action-id="${id}"` : '';

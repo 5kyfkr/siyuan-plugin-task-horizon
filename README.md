@@ -15,6 +15,9 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Settings**
 - Fix document-group sync reloads overwriting local settings changes that are still waiting to be saved.
 
+**Calendar**
+- Fix the calendar sidebar toggle direction, section-chevron state, and navigation width when sections collapse.
+
 **Document pickers**
 - Show document icons when creating tasks, searching documents, configuring document groups and document weights, or changing a task's document.
 - Fix document-tree disclosure arrows, checkboxes, and indentation under theme overrides.

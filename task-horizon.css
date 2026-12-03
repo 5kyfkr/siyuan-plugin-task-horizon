@@ -6114,10 +6114,6 @@ select.tm-btn-secondary {
     display: inline-flex !important;
 }
 
-.tm-filter-rule-bar .tm-calendar-sidebar-toggle__icon {
-    transform: scaleX(-1);
-}
-
 .tm-filter-rule-bar .tm-compact-topbar-action {
     flex: 0 0 auto;
 }

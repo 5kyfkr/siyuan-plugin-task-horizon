@@ -19,13 +19,14 @@ const toolbarRenderer = source.slice(start, end);
 assert.match(toolbarRenderer, /mode === 'calendar'\) return '';/, 'body-only calendar switches must not inject a duplicate sidebar toggle');
 
 assert.match(runtimeSource, /data-tm-calendar-compact-toggle="1"/, 'calendar compact toggle must expose a stable sync hook');
-assert.match(runtimeSource, /__tmPhosphorBoldSvg\('sidebar'/, 'topbar calendar toggle must use the calendar sidebar icon');
-assert.match(runtimeSource, /id === 'calendarSidebar'[\s\S]*__tmPhosphorBoldSvg\('sidebar'/, 'all topbar calendar sidebar actions must share the calendar icon style');
+assert.match(runtimeSource, /function __tmRenderCalendarLeftSidebarToggleIcon\(\)[\s\S]*tm-calendar-left-sidebar-toggle__icon(?:(?!function __tmRenderCalendarRightSideDockToggleIcon)[\s\S])*?<\/svg>/, 'compact calendar sidebar toggle must use its own left-side SVG');
+assert.match(runtimeSource, /function __tmRenderCalendarRightSideDockToggleIcon\(\)[\s\S]*translate\(256 0\) scale\(-1 1\)/, 'desktop calendar side dock must use its own mirrored SVG');
+assert.match(runtimeSource, /id === 'calendarSidebar'[\s\S]*compact[\s\S]*__tmRenderCalendarLeftSidebarToggleIcon\(\)[\s\S]*__tmRenderCalendarRightSideDockToggleIcon\(\)/, 'topbar calendar actions must select separate SVGs by surface');
 assert.match(source, /const __TM_CALENDAR_SIDE_DOCK_VIEW_MODES = new Set\(\[[\s\S]*?'comboBoard'[\s\S]*?\]\);/, 'calendar side dock modes must include comboBoard');
 assert.match(source, /function __tmShouldShowCalendarSideDock\(\)[\s\S]*__tmCalendarSideDockSupportsViewMode\(mode\)/, 'calendar side dock mounting must use the shared view-mode policy');
 assert.match(source, /function __tmSyncCalendarTopbarActionForView[\s\S]*__tmCalendarSideDockSupportsViewMode\(mode\)/, 'calendar topbar sync must use the shared view-mode policy');
 assert.match(runtimeSource, /const showCalendarSideDockTopbarAction = !!\([\s\S]*?__tmCalendarSideDockSupportsViewMode\(renderMode\)/, 'calendar topbar render visibility must use the shared view-mode policy');
-assert.match(shellStyles, /\.tm-filter-rule-bar \.tm-calendar-sidebar-toggle__icon\s*\{[^}]*transform:\s*scaleX\(-1\);[^}]*\}/, 'topbar calendar sidebar icons must point toward the right-side drawer');
+assert.doesNotMatch(shellStyles, /\.tm-calendar-sidebar-toggle__icon/, 'calendar sidebar direction must not depend on a shared icon transform');
 assert.match(runtimeSource, /\$\{calendarSidebarCompactButtonHtml\}/, 'compact toggle placeholder must stay mounted while host metadata settles');
 assert.doesNotMatch(runtimeSource, /\$\{showCalendarSidebarCompactToggle \? calendarSidebarCompactButtonHtml : ''\}/, 'compact toggle must not be conditionally omitted on the first render');
 assert.match(source, /const hostUsesMobileUI = !!__tmHostUsesMobileUI\(\)[\s\S]*showCompact = mode === 'calendar'[\s\S]*isRuntimeMobile/, 'late mobile runtime detection must reveal the compact toggle');

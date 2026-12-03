@@ -9553,7 +9553,6 @@
             };
             const preservedData = preserveCurrent ? __tmCloneJsonSafe(this.data, null) : null;
             this.data = __tmCloneJsonSafe(__tmDefaultSettingsData, __tmDefaultSettingsData);
-            if (preservedData && typeof preservedData === 'object') Object.assign(this.data, preservedData);
             Object.assign(this.data, localRuntimeState);
             const loadGeneration = Number(this.reloadGeneration) || 0;
             const isLoadCurrent = () => loadGeneration === (Number(this.reloadGeneration) || 0);
@@ -9568,22 +9567,18 @@
                 if (!dedicatedTaskTemplateLibrary) return;
                 this.data.taskTemplateLibrary = __tmNormalizeTaskTemplateLibrary(dedicatedTaskTemplateLibrary);
             };
-            const hasPendingLocalSave = () => preserveCurrent && (
-                loadOptions.preservePendingSave === true || this.saveDirty || this.saving
-            );
-            const finishPreservedReload = (preservePendingSave = false) => {
+            const finishPreservedReload = () => {
+                if (preservedData && typeof preservedData === 'object') Object.assign(this.data, preservedData);
                 applyDedicatedTaskTemplateLibrary();
                 __tmEnsureDocGroupContextValidAfterSync();
                 this.normalizeColumns();
                 this.syncToLocal();
-                if (!preservePendingSave) {
-                    this.loadedWhiteboardStateVersion = __tmParseVersionNumber(this.data.whiteboardStateVersion);
-                    this.lastWhiteboardFingerprint = __tmGetWhiteboardSettingsFingerprint(this.data);
-                    this.refreshDocGroupSyncState(this.data.docGroupSettingsUpdatedAt);
-                    this.refreshCustomFieldSyncState();
-                    this.refreshCollapsedStateSyncState();
-                    this.refreshSettingsSyncState();
-                }
+                this.loadedWhiteboardStateVersion = __tmParseVersionNumber(this.data.whiteboardStateVersion);
+                this.lastWhiteboardFingerprint = __tmGetWhiteboardSettingsFingerprint(this.data);
+                this.refreshDocGroupSyncState(this.data.docGroupSettingsUpdatedAt);
+                this.refreshCustomFieldSyncState();
+                this.refreshCollapsedStateSyncState();
+                this.refreshSettingsSyncState();
                 this.loaded = true;
                 __tmApplyEntryIconPreset(this.data.entryIconPreset);
             };
@@ -9603,13 +9598,6 @@
                         try {
                             const cloudData = JSON.parse(text);
                             if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
-                                const remoteSettingsFingerprint = __tmGetSharedSettingsContentFingerprint(cloudData);
-                                const preservePendingSave = hasPendingLocalSave();
-                                if (preserveCurrent && (preservePendingSave
-                                    || remoteSettingsFingerprint === String(this.loadedSharedSettingsFingerprint || ''))) {
-                                    finishPreservedReload(preservePendingSave);
-                                    return;
-                                }
                                 if (Array.isArray(cloudData.filterRules) && typeof cloudData.filterRulesDefaultsVersion !== 'number') cloudData.filterRulesDefaultsVersion = 1;
                                 migratedLegacyTaskTitleClickSettings = __tmMigrateLegacyTaskTitleClickSettings(cloudData, cloudData)
                                     || migratedLegacyTaskTitleClickSettings;
@@ -10145,7 +10133,7 @@
             }
             if (!isLoadCurrent('before-local-fallback')) return;
             if (preserveCurrent) {
-                finishPreservedReload(hasPendingLocalSave());
+                finishPreservedReload();
                 return;
             }
             try { migratedLegacyTaskTitleClickSettings = this.loadFromLocal() === true || migratedLegacyTaskTitleClickSettings; } catch (e) {}

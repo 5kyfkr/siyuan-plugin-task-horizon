@@ -10528,7 +10528,7 @@
                         </span>
                         <span class="tm-calendar-nav-check-wrap"><input class="tm-calendar-nav-check" type="checkbox" data-tm-cal-filter="scheduleMaster" ${showSchedule ? 'checked' : ''}><span class="tm-calendar-nav-check-ui" aria-hidden="true"></span></span>
                     </label>
-                    <span class="tm-calendar-nav-chevron" data-tm-cal-collapse="docGroups"></span>
+                    <span class="tm-calendar-nav-chevron" data-tm-cal-collapse="docGroups" data-tm-collapsed="${settings.collapseDocGroups ? 'true' : 'false'}"></span>
                 </div>
             `);
             if (!settings.collapseDocGroups) {
@@ -10599,11 +10599,15 @@
             }
         }
 
-        try {
-            if (secCalendars) secCalendars.classList.toggle('tm-calendar-nav-section--collapsed', !!settings.collapseCalendars);
-            if (secTomato) secTomato.classList.toggle('tm-calendar-nav-section--collapsed', !!settings.collapseTomato);
-            if (secTasks) secTasks.classList.toggle('tm-calendar-nav-section--collapsed', !!settings.collapseTasks);
-        } catch (e) {}
+        const syncSectionCollapseState = (section, collapsed) => {
+            if (!section) return;
+            const isCollapsed = !!collapsed;
+            section.classList.toggle('tm-calendar-nav-section--collapsed', isCollapsed);
+            section.querySelector('.tm-calendar-nav-chevron')?.setAttribute('data-tm-collapsed', String(isCollapsed));
+        };
+        syncSectionCollapseState(secCalendars, settings.collapseCalendars);
+        syncSectionCollapseState(secTomato, settings.collapseTomato);
+        syncSectionCollapseState(secTasks, settings.collapseTasks);
         try {
             if (masterSchedule) masterSchedule.checked = !!settings.showSchedule;
             if (masterTomato) {

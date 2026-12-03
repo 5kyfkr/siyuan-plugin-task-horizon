@@ -898,13 +898,10 @@
             }
         };
 
-        if (SettingsStore.saving) {
-            try { await SettingsStore.savePromise; } catch (e) {}
-        }
         if (!suppressStorageWrites) {
             try { await SettingsStore.saveNow?.(); } catch (e) {}
         }
-        const preservePendingSettingsSave = !!(SettingsStore.saveDirty || SettingsStore.saving);
+        __tmCancelSettingsStorePendingSave();
         __tmCancelSimpleStorePendingSave(MetaStore);
         __tmCancelSimpleStorePendingSave(WhiteboardStore);
         __tmCancelSimpleStorePendingSave(SemanticDateRecognizedStore);
@@ -925,19 +922,14 @@
         try { __tmInvalidateCustomFieldDefsRuntimeCache(); } catch (e) {}
         try { __tmInvalidateAllSqlCaches(); } catch (e) {}
 
-        const settingsLoadOptions = {
-            preserveCurrent: true,
-            preservePendingSave: preservePendingSettingsSave,
-            suppressStorageWrites,
-            reason,
-        };
         if (suppressStorageWrites) {
-            await runWithStorageWritesSuppressed(() => SettingsStore.load(settingsLoadOptions));
+            await runWithStorageWritesSuppressed(() => SettingsStore.load({
+                preserveCurrent: true,
+                suppressStorageWrites,
+                reason,
+            }));
         } else {
-            await SettingsStore.load(settingsLoadOptions);
-        }
-        if (SettingsStore.saveDirty) {
-            try { await SettingsStore.saveNow?.(); } catch (e) {}
+            await SettingsStore.load({ preserveCurrent: true, reason });
         }
         try { state.__tmRefreshEnabledViewSettingsLight?.(); } catch (e) {}
         try { state.__tmRefreshViewSwitcherStyleSettingsLight?.(SettingsStore.data.viewSwitcherStyle); } catch (e) {}
