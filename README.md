@@ -12,6 +12,9 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Refresh the document picker with shortcuts to today's daily note and the last selection, recent documents, document groups, and the current save location.
 - Improve keyboard navigation and focus restoration; use a bottom sheet on mobile.
 
+**Settings**
+- Fix document-group sync reloads overwriting local settings changes that are still waiting to be saved.
+
 **Document pickers**
 - Show document icons when creating tasks, searching documents, configuring document groups and document weights, or changing a task's document.
 - Fix document-tree disclosure arrows, checkboxes, and indentation under theme overrides.
