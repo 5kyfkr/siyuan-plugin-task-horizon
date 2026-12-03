@@ -194,7 +194,8 @@ assert.match(whiteboardInteractions, /if \(ev\?\.ctrlKey \|\| ev\?\.metaKey\)[\s
     'whiteboard pool Ctrl/Cmd multi-select must take priority over title action reversal');
 
 const titleSurfaceContracts = [
-    ['src/task-horizon/main/render/42-render-list-and-checklist-body.js', 'tmChecklistTitleClick'],
+    ['src/task-horizon/main/render/42-render-list-and-checklist-body.js', 'data-tm-click-action="checklist-title"'],
+    ['src/task-horizon/main/render/45-render-shell-controls-and-resize.js', 'window.tmChecklistTitleClick(taskId(element), event)'],
     ['src/task-horizon/main/render/43-render-timeline-kanban-calendar-body.js', "surface: 'timeline'"],
     ['src/task-horizon/main/render/43-render-timeline-kanban-calendar-body.js', "surface: 'kanban'"],
     ['src/task-horizon/main/render/44-render-whiteboard-body.js', "surface: 'whiteboard'"],
@@ -207,7 +208,7 @@ for (const [file, contract] of titleSurfaceContracts) {
 const listRenderer = read('src', 'task-horizon', 'main', 'task-runtime', '53-list-render-and-document-loader.js');
 assert.match(listRenderer, /const titleSurface = \['table', 'calendar'\][\s\S]*: 'table'/,
     'shared table rendering must default titles to the table surface');
-assert.match(listRenderer, /surface: '\$\{titleSurface\}'/,
+assert.match(listRenderer, /data-tm-title-surface="\$\{titleSurface\}"/,
     'shared table rendering must pass its explicit title surface to the dispatcher');
 const calendarSupport = read('src', 'task-horizon', 'main', 'render', '48-render-calendar-support-runtime.js');
 assert.match(calendarSupport, /renderTaskList\(null, \{ titleSurface: 'calendar' \}\)/,

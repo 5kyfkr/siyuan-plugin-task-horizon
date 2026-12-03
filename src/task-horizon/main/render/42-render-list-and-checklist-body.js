@@ -258,7 +258,7 @@
                 const completedSubgroup = groupKind.startsWith('done-');
                 const completedSubgroupStyle = completedSubgroup ? `padding-left:${Math.max(1, Number(row.groupDepth) || 1)}ch;` : '';
                 return `
-                    <div class="tm-checklist-group ${row.kind === 'doc' || row.kind === 'done-doc' ? 'tm-checklist-group--doc' : ''} ${row.kind === 'pinned' ? 'tm-checklist-group--pinned' : ''} ${row.kind === 'task' || row.kind === 'done-title' ? 'tm-checklist-group--task' : ''} ${row.kind === 'h2' || row.kind === 'done-h2' ? 'tm-checklist-group--h2' : ''} ${row.kind === 'time' ? 'tm-checklist-group--time' : ''} ${row.kind === 'quadrant' ? 'tm-checklist-group--quadrant' : ''} ${completedSubgroup ? 'tm-checklist-group--completed-subgroup' : ''} ${isCollapsed ? 'tm-checklist-group--collapsed' : ''}" data-group-kind="${esc(groupKind)}" data-group-key="${esc(groupKey)}" style="--tm-checklist-group-accent:${esc(labelColor)};${completedSubgroupStyle}" onclick="tmToggleGroupCollapse('${escSq(groupKey)}', event)"${timeGroupDropAttrs}${quadrantGroupDropAttrs}${docHeadingGroupDropAttrs}${headingContextMenuAttrs}>
+                    <div class="tm-checklist-group ${row.kind === 'doc' || row.kind === 'done-doc' ? 'tm-checklist-group--doc' : ''} ${row.kind === 'pinned' ? 'tm-checklist-group--pinned' : ''} ${row.kind === 'task' || row.kind === 'done-title' ? 'tm-checklist-group--task' : ''} ${row.kind === 'h2' || row.kind === 'done-h2' ? 'tm-checklist-group--h2' : ''} ${row.kind === 'time' ? 'tm-checklist-group--time' : ''} ${row.kind === 'quadrant' ? 'tm-checklist-group--quadrant' : ''} ${completedSubgroup ? 'tm-checklist-group--completed-subgroup' : ''} ${isCollapsed ? 'tm-checklist-group--collapsed' : ''}" data-group-kind="${esc(groupKind)}" data-group-key="${esc(groupKey)}" style="--tm-checklist-group-accent:${esc(labelColor)};${completedSubgroupStyle}" data-tm-click-action="collapse-group"${timeGroupDropAttrs}${quadrantGroupDropAttrs}${docHeadingGroupDropAttrs}${headingContextMenuAttrs}>
                         ${pinnedIconHtml}
                         <span class="tm-checklist-group-label" style="color:${labelColor};">${labelHtml}</span>
                         ${countHtml}
@@ -381,7 +381,7 @@
                 if (compactScheduleTime) compactMetaParts.set('scheduleTime', compactScheduleTime);
                 if (showCompactRemainingTime) compactMetaParts.set('remainingTime', `<span class="tm-checklist-meta-compact-remaining" data-tm-checklist-compact-field="remainingTime" data-tm-task-time-field="remainingTimeCompact" title="${esc(compactRemainingTimeLabel)}">${compactRemainingTimeHtml}</span>`);
                 if (showCompactDuration) compactMetaParts.set('duration', `<span class="tm-checklist-meta-compact-duration" data-tm-checklist-compact-field="duration" data-tm-task-time-field="durationCompact">${esc(compactDurationText)}</span>`);
-                if (compactFocusSummaryText) compactMetaParts.set('tomatoSummary', `<span class="tm-checklist-meta-compact-duration" data-tm-checklist-compact-field="tomatoSummary" data-tm-task-time-field="tomatoSummaryCompact" onclick="tmEditFocusSummaryInline('${esc(task.id)}', this)">${compactFocusSummaryHtml}</span>`);
+                if (compactFocusSummaryText) compactMetaParts.set('tomatoSummary', `<span class="tm-checklist-meta-compact-duration" data-tm-checklist-compact-field="tomatoSummary" data-tm-task-time-field="tomatoSummaryCompact" data-tm-click-action="focus-summary">${compactFocusSummaryHtml}</span>`);
                 if (compactTomatoEstimateText) compactMetaParts.set('tomatoEstimateCount', `<span class="tm-checklist-meta-compact-duration" data-tm-checklist-compact-field="tomatoEstimateCount" data-tm-task-time-field="tomatoEstimateCountCompact">${__tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task))}</span>`);
                 if (compactTomatoCountText) compactMetaParts.set('tomatoCount', `<span class="tm-checklist-meta-compact-duration" data-tm-checklist-compact-field="tomatoCount" data-tm-task-time-field="tomatoCountCompact">${compactTomatoCountHtml || esc(compactTomatoCountText)}</span>`);
                 if (statusTagHtml) compactMetaParts.set('status', statusTagHtml);
@@ -411,15 +411,15 @@
                     ? `draggable="true" ondragstart="tmDragTaskStart(event, '${escSq(String(task.id || ''))}')" ondragend="tmDragTaskEnd(event)"`
                     : 'draggable="false"';
                 const titleDragAttrs = useCustomTouchTaskDrag
-                    ? `onpointerdown="tmTaskTouchDragStart(event, '${escSq(String(task.id || ''))}')"`
+                    ? 'data-tm-pointerdown-action="task-drag"'
                     : useDockPointerTaskDrag
                     ? `draggable="true" ondragstart="tmDragTaskStart(event, '${escSq(String(task.id || ''))}')" ondragend="tmDragTaskEnd(event)"`
                     : '';
                 const itemContextMenuAttr = useDesktopTaskDragLogic
-                    ? `oncontextmenu="tmShowTaskContextMenu(event, '${escSq(String(task.id || ''))}')"`
-                    : 'oncontextmenu="event.preventDefault();event.stopPropagation();return false;"';
+                    ? `data-tm-contextmenu-action="task"`
+                    : 'data-tm-contextmenu-action="block-context-menu"';
                 const touchDragAttr = __tmShouldUseCustomTouchTaskDrag()
-                    ? `onpointerdown="tmTaskTouchDragStart(event, '${escSq(String(task.id || ''))}')"`
+                    ? 'data-tm-pointerdown-action="task-drag"'
                     : '';
                 const remarkSearchSnippetHtml = typeof __tmBuildTaskSearchSnippet === 'function'
                     ? __tmBuildTaskSearchSnippet(task, state.searchKeyword, { excludeFields: compactRemarkHtml ? ['remark'] : [] })
@@ -432,18 +432,18 @@
                     : { key: '', className: '' };
                 return `
 
-                    <div data-tm-title-wrap-key="${titleWrap.key}" class="tm-checklist-item${titleWrap.className}${compactRemarkHtml ? ' tm-checklist-item--has-remark' : ''}${activeCls}${doneCls}${branchLeadingCls}${timerCls}${multiSelectCls}" data-id="${esc(String(task.id || ''))}" data-depth="${depth}" data-tm-placement-doc="${esc(String(task.docId || task.root_id || '').trim())}" data-tm-placement-parent="${esc(String(task.parentTaskId || task.parent_task_id || '').trim())}" data-tm-subtask-progress-owner="${esc(String(task.id || ''))}" ${globalThis.__tmTaskBackgroundAttrs(task)}${itemDragAttrs} ondragenter="tmTaskRowDragOver(event, '${escSq(String(task.id || ''))}')" ondragover="tmTaskRowDragOver(event, '${escSq(String(task.id || ''))}')" ondragleave="tmTaskRowDragLeave(event, '${escSq(String(task.id || ''))}')" ondrop="tmTaskRowDrop(event, '${escSq(String(task.id || ''))}')" ${touchDragAttr} style="${itemIndentStyle}${accentStyle}${progressBg}" onclick="tmChecklistSelectTask('${escSq(String(task.id || ''))}', event)" ${itemContextMenuAttr}>
+                    <div data-tm-title-wrap-key="${titleWrap.key}" class="tm-checklist-item${titleWrap.className}${compactRemarkHtml ? ' tm-checklist-item--has-remark' : ''}${activeCls}${doneCls}${branchLeadingCls}${timerCls}${multiSelectCls}" data-id="${esc(String(task.id || ''))}" data-depth="${depth}" data-tm-placement-doc="${esc(String(task.docId || task.root_id || '').trim())}" data-tm-placement-parent="${esc(String(task.parentTaskId || task.parent_task_id || '').trim())}" data-tm-subtask-progress-owner="${esc(String(task.id || ''))}" ${globalThis.__tmTaskBackgroundAttrs(task)}${itemDragAttrs} ondragenter="tmTaskRowDragOver(event, '${escSq(String(task.id || ''))}')" ondragover="tmTaskRowDragOver(event, '${escSq(String(task.id || ''))}')" ondragleave="tmTaskRowDragLeave(event, '${escSq(String(task.id || ''))}')" ondrop="tmTaskRowDrop(event, '${escSq(String(task.id || ''))}')" ${touchDragAttr} style="${itemIndentStyle}${accentStyle}${progressBg}" data-tm-click-action="checklist-row" ${itemContextMenuAttr}>
                         ${treeGuides}
                         <div class="tm-checklist-leading${hasChildren ? ' tm-checklist-leading--branch' : ''}${hasChildren && collapsed ? ' tm-checklist-leading--collapsed' : ''}">
-                            ${hasChildren ? `<span class="tm-tree-toggle" onclick="tmToggleCollapse('${escSq(String(task.id || ''))}', event)" style="opacity:1;pointer-events:auto;color:var(--tm-checklist-parent-toggle-color);">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-tree-toggle-icon')}</span>` : '<span class="tm-tree-toggle tm-tree-toggle--placeholder" aria-hidden="true"></span>'}
+                            ${hasChildren ? `<span class="tm-tree-toggle" data-tm-click-action="collapse-task" style="opacity:1;pointer-events:auto;color:var(--tm-checklist-parent-toggle-color);">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-tree-toggle-icon')}</span>` : '<span class="tm-tree-toggle tm-tree-toggle--placeholder" aria-hidden="true"></span>'}
                             ${hasChildren && collapsed ? '<span class="tm-task-leading-ring" aria-hidden="true"></span>' : ''}
-                            ${__tmRenderTaskCheckbox(String(task.id || ''), task, { checked: taskDone, extraClass: GlobalLock.isLocked() ? 'tm-operating' : '', stopMouseDown: true, stopPointerDown: true, stopClick: true })}
+                            ${__tmRenderTaskCheckbox(String(task.id || ''), task, { checked: taskDone, bindManagerActions: true, extraClass: GlobalLock.isLocked() ? 'tm-operating' : '', stopMouseDown: true, stopPointerDown: true, stopClick: true })}
                         </div>
                         <div class="tm-checklist-item-main">
                             <div class="${titleRowClass}">
-                                <div class="tm-checklist-title-main"><div class="tm-checklist-title"><span class="tm-checklist-title-button"><span ${titleDragAttrs} onclick="tmChecklistTitleClick('${escSq(String(task.id || ''))}', event)"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, String(task.content || '').trim() || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}">${titleInnerHtml}</span></span>${reminderHtml}<span data-tm-field="remarkIcon">${remarkIconHtml}</span><span data-tm-field="attachmentIcon">${attachmentIconHtml}</span>${__tmRenderChecklistSubtaskProgress(String(task.id || ''), completedChildren, totalChildren)}</div></div>
+                                <div class="tm-checklist-title-main"><div class="tm-checklist-title"><span class="tm-checklist-title-button"><span ${titleDragAttrs} data-tm-click-action="checklist-title"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, String(task.content || '').trim() || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}">${titleInnerHtml}</span></span>${reminderHtml}<span data-tm-field="remarkIcon">${remarkIconHtml}</span><span data-tm-field="attachmentIcon">${attachmentIconHtml}</span>${__tmRenderChecklistSubtaskProgress(String(task.id || ''), completedChildren, totalChildren)}</div></div>
                                 ${compactMeta}
-                                ${hasChildren ? `<span class="tm-checklist-mobile-toggle" onclick="tmToggleCollapse('${escSq(String(task.id || ''))}', event)" style="opacity:1;pointer-events:auto;">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-tree-toggle-icon')}</span>` : ''}
+                                ${hasChildren ? `<span class="tm-checklist-mobile-toggle" data-tm-click-action="collapse-task" style="opacity:1;pointer-events:auto;">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-tree-toggle-icon')}</span>` : ''}
                             </div>
                             ${compactRemarkHtml}
                             ${remarkSearchSnippetHtml}
@@ -545,7 +545,7 @@
             }
             const checklistRemain = checklistVirtualEnabled && hasMoreChecklistTaskRows ? 1 : 0;
             const checklistLoadMoreHtml = checklistRemain > 0
-                ? `<div class="tm-checklist-load-more" style="padding:10px 0;text-align:center;"><button type="button" class="tm-btn tm-btn-secondary" onclick="tmChecklistLoadMoreRows(event)">${__tmT("task.loadMore")}</button></div>`
+                ? `<div class="tm-checklist-load-more" style="padding:10px 0;text-align:center;"><button type="button" class="tm-btn tm-btn-secondary" data-tm-click-action="checklist-load-more">${__tmT("task.loadMore")}</button></div>`
                 : '';
             const detailTask = activeId
                 ? resolveChecklistDetailTask(activeId)
@@ -565,7 +565,7 @@
                             <div class="tm-checklist-scrollbar"><div class="tm-checklist-scrollbar-thumb"></div></div>
                         </div>
                         ${sheetMode
-                            ? `<div id="tmChecklistSheetBackdrop" class="tm-checklist-sheet-backdrop ${state.checklistDetailSheetOpen && detailTask ? 'tm-checklist-sheet-backdrop--open' : ''}" onclick="tmChecklistCloseSheet(event)"></div>
+                            ? `<div id="tmChecklistSheetBackdrop" class="tm-checklist-sheet-backdrop ${state.checklistDetailSheetOpen && detailTask ? 'tm-checklist-sheet-backdrop--open' : ''}" data-tm-click-action="checklist-close-sheet"></div>
                         <div id="tmChecklistSheet" class="tm-checklist-sheet ${state.checklistDetailSheetOpen && detailTask ? 'tm-checklist-sheet--open' : ''}${state.checklistDetailSheetOpen && detailTask && state.checklistDetailSheetFullscreen ? ' tm-checklist-sheet--fullscreen' : ''}" onpointerdown="tmChecklistSheetDragStart(event)">
                             <div class="tm-checklist-sheet-handle"></div>
                             <div class="tm-checklist-sheet-body" id="tmChecklistSheetPanel">${detailHtml}</div>

@@ -106,7 +106,7 @@ async function run() {
             assert.equal(after.paints,before.paints,entry+': activating the visible page preserves its DOM');
         }
         for(const entry of ['topbar','doc','direct','doc','topbar']){
-            await page.locator('[ontouchend="tmClose(event)"]').dispatchEvent('touchend');
+            await page.locator('.tm-mobile-topbar-close').dispatchEvent('touchend');
             assert.equal((await snapshot()).modal,false,'the actual close button removes the fullscreen shell');
             const before=await snapshot();
             await page.evaluate(entry=>mobileTest.open(entry),entry);

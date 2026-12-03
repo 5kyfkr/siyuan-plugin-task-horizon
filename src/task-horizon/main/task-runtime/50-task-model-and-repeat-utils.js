@@ -2495,12 +2495,17 @@
             ? __tmGetTaskCheckinTodayHint(task)
             : (readOnly ? __tmT("task.theCompletionStateOnlyAppliesInsideThePluginAnd") : ''))).trim();
         const titleAttr = title ? ` title="${esc(title)}"` : '';
-        const mouseDownAttr = options?.stopMouseDown ? ' onmousedown="event.stopPropagation()"' : '';
-        const pointerDownAttr = options?.stopPointerDown ? ' onpointerdown="event.stopPropagation()"' : '';
-        const clickAttr = options?.stopClick ? ' onclick="event.stopPropagation()"' : '';
+        const stopAttr = (type) => options.bindManagerActions
+            ? ` data-tm-${type}-action="stop"`
+            : ` on${type}="event.stopPropagation()"`;
+        const mouseDownAttr = options?.stopMouseDown ? stopAttr('mousedown') : '';
+        const pointerDownAttr = options?.stopPointerDown ? stopAttr('pointerdown') : '';
+        const clickAttr = options?.stopClick ? stopAttr('click') : '';
         const changeAttr = String(options?.onchange || '').trim()
             ? ` onchange="${String(options.onchange).trim()}"`
-            : ` onchange="tmSetDone('${jsTid}', this.checked, event)"`;
+            : options.bindManagerActions
+                ? ' data-tm-change-action="complete-task"'
+                : ` onchange="tmSetDone('${jsTid}', this.checked, event)"`;
         const baseStyle = __tmBuildTaskCheckboxStyle(options?.priority ?? task).replace(/^ style="|"$|^$/g, '');
         const extraStyle = String(options?.style || '').trim().replace(/;+\s*$/, '');
         const mergedStyle = [baseStyle, extraStyle].filter(Boolean).join(';');

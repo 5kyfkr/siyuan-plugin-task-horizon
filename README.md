@@ -8,6 +8,9 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 ## What's new in 3.6.1
 
+**Remote kernel**
+- Fix unresponsive view switching, menus, filters, search, task checkboxes, and table editing in remote kernel tabs.
+
 **Task creation**
 - Refresh the document picker with shortcuts to today's daily note and the last selection, recent documents, document groups, and the current save location.
 - Improve keyboard navigation and focus restoration; use a bottom sheet on mobile.

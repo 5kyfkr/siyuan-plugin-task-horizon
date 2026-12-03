@@ -28,8 +28,10 @@ const checklistPointer = dialogs.slice(checklistPointerStart, checklistPointerEn
 assert.match(checklistPointer, /if \(pType === 'touch' \|\| pType === 'pen'\) return true;/, 'touch and pen pointers must use long press');
 assert.match(checklistPointer, /if \(pType === 'mouse'\) return false;/, 'mouse pointers must keep desktop drag behavior');
 
-assert.match(listBody, /const touchDragAttr = __tmShouldUseCustomTouchTaskDrag\(\)[\s\S]*tmTaskTouchDragStart/);
-assert.match(listRuntime, /const touchDragAttr = useCustomTouchTaskDrag[\s\S]*tmTaskTouchDragStart/);
+assert.match(listBody, /const touchDragAttr = __tmShouldUseCustomTouchTaskDrag\(\)[\s\S]*?data-tm-pointerdown-action="task-drag"/);
+assert.match(listRuntime, /const touchDragAttr = useCustomTouchTaskDrag[\s\S]*?data-tm-pointerdown-action="task-drag"/);
+const shell = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/45-render-shell-controls-and-resize.js'), 'utf8');
+assert.match(shell, /'task-drag': \(event, element\) => \{ window\.tmTaskTouchDragStart\(event, taskId\(element\), element\); \}/);
 assert.match(dialogs, /const longPressMs = 1000;/, 'checklist touch drag must keep the 1000ms hold threshold');
 
 console.log('table touch drag contract tests passed');

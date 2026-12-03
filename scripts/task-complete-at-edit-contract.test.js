@@ -9,6 +9,7 @@ const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'u
 
 const listRender = read('src/task-horizon/main/task-runtime/53-list-render-and-document-loader.js');
 const timelineRender = read('src/task-horizon/main/render/43-render-timeline-kanban-calendar-body.js');
+const shell = read('src/task-horizon/main/render/45-render-shell-controls-and-resize.js');
 const inlineRuntime = read('src/task-horizon/main/task-runtime/51-whiteboard-and-link-runtime.js');
 const detailRuntime = read('src/task-horizon/main/task-runtime/52-task-detail-runtime.js');
 const timeRefresh = read('src/task-horizon/main/render/46-render-local-task-time-refresh.js');
@@ -29,9 +30,11 @@ assert.match(listCell, /data-tm-task-time-field="taskCompleteAt"/);
 assert.match(listCell, /done \? ' tm-cell-editable' : ''/, 'list cell must only be editable for closed tasks');
 assert.match(
     listCell,
-    /tmBeginCellEdit\('\$\{taskId\}','taskCompleteAt',this,event\)/,
+    /data-tm-click-action="edit-cell" data-tm-edit-field="taskCompleteAt"/,
     'list completion cell must route through the shared cell-edit entry',
 );
+
+assert.match(shell, /'edit-cell': \(event, element\) => window\.tmBeginCellEdit\(taskId\(element\), element\.dataset\.tmEditField, element, event\)/);
 
 // Timeline table follows the same rule.
 assert.match(
@@ -50,7 +53,7 @@ assert.match(
 // In-place refresh must keep the editable affordance in sync when done/canceled changes.
 assert.match(
     timeRefresh,
-    /const completeAtCell = row\.querySelector\('\[data-tm-task-time-field="taskCompleteAt"\]'\)[\s\S]*classList\.toggle\('tm-cell-editable', completeAtEditable\)[\s\S]*setAttribute\('onclick', `tmBeginCellEdit\('\$\{id\}','taskCompleteAt',this,event\)`\)/,
+    /const completeAtCell = row\.querySelector\('\[data-tm-task-time-field="taskCompleteAt"\]'\)[\s\S]*classList\.toggle\('tm-cell-editable', completeAtEditable\)[\s\S]*dataset\.tmClickAction = 'edit-cell'[\s\S]*dataset\.tmEditField = 'taskCompleteAt'[\s\S]*delete completeAtCell\.dataset\.tmClickAction/,
     'in-place time refresh must add or remove the completion-time edit affordance',
 );
 

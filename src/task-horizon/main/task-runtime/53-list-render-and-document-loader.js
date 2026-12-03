@@ -282,7 +282,7 @@
                 ? '<span class="tm-task-leading-ring" aria-hidden="true"></span>'
                 : '';
             const toggle = hasChildren
-                ? `<span class="tm-tree-toggle" onclick="tmToggleCollapse('${task.id}', event)"><svg class="tm-tree-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`
+                ? `<span class="tm-tree-toggle" data-tm-click-action="collapse-task"><svg class="tm-tree-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`
                 : '';
 
             const rowClass = tomatoFocusTaskId
@@ -292,12 +292,12 @@
                 : '';
             const finalRowClass = [rowClass, isMultiSelected ? 'tm-task-row--multi-selected' : '', remarkSearchSnippetHtml ? 'tm-task-row--search-remark' : ''].filter(Boolean).join(' ');
             const touchDragAttr = useCustomTouchTaskDrag
-                ? ` onpointerdown="tmTaskTouchDragStart(event, '${taskId}')"`
+                ? ' data-tm-pointerdown-action="task-drag"'
                 : '';
             const rowDragAttrs = useDesktopTaskDragLogic
                 ? `draggable="true" ondragstart="tmDragTaskStart(event, '${taskId}')" ondragend="tmDragTaskEnd(event)"`
                 : 'draggable="false"';
-            let rowHtml = `<tr data-id="${taskId}" data-depth="${depth}" class="${finalRowClass}"${globalThis.__tmTaskBackgroundAttrs(task)} ${groupBg ? `style="background-color:${groupBg};"` : ''}${rowDragAttrs} ondragenter="tmTaskRowDragOver(event, '${taskId}')" ondragover="tmTaskRowDragOver(event, '${taskId}')" ondragleave="tmTaskRowDragLeave(event, '${taskId}')" ondrop="tmTaskRowDrop(event, '${taskId}')"${touchDragAttr} onclick="tmRowClick(event, '${taskId}')" oncontextmenu="tmShowTaskContextMenu(event, '${taskId}')">`;
+            let rowHtml = `<tr data-id="${taskId}" data-depth="${depth}" class="${finalRowClass}"${globalThis.__tmTaskBackgroundAttrs(task)} ${groupBg ? `style="background-color:${groupBg};"` : ''}${rowDragAttrs} ondragenter="tmTaskRowDragOver(event, '${taskId}')" ondragover="tmTaskRowDragOver(event, '${taskId}')" ondragleave="tmTaskRowDragLeave(event, '${taskId}')" ondrop="tmTaskRowDrop(event, '${taskId}')"${touchDragAttr} data-tm-click-action="table-row" data-tm-contextmenu-action="task">`;
             for (let i = 0; i < colOrder.length; i += 1) {
                 const col = colOrder[i];
                 switch (col) {
@@ -305,7 +305,7 @@
                         rowHtml += `
                     <td style="${getTableCellStyle('pinned', 'text-align: center;')}">
                         <input type="checkbox" ${pinned ? 'checked' : ''}
-                               onchange="tmSetPinned('${taskId}', this.checked, event)"
+                               data-tm-change-action="pin-task"
                                title="${globalThis.__taskHorizonHostBridge.i18n.html("kernel.pin")}">
                     </td>`;
                         break;
@@ -316,19 +316,19 @@
                             ${treeGuides}
                             <span class="${leadingClass}">
                                 ${leadingRing}
-                                ${__tmRenderTaskCheckbox(taskId, task, { checked: done, extraClass: checkboxExtraClass })}${toggle}
+                                ${__tmRenderTaskCheckbox(taskId, task, { checked: done, bindManagerActions: true, extraClass: checkboxExtraClass })}${toggle}
                             </span>
                             <span class="tm-task-text${taskTextSearchRemarkClass} ${done ? 'tm-task-done' : ''}"
                                   data-level="${depth}">
-                                <span class="tm-task-content-clickable${titleInlineBadgeClass}" onclick="tmTaskTitleClick('${taskId}', event, { surface: '${titleSurface}' })"${contentTooltip} style="${__tmBuildTaskTitleOpacityStyle(task)}">${renderedContent}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderPinnedTaskInlineIcon(task)}${reminderHtml}${recurringInstanceBadgeHtml}</span>
+                                <span class="tm-task-content-clickable${titleInlineBadgeClass}" data-tm-click-action="table-title" data-tm-title-surface="${titleSurface}"${contentTooltip} style="${__tmBuildTaskTitleOpacityStyle(task)}">${renderedContent}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderPinnedTaskInlineIcon(task)}${reminderHtml}${recurringInstanceBadgeHtml}</span>
                                 ${remarkSearchSnippetHtml}
                             </span>
                             <button class="tm-subtask-create-btn"
                                     type="button"
                                     title="${globalThis.__taskHorizonHostBridge.i18n.html("ai.newSubtask")}"
                                     aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("ai.newSubtask")}"
-                                    onpointerdown="event.stopPropagation()"
-                                    onclick="tmCreateSubtask('${taskId}', event)">
+                                    data-tm-pointerdown-action="stop"
+                                    data-tm-click-action="create-subtask">
                                 <svg viewBox="0 0 16 16" aria-hidden="true">
                                     <path d="M8 3.25v9.5M3.25 8h9.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
                                 </svg>
@@ -339,11 +339,11 @@
                         break;
                     case 'doc':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToMoveToAnotherDocumentInThisGroup")}" onclick="tmPickTaskDocInline('${taskId}', this, event)">${esc(docName || '')}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToMoveToAnotherDocumentInThisGroup")}" data-tm-click-action="pick-document">${esc(docName || '')}</td>`;
                         break;
                     case 'h2':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" onclick="tmPickHeadingInline('${taskId}', this, event)">${esc(__tmNormalizeHeadingText(task.h2) || __tmT("common.none"))}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" data-tm-click-action="pick-heading">${esc(__tmNormalizeHeadingText(task.h2) || __tmT("common.none"))}</td>`;
                         break;
                     case 'score': {
                         const v = Math.round(__tmEnsureTaskPriorityScore(task));
@@ -351,32 +351,32 @@
                         break;
                     }
                     case 'priority':
-                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-field="priority" style="${getTableCellStyle('priority', 'text-align: center;')}" onclick="tmPickPriority('${taskId}', this, event)">${__tmRenderPriorityJira(priority, false)}</td>`;
+                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-field="priority" style="${getTableCellStyle('priority', 'text-align: center;')}" data-tm-click-action="pick-priority">${__tmRenderPriorityJira(priority, false)}</td>`;
                         break;
                     case 'startDate':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="startDate" style="${getTableCellStyle('startDate')}" onclick="tmBeginCellEdit('${taskId}','startDate',this,event)">${startDateText}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="startDate" style="${getTableCellStyle('startDate')}" data-tm-click-action="edit-cell" data-tm-edit-field="startDate">${startDateText}</td>`;
                         break;
                     case 'completionTime':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="completionTime" style="${getTableCellStyle('completionTime')}" onclick="tmBeginCellEdit('${taskId}','completionTime',this,event)">${completionTimeText}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="completionTime" style="${getTableCellStyle('completionTime')}" data-tm-click-action="edit-cell" data-tm-edit-field="completionTime">${completionTimeText}</td>`;
                         break;
                     case 'taskCompleteAt':
                         rowHtml += `
-                    <td class="tm-task-meta-cell${done ? ' tm-cell-editable' : ''}" data-tm-task-time-field="taskCompleteAt" style="${getTableCellStyle('taskCompleteAt')}" title="${esc(taskCompleteAtText)}"${done ? ` onclick="tmBeginCellEdit('${taskId}','taskCompleteAt',this,event)"` : ''}>${esc(taskCompleteAtText)}</td>`;
+                    <td class="tm-task-meta-cell${done ? ' tm-cell-editable' : ''}" data-tm-task-time-field="taskCompleteAt" style="${getTableCellStyle('taskCompleteAt')}" title="${esc(taskCompleteAtText)}"${done ? ` data-tm-click-action="edit-cell" data-tm-edit-field="taskCompleteAt"` : ''}>${esc(taskCompleteAtText)}</td>`;
                         break;
                     case 'remainingTime':
                         rowHtml += `<td class="tm-task-meta-cell" data-tm-task-time-field="remainingTime" style="${getTableCellStyle('remainingTime', 'text-align:center;')}" title="${esc(remainingLabel)}">${remainingHtml}</td>`;
                         break;
                     case 'duration':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="duration" style="${getTableCellStyle('duration')}" onclick="tmBeginCellEdit('${taskId}','duration',this,event)">${esc(__tmFormatDurationDisplayValue(duration || ''))}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="duration" style="${getTableCellStyle('duration')}" data-tm-click-action="edit-cell" data-tm-edit-field="duration">${esc(__tmFormatDurationDisplayValue(duration || ''))}</td>`;
                         break;
                     case 'tomatoSummary':
-                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="tomatoSummary" style="${getTableCellStyle('tomatoSummary', 'text-align:center; font-variant-numeric: inherit;')}" onclick="tmBeginCellEdit('${taskId}','tomatoSummary',this,event)">${tomatoSummaryHtml}</td>`;
+                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="tomatoSummary" style="${getTableCellStyle('tomatoSummary', 'text-align:center; font-variant-numeric: inherit;')}" data-tm-click-action="edit-cell" data-tm-edit-field="tomatoSummary">${tomatoSummaryHtml}</td>`;
                         break;
                     case 'tomatoEstimateCount':
-                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="tomatoEstimateCount" style="${getTableCellStyle('tomatoEstimateCount', 'text-align:center; font-variant-numeric: inherit;')}" onclick="tmBeginCellEdit('${taskId}','tomatoEstimateCount',this,event)">${__tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task))}</td>`;
+                        rowHtml += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="tomatoEstimateCount" style="${getTableCellStyle('tomatoEstimateCount', 'text-align:center; font-variant-numeric: inherit;')}" data-tm-click-action="edit-cell" data-tm-edit-field="tomatoEstimateCount">${__tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task))}</td>`;
                         break;
                     case 'tomatoCount':
                         rowHtml += `<td class="tm-task-meta-cell" data-tm-task-time-field="tomatoCount" style="${getTableCellStyle('tomatoCount', 'text-align:center; font-variant-numeric: inherit;')}">${tomatoCountHtml || esc(tomatoCountText)}</td>`;
@@ -390,15 +390,15 @@
                     }
                     case 'remark':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-field="remark" style="${getTableCellStyle('remark')}" title="${esc(remark || '')}" onclick="tmBeginCellEdit('${taskId}','remark',this,event)"><span class="tm-task-remark-text">${esc(remark || '')}</span></td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-field="remark" style="${getTableCellStyle('remark')}" title="${esc(remark || '')}" data-tm-click-action="edit-cell" data-tm-edit-field="remark"><span class="tm-task-remark-text">${esc(remark || '')}</span></td>`;
                         break;
                     case 'attachments':
                         rowHtml += `
-                    <td class="tm-task-meta-cell tm-task-attachments-cell" data-tm-field="attachments" style="${getTableCellStyle('attachments')}" onclick="tmOpenTaskDetail('${taskId}', event)">${__tmBuildTaskAttachmentSummaryHtml(task)}</td>`;
+                    <td class="tm-task-meta-cell tm-task-attachments-cell" data-tm-field="attachments" style="${getTableCellStyle('attachments')}" data-tm-click-action="task-detail">${__tmBuildTaskAttachmentSummaryHtml(task)}</td>`;
                         break;
                     case 'status':
                         rowHtml += `
-                        <td class="tm-status-cell tm-task-meta-cell" data-tm-field="status" style="${getTableCellStyle('status', 'text-align: center;')}" onclick="tmOpenStatusSelect('${taskId}', event)">
+                        <td class="tm-status-cell tm-task-meta-cell" data-tm-field="status" style="${getTableCellStyle('status', 'text-align: center;')}" data-tm-click-action="pick-status">
                             <span class="tm-status-cell-inner">
                                 <span class="tm-status-tag" style="${statusChipStyle}">
                                     ${esc(statusOption?.name || '')}
@@ -423,11 +423,9 @@
                         const textValue = fieldType === 'text'
                             ? String(__tmNormalizeCustomFieldValue(field, fieldValue) || '').trim()
                             : '';
-                        const onClick = fieldType === 'text'
-                            ? `tmBeginCellEdit('${taskId}','${colKey}',this,event)`
-                            : `tmOpenCustomFieldSelect('${taskId}', '${fieldId}', event, this)`;
+                        const clickAction = fieldType === 'text' ? 'edit-cell' : 'custom-field';
                         rowHtml += `
-                        <td class="tm-cell-editable tm-task-meta-cell" data-tm-custom-field-cell="${esc(fieldId)}" style="${getTableCellStyle(colKey)}" ${textValue ? `title="${esc(textValue)}"` : ''} onclick="${onClick}">
+                        <td class="tm-cell-editable tm-task-meta-cell" data-tm-custom-field-cell="${esc(fieldId)}" style="${getTableCellStyle(colKey)}" ${textValue ? `title="${esc(textValue)}"` : ''} data-tm-click-action="${clickAction}" data-tm-edit-field="${esc(colKey)}">
                             <div class="tm-custom-field-cell">${displayHtml}</div>
                         </td>
                     `;
@@ -496,7 +494,7 @@
                     ? __tmRenderDocGroupLabel(group.docId, group.label)
                     : (group.kind === 'done-h2' ? __tmRenderHeadingLevelIconLabel(group.label, group.headingLevel) : esc(group.label));
                 const toggle = `<span class="tm-group-toggle${collapsed ? ' tm-group-toggle--collapsed' : ''}"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
-                allRows.push(`<tr class="tm-group-row tm-group-row--completed-subgroup" data-group-key="${esc(group.key)}" data-group-level="${group.depth}"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${escSq(group.key)}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-secondary-text);"><div class="tm-group-sticky" style="padding-left:${group.depth}ch;">${toggle}<span class="tm-group-label">${label}</span><span class="tm-badge tm-badge--count">${group.count}</span></div></td></tr>`);
+                allRows.push(`<tr class="tm-group-row tm-group-row--completed-subgroup" data-group-key="${esc(group.key)}" data-group-level="${group.depth}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-secondary-text);"><div class="tm-group-sticky" style="padding-left:${group.depth}ch;">${toggle}<span class="tm-group-label">${label}</span><span class="tm-badge tm-badge--count">${group.count}</span></div></td></tr>`);
                 if (collapsed) return;
                 if (group.groups) appendCompletedSubgroups(group.groups);
                 else group.items.forEach((task) => { if (hasTaskRowBudget()) allRows.push(...renderTaskTree(task, 0, false, true)); });
@@ -508,9 +506,9 @@
             completedRoots.sort((a, b) => __tmCompareCompletedTasksRecentFirst(a, b, (x, y) => getTaskOrder(x.id) - getTaskOrder(y.id)));
             const doneGroupKey = __tmBuildCompletedRootGroupKey();
             const doneCollapsed = __tmIsCompletedRootGroupCollapsed(doneGroupKey);
-            const doneToggle = `<span class="tm-group-toggle${doneCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${doneGroupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+            const doneToggle = `<span class="tm-group-toggle${doneCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
             const doneDurationSum = __tmCalcGroupDurationText(completedRoots);
-            allRows.push(`<tr class="tm-group-row" data-group-key="${doneGroupKey}"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${doneGroupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${doneToggle}<span class="tm-group-label" style="color:var(--tm-secondary-text);">${__tmT("calendar.completedTasks")}</span><span class="tm-badge tm-badge--count">${completedRoots.length}</span>${doneDurationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(doneDurationSum)}</span>` : ''}</div></td></tr>`);
+            allRows.push(`<tr class="tm-group-row" data-group-key="${doneGroupKey}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${doneToggle}<span class="tm-group-label" style="color:var(--tm-secondary-text);">${__tmT("calendar.completedTasks")}</span><span class="tm-badge tm-badge--count">${completedRoots.length}</span>${doneDurationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(doneDurationSum)}</span>` : ''}</div></td></tr>`);
             if (!doneCollapsed) {
                 currentGroupBg = '';
                 appendCompletedSubgroups(__tmBuildCompletedTaskGroups(completedRoots, {
@@ -524,9 +522,9 @@
         if (pinnedRoots.length > 0) {
             const pinnedGroupKey = 'pinned_root_tasks';
             const pinnedCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-            const pinnedToggle = `<span class="tm-group-toggle${pinnedCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${pinnedGroupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+            const pinnedToggle = `<span class="tm-group-toggle${pinnedCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
             const pinnedDurationSum = __tmCalcGroupDurationText(pinnedRoots);
-            allRows.push(`<tr class="tm-group-row" data-group-key="${pinnedGroupKey}"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${pinnedGroupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${pinnedToggle}<span class="tm-checklist-group-pin-icon">${__tmRenderBadgeIcon('pin', 14)}</span><span class="tm-group-label" style="color:var(--tm-pinned-color);">${__tmT("kernel.pin")}</span><span class="tm-badge tm-badge--count">${pinnedRoots.length}</span>${pinnedDurationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(pinnedDurationSum)}</span>` : ''}</div></td></tr>`);
+            allRows.push(`<tr class="tm-group-row" data-group-key="${pinnedGroupKey}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${pinnedToggle}<span class="tm-checklist-group-pin-icon">${__tmRenderBadgeIcon('pin', 14)}</span><span class="tm-group-label" style="color:var(--tm-pinned-color);">${__tmT("kernel.pin")}</span><span class="tm-badge tm-badge--count">${pinnedRoots.length}</span>${pinnedDurationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(pinnedDurationSum)}</span>` : ''}</div></td></tr>`);
             if (!pinnedCollapsed) {
                 currentGroupBg = '';
                 pinnedRoots.forEach(task => {
@@ -539,8 +537,8 @@
         if (isUngroupForRender && pinnedRoots.length > 0 && normalRoots.length > 0) {
             const normalGroupKey = 'normal_root_tasks';
             const normalCollapsed = state.collapsedGroups?.has(normalGroupKey);
-            const normalToggle = `<span class="tm-group-toggle${normalCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${normalGroupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
-            allRows.push(`<tr class="tm-group-row" data-group-key="${normalGroupKey}"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${normalGroupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${normalToggle}<span class="tm-group-label">${__tmT("ai.normal")}</span><span class="tm-badge tm-badge--count">${normalRoots.length}</span></div></td></tr>`);
+            const normalToggle = `<span class="tm-group-toggle${normalCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+            allRows.push(`<tr class="tm-group-row" data-group-key="${normalGroupKey}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${normalToggle}<span class="tm-group-label">${__tmT("ai.normal")}</span><span class="tm-badge tm-badge--count">${normalRoots.length}</span></div></td></tr>`);
             if (!normalCollapsed) {
                 currentGroupBg = '';
                 normalRoots.forEach(task => {
@@ -599,7 +597,7 @@
                 // 支持折叠
                 const groupKey = `quadrant_${quadrantId}`;
                 const isCollapsed = state.collapsedGroups?.has(groupKey);
-                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
 
                 // 计算时长总和
                 const calculateDuration = (items) => {
@@ -607,7 +605,7 @@
                 };
                 const durationSum = calculateDuration(group.items);
 
-                allRows.push(`<tr class="tm-group-row" data-group-kind="quadrant" data-group-key="${groupKey}" data-quadrant="${esc(quadrantId)}" ondragenter="tmQuadrantGroupDragOver(event)" ondragover="tmQuadrantGroupDragOver(event)" ondragleave="tmQuadrantGroupDragLeave(event)" ondrop="tmQuadrantGroupDrop(event)"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:${color};"><div class="tm-group-sticky">${toggle}${esc(globalThis.__taskHorizonHostBridge.i18n.builtinName('rule', group))}<span class="tm-badge tm-badge--count">${group.items.length}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}</div></td></tr>`);
+                allRows.push(`<tr class="tm-group-row" data-group-kind="quadrant" data-group-key="${groupKey}" data-quadrant="${esc(quadrantId)}" ondragenter="tmQuadrantGroupDragOver(event)" ondragover="tmQuadrantGroupDragOver(event)" ondragleave="tmQuadrantGroupDragLeave(event)" ondrop="tmQuadrantGroupDrop(event)"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:${color};"><div class="tm-group-sticky">${toggle}${esc(globalThis.__taskHorizonHostBridge.i18n.builtinName('rule', group))}<span class="tm-badge tm-badge--count">${group.items.length}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}</div></td></tr>`);
 
                 // 如果未折叠，渲染任务
                 if (!isCollapsed) {
@@ -647,12 +645,12 @@
                 const docName = docEntry.name || __tmT("task.unknownDocument");
                 const groupKey = `doc_${docId}`;
                 const isCollapsed = state.collapsedGroups?.has(groupKey);
-                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
                 const labelColor = __tmGetDocColorHex(docId, isDark) || 'var(--tm-group-doc-label-color)';
                 const createBtnHtml = __tmBuildDocGroupQuickAddBtnHtml(docId, __tmT("common.newTask"));
                 const docGroupDropAttrs = `data-group-kind="doc" data-group-key="${esc(groupKey)}" data-tm-doc-heading-drop-kind="doc" data-tm-doc-heading-drop-doc="${esc(docId)}" ondragenter="tmDocHeadingGroupDragOver(event)" ondragover="tmDocHeadingGroupDragOver(event)" ondragleave="tmDocHeadingGroupDragLeave(event)" ondrop="tmDocHeadingGroupDrop(event)"`;
 
-                allRows.push(`<tr class="tm-group-row" ${docGroupDropAttrs}><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">${__tmRenderDocGroupLabel(docId, docName)}</span><span class="tm-badge tm-badge--count">${docTasks.length}</span>${createBtnHtml}</div></td></tr>`);
+                allRows.push(`<tr class="tm-group-row" ${docGroupDropAttrs}><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">${__tmRenderDocGroupLabel(docId, docName)}</span><span class="tm-badge tm-badge--count">${docTasks.length}</span>${createBtnHtml}</div></td></tr>`);
 
                 // 渲染该文档的任务（如果未折叠）
                 if (!isCollapsed) {
@@ -686,14 +684,14 @@
                             const items = Array.isArray(g.items) ? g.items : [];
                             const h2Key = `doc_${docId}__h2_${encodeURIComponent(String(bucket.key || 'label:__none__'))}`;
                             const h2Collapsed = state.collapsedGroups?.has(h2Key);
-                            const toggleH2 = `<span class="tm-group-toggle${h2Collapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${h2Key}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                            const toggleH2 = `<span class="tm-group-toggle${h2Collapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
                             const createBtnHtml = __tmBuildHeadingGroupCreateBtnHtml(docId, String(g.id || bucket.id || '').trim(), __tmT("task.newTaskUnderThisHeading"));
                             const h2LabelColor = __tmGetHeadingSubgroupLabelColor(labelColor, isDark);
                             const h2Id = String(g.id || bucket.id || '').trim();
                             const h2Rank = Number((items?.[0] || g.sourceTask)?.h2Rank);
                             const headingContextMenuAttrs = __tmBuildHeadingGroupContextMenuAttrs(docId, h2Id);
                             const h2GroupDropAttrs = `data-group-kind="h2" data-group-key="${esc(h2Key)}" data-tm-doc-heading-drop-kind="heading" data-tm-doc-heading-drop-doc="${esc(docId)}" data-tm-doc-heading-drop-heading="${esc(h2Id)}" data-tm-doc-heading-drop-label="${esc(__tmNormalizeHeadingText(g.label || bucket.label || ''))}" data-tm-doc-heading-drop-rank="${Number.isFinite(h2Rank) ? h2Rank : ''}" ondragenter="tmDocHeadingGroupDragOver(event)" ondragover="tmDocHeadingGroupDragOver(event)" ondragleave="tmDocHeadingGroupDragLeave(event)" ondrop="tmDocHeadingGroupDrop(event)"`;
-                            allRows.push(`<tr class="tm-group-row" ${h2GroupDropAttrs}${headingContextMenuAttrs}><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${h2Key}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky" style="padding-left:2ch;">${toggleH2}<span class="tm-group-label" style="color:${h2LabelColor};">${__tmRenderHeadingLevelIconLabel(g.label || '', SettingsStore.data.taskHeadingLevel || 'h2')}</span><span class="tm-badge tm-badge--count">${Array.isArray(items) ? items.length : 0}</span>${createBtnHtml}</div></td></tr>`);
+                            allRows.push(`<tr class="tm-group-row" ${h2GroupDropAttrs}${headingContextMenuAttrs}><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky" style="padding-left:2ch;">${toggleH2}<span class="tm-group-label" style="color:${h2LabelColor};">${__tmRenderHeadingLevelIconLabel(g.label || '', SettingsStore.data.taskHeadingLevel || 'h2')}</span><span class="tm-badge tm-badge--count">${Array.isArray(items) ? items.length : 0}</span>${createBtnHtml}</div></td></tr>`);
                             if (!h2Collapsed) {
                                 const renderItems = sortRenderGroupItems(items.slice());
                                 renderItems.forEach(task => {
@@ -749,7 +747,7 @@
 
             sortedGroups.forEach(group => {
                 const isCollapsed = state.collapsedGroups?.has(group.key);
-                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${group.key}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
                 const labelColor = __tmGetTimeGroupLabelColor(group);
                 const groupKey = String(group.key || '').trim();
                 const hasWeekdayChip = group.kind === 'time' && String(group.labelHtml || '').includes('tm-time-group-weekday-chip');
@@ -759,7 +757,7 @@
                 // 计算该分组下所有任务的时长总和
                 const durationSum = calculateGroupDuration(group.items);
 
-                allRows.push(`<tr class="tm-group-row" ${timeGroupDropAttrs}><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label tm-group-label--time${hasWeekdayChip ? ' tm-group-label--has-weekday-chip' : ''}" style="color:${labelColor};">${String(group.labelHtml || esc(group.label))}</span><span class="tm-badge tm-badge--count">${group.items.length}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}${quickAddBtnHtml}</div></td></tr>`);
+                allRows.push(`<tr class="tm-group-row" ${timeGroupDropAttrs}><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label tm-group-label--time${hasWeekdayChip ? ' tm-group-label--has-weekday-chip' : ''}" style="color:${labelColor};">${String(group.labelHtml || esc(group.label))}</span><span class="tm-badge tm-badge--count">${group.items.length}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}${quickAddBtnHtml}</div></td></tr>`);
 
                 if (!isCollapsed) {
                     currentGroupBg = enableGroupBg
@@ -801,10 +799,10 @@
                 const safeContent = String(content || '').replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '_');
                 const groupKey = `task_${safeContent}`;
                 const isCollapsed = state.collapsedGroups?.has(groupKey);
-                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;"><svg class="tm-group-toggle-icon" viewBox="0 0 16 16" width="16" height="16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
                 const labelColor = 'var(--tm-primary-color)';
 
-                allRows.push(`<tr class="tm-group-row" data-group-key="${groupKey}"><td colspan="${colCount}" onclick="tmToggleGroupCollapse('${groupKey}', event)" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">🧩 ${esc(content)}</span><span class="tm-badge tm-badge--count">${tasks.length}</span></div></td></tr>`);
+                allRows.push(`<tr class="tm-group-row" data-group-key="${groupKey}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">🧩 ${esc(content)}</span><span class="tm-badge tm-badge--count">${tasks.length}</span></div></td></tr>`);
 
                 // 渲染该组的顶级任务及其子任务（如果未折叠）
                 if (!isCollapsed) {
@@ -843,7 +841,7 @@
                 ? Math.max(0, logicalTaskTotal - visitedTaskRows)
                 : 0;
             if (remain > 0) {
-                allRows.push(`<tr class="tm-load-more-row"><td colspan="${colCount}" style="text-align:center;padding:10px;background:var(--tm-header-bg);"><button type="button" class="tm-btn tm-btn-secondary" onclick="tmListLoadMoreRows(event)">${__tmT("task.loadMore")}</button></td></tr>`);
+                allRows.push(`<tr class="tm-load-more-row"><td colspan="${colCount}" style="text-align:center;padding:10px;background:var(--tm-header-bg);"><button type="button" class="tm-btn tm-btn-secondary" data-tm-click-action="table-load-more">${__tmT("task.loadMore")}</button></td></tr>`);
             }
         }
 

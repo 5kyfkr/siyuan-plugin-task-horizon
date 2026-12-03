@@ -134,6 +134,7 @@
     "agent-composer-controls-browser.test.js",
     "parent-task-date-rollup-browser.test.js",
     "mobile-fullscreen-reopen-browser.test.js",
+    "remote-kernel-tab-interactions-browser.test.js",
     "shortcut-session-reload-browser.test.js",
     "shortcut-sidebar-first-paint-browser.test.js",
     "shortcut-hide-guide-browser.test.js",

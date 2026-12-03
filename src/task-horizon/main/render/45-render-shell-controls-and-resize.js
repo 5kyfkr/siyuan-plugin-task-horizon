@@ -1,3 +1,151 @@
+    const __tmManagerActionRoots = new WeakSet();
+
+    function __tmBindManagerActions(root) {
+        if (__tmManagerActionRoots.has(root)) return;
+        __tmManagerActionRoots.add(root);
+        const taskRow = (element) => element.closest('tr[data-id], .tm-checklist-item[data-id]');
+        const taskId = (element) => taskRow(element)?.dataset.id;
+        const docGroupId = (element) => element.closest('[data-tm-doc-tab-group-id]')?.dataset.tmDocTabGroupId;
+        const closeMenuAfter = (action) => (event, element) => {
+            action(element, event);
+            if (element.closest('#tmMobileMenu')) window.tmHideMobileMenu();
+            else window.tmCloseDesktopMenu();
+        };
+        const stop = (event) => event.stopPropagation();
+        const openSearchResult = (event, element) => window.tmOpenSearchWorkspaceResult(event, element.dataset.tmSearchWorkspaceTask);
+        const openSearchSchedule = (event, element) => window.tmOpenSearchWorkspaceSchedule(event, Number(element.dataset.tmSearchResultIndex));
+        const onActivationKey = (action) => (event, element) => {
+            if (event.key === 'Enter' || event.key === ' ') return action(event, element);
+        };
+        const handlers = {
+            click: {
+                add: () => window.tmAdd(),
+                search: () => window.tmShowSearchModal(),
+                'search-scope': (event) => window.tmToggleSearchScope(event),
+                'search-reset-fields': (event) => window.tmResetSearchFields(event),
+                'search-workspace': (event) => window.tmToggleSearchWorkspace(event),
+                'search-close': (event) => window.tmCloseInlineSearch(event),
+                'search-retry': (event) => window.tmSearchWorkspaceRetry(event),
+                'search-result': openSearchResult,
+                'search-schedule': openSearchSchedule,
+                refresh: () => window.tmRefresh(),
+                ai: () => window.tmToggleAiSidebar(),
+                'calendar-side-dock': () => window.tmToggleCalendarSideDock(),
+                'calendar-sidebar': () => window.tmCalendarToggleSidebar(),
+                brand: (event) => window.tmHandleManagerIconClick(event),
+                'brand-title': (event) => window.tmHandleManagerTitleClick(event),
+                homepage: (event) => window.tmToggleHomepage(event),
+                'desktop-menu': (event, element) => window.tmToggleDesktopMenu(event, element),
+                'mobile-menu': (event, element) => window.tmToggleMobileMenu(event, element),
+                close: (event) => window.tmClose(event),
+                view: (_event, element) => window.tmSwitchViewMode(element.dataset.tmViewMode),
+                'mobile-view': (event, element) => window.tmSwitchViewModeFromMobileBottomNav(element.dataset.tmViewMode, event),
+                'touch-viewbar': (event) => window.tmTouchMobileBottomViewbar(event),
+                'topbar-select': (event, element) => window.tmToggleTopbarSelect(element.closest('.tm-topbar-select')?.id, event),
+                'topbar-option': (event, element) => window.tmHandleTopbarSelectOption(element.dataset.tmSelectId, element.dataset.tmOptionValue, event),
+                'all-docs': (event) => window.tmHandleAllDocTabClick(event),
+                document: (_event, element) => window.tmSwitchDoc(element.dataset.tmDocId),
+                'document-tab-group': (event, element) => window.tmHandleDocTabCustomGroupClick(event, docGroupId(element)),
+                'document-tab-group-menu': (event, element) => window.tmShowDocTabCustomGroupMenu(event, docGroupId(element)),
+                'toggle-archive': (event) => window.tmToggleDocTabsArchiveMode(event),
+                'collapse-doc-tabs': (event) => window.tmToggleDocTabsCollapsed(event),
+                'pin-doc-tabs': (event) => window.tmToggleDocTabsPinned(event),
+                'menu-search': closeMenuAfter(() => window.tmShowSearchModal()),
+                settings: closeMenuAfter(() => window.showSettings()),
+                summary: closeMenuAfter(() => window.tmShowSummaryModal()),
+                attachments: closeMenuAfter(() => window.tmToggleAttachmentLibrary()),
+                'menu-ai': closeMenuAfter(() => window.tmToggleAiSidebar()),
+                'export-excel': closeMenuAfter(() => window.tmExportCurrentTableExcel()),
+                'clear-search': closeMenuAfter(() => window.tmSearch('')),
+                'collapse-all': closeMenuAfter(() => window.tmCollapseAllTasks()),
+                'expand-all': closeMenuAfter(() => window.tmExpandAllTasks()),
+                'add-to-time-group': (event, element) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    window.tmQuickAddOpenForPreset(element.dataset.tmDocId, '', element.dataset.tmCompletionTime);
+                },
+                'collapse-group': (event, element) => window.tmToggleGroupCollapse(element.closest('[data-group-key]')?.dataset.groupKey, event),
+                'collapse-task': (event, element) => window.tmToggleCollapse(taskId(element), event),
+                'checklist-row': (event, element) => window.tmChecklistSelectTask(taskId(element), event),
+                'checklist-title': (event, element) => window.tmChecklistTitleClick(taskId(element), event),
+                'focus-summary': (_event, element) => window.tmEditFocusSummaryInline(taskId(element), element),
+                'checklist-load-more': (event) => window.tmChecklistLoadMoreRows(event),
+                'checklist-close-sheet': (event) => window.tmChecklistCloseSheet(event),
+                'table-row': (event, element) => window.tmRowClick(event, taskId(element)),
+                'table-title': (event, element) => window.tmTaskTitleClick(taskId(element), event, { surface: element.dataset.tmTitleSurface }),
+                'create-subtask': (event, element) => window.tmCreateSubtask(taskId(element), event),
+                'pick-document': (event, element) => window.tmPickTaskDocInline(taskId(element), element, event),
+                'pick-heading': (event, element) => window.tmPickHeadingInline(taskId(element), element, event),
+                'pick-priority': (event, element) => window.tmPickPriority(taskId(element), element, event),
+                'pick-status': (event, element) => window.tmOpenStatusSelect(taskId(element), event),
+                'task-detail': (event, element) => window.tmOpenTaskDetail(taskId(element), event),
+                'edit-cell': (event, element) => window.tmBeginCellEdit(taskId(element), element.dataset.tmEditField, element, event),
+                'custom-field': (event, element) => window.tmOpenCustomFieldSelect(taskId(element), element.dataset.tmCustomFieldCell, event, element),
+                'table-load-more': (event) => window.tmListLoadMoreRows(event),
+                stop,
+            },
+            submit: { 'search-apply': (event) => window.tmApplyInlineSearch(event) },
+            input: { 'search-input': (event) => window.tmInputInlineSearch(event) },
+            keydown: {
+                'search-input': (event) => window.tmHandleInlineSearchKeydown(event),
+                'search-scope': (event) => {
+                    if (event.key === 'Escape') window.tmToggleSearchScope(event, false);
+                },
+                'toggle-archive': onActivationKey(event => window.tmToggleDocTabsArchiveMode(event)),
+                'search-result': onActivationKey(openSearchResult),
+                'search-schedule': onActivationKey(openSearchSchedule),
+            },
+            change: {
+                'search-schedules': (event) => window.tmToggleSearchSchedules(event),
+                'search-field': (event) => window.tmToggleSearchField(event),
+                'multi-select': closeMenuAfter(element => window.tmToggleMultiSelectMode(element.checked)),
+                'show-completed': closeMenuAfter(element => window.tmToggleShowCompletedTasks(element.checked)),
+                'completed-inline': closeMenuAfter(element => window.tmToggleCompletedTasksInlineInGroups(element.checked)),
+                'show-calendar-side-dock': closeMenuAfter(element => window.tmToggleCalendarSideDock(element.checked)),
+                'whiteboard-sequence': closeMenuAfter(element => window.tmToggleWhiteboardSequenceMode(element.checked)),
+                'pin-task': (event, element) => window.tmSetPinned(taskId(element), element.checked, event),
+                'complete-task': (event, element) => window.tmSetDone(element.dataset.taskId, element.checked, event),
+            },
+            contextmenu: {
+                brand: (event) => window.tmHandleManagerIconContextMenu(event),
+                'all-docs': (event) => window.tmShowAllDocTabContextMenu(event),
+                document: (event, element) => window.tmShowDocTabContextMenu(event, element.dataset.tmDocId),
+                'document-tab-group': (event, element) => window.tmShowDocTabCustomGroupAllContextMenu(event, docGroupId(element)),
+                'doc-tabs-blank': (event) => window.tmShowDocTabsBlankContextMenu(event),
+                'calendar-view': (event) => window.tmHandleCalendarViewButtonContextMenu(event),
+                task: (event, element) => window.tmShowTaskContextMenu(event, taskId(element)),
+                'block-context-menu': (event) => { event.preventDefault(); event.stopPropagation(); },
+            },
+            mousedown: { stop },
+            pointerdown: {
+                'touch-viewbar': (event) => window.tmTouchMobileBottomViewbar(event),
+                'task-drag': (event, element) => { window.tmTaskTouchDragStart(event, taskId(element), element); },
+                stop,
+            },
+            touchend: {
+                'mobile-menu': (event, element) => window.tmToggleMobileMenu(event, element),
+                close: (event) => window.tmClose(event),
+            },
+        };
+        for (const [type, actions] of Object.entries(handlers)) {
+            const attribute = `data-tm-${type}-action`;
+            root.addEventListener(type, (event) => {
+                // A floating panel may be mounted inside another bound container.
+                const path = event.composedPath();
+                if (path.find(element => __tmManagerActionRoots.has(element)) !== root) return;
+                // Follow DOM bubbling order when an interactive control is inside a task row.
+                for (const element of path) {
+                    if (element === root) break;
+                    if (!(element instanceof Element)) continue;
+                    const action = element.getAttribute(attribute);
+                    if (!Object.hasOwn(actions, action)) continue;
+                    if (actions[action](event, element) === false) event.preventDefault();
+                    if (event.cancelBubble) break;
+                }
+            });
+        }
+    }
+
 ﻿    function __tmClearTimelineTodayIndicatorTimer() {
         try {
             if (__tmTimelineTodayIndicatorTimer != null) {
@@ -94,7 +242,7 @@
             const itemLabel = String(item?.label || itemValue);
             const action = String(item?.action || '').trim();
             const selected = item?.selected === true;
-            return `<button class="bc-select-option ${selected ? 'is-selected' : ''}" type="button" role="option" aria-selected="${selected ? 'true' : 'false'}" data-tm-option-value="${__tmEscAttr(itemValue)}" data-tm-option-label="${__tmEscAttr(itemLabel)}" data-tm-option-action="${__tmEscAttr(action)}" onclick="return tmHandleTopbarSelectOption('${escSq(selectId)}', '${escSq(itemValue)}', event);"><span>${esc(itemLabel)}</span><span class="bc-select-option__check tm-selection-check" aria-hidden="true"></span></button>`;
+            return `<button class="bc-select-option ${selected ? 'is-selected' : ''}" type="button" role="option" aria-selected="${selected ? 'true' : 'false'}" data-tm-option-value="${__tmEscAttr(itemValue)}" data-tm-option-label="${__tmEscAttr(itemLabel)}" data-tm-option-action="${__tmEscAttr(action)}" data-tm-click-action="topbar-option" data-tm-select-id="${__tmEscAttr(selectId)}"><span>${esc(itemLabel)}</span><span class="bc-select-option__check tm-selection-check" aria-hidden="true"></span></button>`;
         }).join('');
     }
 
@@ -361,7 +509,6 @@
     function __tmRenderTopbarMenuContent(opts = {}) {
         const mobile = opts.mobile === true;
         const prefix = mobile ? 'tmMobile' : 'tmDesktop';
-        const closeAction = mobile ? 'tmHideMobileMenu()' : 'tmCloseDesktopMenu()';
         const viewMode = String(opts.viewMode || state.viewMode || '').trim();
         const customBoardMode = viewMode === __TM_CUSTOM_BOARD_VIEW_MODE;
         const docOptions = opts.docOptions || __tmBuildDocGroupMenuOptions();
@@ -375,14 +522,14 @@
             </div>`;
         const renderCommand = (label, icon, action, extraClass = '', pressed = null) => `
             <button type="button" class="tm-btn bc-btn bc-btn--sm tm-topbar-menu__command ${extraClass}"
-                title="${__tmEscAttr(label)}"${pressed === null ? '' : ` aria-pressed="${pressed ? 'true' : 'false'}"`} onclick="${action}; ${closeAction}">
+                title="${__tmEscAttr(label)}"${pressed === null ? '' : ` aria-pressed="${pressed ? 'true' : 'false'}"`} data-tm-click-action="${action}">
                 ${__tmRenderLucideIcon(icon)}<span>${esc(label)}</span>
             </button>`;
         const renderToggle = (label, checked, action) => `
             <label class="tm-topbar-menu__toggle">
                 <span>${esc(label)}</span>
                 <input class="b3-switch fn__flex-center" type="checkbox" ${checked ? 'checked' : ''}
-                    onchange="${action}; ${closeAction}">
+                    data-tm-change-action="${action}">
             </label>`;
         const keyword = String(state.searchKeyword || '').trim();
         const aiWorkbenchOpen = __tmAiUsesOverlayPanel() ? !!state.aiMobilePanelOpen : !!state.aiSidebarOpen;
@@ -415,24 +562,24 @@
                     </div>
                 </details>` : ''}
                 <div class="tm-topbar-menu__commands" role="group" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.taskactions")}">
-                    ${renderCommand(keyword ? __tmT("task.search3", { keyword: keyword }) : __tmT("task.search"), 'search', 'tmShowSearchModal()')}
-                    ${renderCommand(__tmT("common.settings"), 'settings', 'showSettings()')}
-                    ${renderCommand(__tmT("ai.summary3"), 'file-text', 'tmShowSummaryModal()')}
-                    ${renderCommand(state.attachmentLibraryOpen ? __tmT("task.backToWorkspace") : __tmT("task.attachmentLibrary"), 'paperclip', 'tmToggleAttachmentLibrary()')}
-                    ${__tmIsAiFeatureEnabled() ? renderCommand(__tmT("ai.aiWorkbench"), 'bot', 'tmToggleAiSidebar()', aiWorkbenchOpen ? 'is-active' : '', aiWorkbenchOpen) : ''}
-                    ${viewMode === 'list' ? renderCommand(__tmT("task.exportExcel"), 'chart-column', 'tmExportCurrentTableExcel()') : ''}
-                    ${keyword ? renderCommand(__tmT("task.clearSearch"), 'x', "tmSearch('')", 'tm-topbar-menu__command--clear') : ''}
+                    ${renderCommand(keyword ? __tmT("task.search3", { keyword: keyword }) : __tmT("task.search"), 'search', 'menu-search')}
+                    ${renderCommand(__tmT("common.settings"), 'settings', 'settings')}
+                    ${renderCommand(__tmT("ai.summary3"), 'file-text', 'summary')}
+                    ${renderCommand(state.attachmentLibraryOpen ? __tmT("task.backToWorkspace") : __tmT("task.attachmentLibrary"), 'paperclip', 'attachments')}
+                    ${__tmIsAiFeatureEnabled() ? renderCommand(__tmT("ai.aiWorkbench"), 'bot', 'menu-ai', aiWorkbenchOpen ? 'is-active' : '', aiWorkbenchOpen) : ''}
+                    ${viewMode === 'list' ? renderCommand(__tmT("task.exportExcel"), 'chart-column', 'export-excel') : ''}
+                    ${keyword ? renderCommand(__tmT("task.clearSearch"), 'x', 'clear-search', 'tm-topbar-menu__command--clear') : ''}
                 </div>
                 <div class="tm-topbar-menu__preferences" role="group" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.displayAndInteraction")}">
-                    ${renderToggle(__tmT("task.multiSelectMode"), !!state.multiSelectModeEnabled, 'tmToggleMultiSelectMode(this.checked)')}
-                    ${renderToggle(__tmT("task.showCompletedTasks"), !!state.showCompletedTasks, 'tmToggleShowCompletedTasks(this.checked)')}
-                    ${renderToggle(__tmT("task.donTGroupCompletedTasks"), !!SettingsStore.data.completedTasksInlineInGroups, 'tmToggleCompletedTasksInlineInGroups(this.checked)')}
-                    ${opts.showCalendarSideDock ? renderToggle(__tmT("task.calendarSidebar"), !!SettingsStore.data.calendarSideDockEnabled, 'tmToggleCalendarSideDock(this.checked)') : ''}
-                    ${renderToggle(__tmT("task.whiteboardOrderMode"), !!SettingsStore.data.whiteboardSequenceMode, 'tmToggleWhiteboardSequenceMode(this.checked)')}
+                    ${renderToggle(__tmT("task.multiSelectMode"), !!state.multiSelectModeEnabled, 'multi-select')}
+                    ${renderToggle(__tmT("task.showCompletedTasks"), !!state.showCompletedTasks, 'show-completed')}
+                    ${renderToggle(__tmT("task.donTGroupCompletedTasks"), !!SettingsStore.data.completedTasksInlineInGroups, 'completed-inline')}
+                    ${opts.showCalendarSideDock ? renderToggle(__tmT("task.calendarSidebar"), !!SettingsStore.data.calendarSideDockEnabled, 'show-calendar-side-dock') : ''}
+                    ${renderToggle(__tmT("task.whiteboardOrderMode"), !!SettingsStore.data.whiteboardSequenceMode, 'whiteboard-sequence')}
                 </div>
                 <div class="tm-topbar-menu__commands tm-topbar-menu__tree-actions" role="group" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.taskexpandstatus")}">
-                    ${renderCommand(__tmT("task.collapseAll"), 'chevrons-down-up', 'tmCollapseAllTasks()')}
-                    ${renderCommand(__tmT("task.expandAll"), 'chevrons-up-down', 'tmExpandAllTasks()')}
+                    ${renderCommand(__tmT("task.collapseAll"), 'chevrons-down-up', 'collapse-all')}
+                    ${renderCommand(__tmT("task.expandAll"), 'chevrons-up-down', 'expand-all')}
                 </div>
             </div>`;
     }
@@ -440,7 +587,7 @@
     let __desktopMenuUnstack = null;
     let __mobileMenuUnstack = null;
 
-    window.tmToggleDesktopMenu = function(e) {
+    window.tmToggleDesktopMenu = function(e, anchor) {
         if (e) { e.stopPropagation(); e.preventDefault(); }
 
         // 移除现有的菜单
@@ -518,9 +665,9 @@
         try { if (state.desktopMenuCloseTimer) { clearTimeout(state.desktopMenuCloseTimer); state.desktopMenuCloseTimer = null; } } catch (e2) {}
         try { __tmScheduleBindOutsideCloseHandler(closeHandler, { ignoreSelector: '#tmDesktopMenu, .tm-desktop-menu-btn', capture: true }); } catch (e2) {}
 
-        const trigger = e?.currentTarget instanceof Element
+        const trigger = anchor || (e?.currentTarget instanceof Element
             ? e.currentTarget
-            : (e?.target instanceof Element ? e.target.closest('.tm-desktop-menu-btn') : null);
+            : e?.target?.closest?.('.tm-desktop-menu-btn'));
         const rect = trigger instanceof Element ? trigger.getBoundingClientRect() : null;
         menu.style.zIndex = String(__tmResolveFloatingTooltipZIndex(trigger || state.modal, 10000));
         const fallbackWidth = 312;
@@ -528,6 +675,7 @@
         const top0 = rect ? Math.round(rect.bottom + 8) : 56;
         menu.style.left = `${Math.max(8, left0)}px`;
         menu.style.top = `${Math.max(8, top0)}px`;
+        __tmBindManagerActions(menu);
         document.body.appendChild(menu);
         try {
             const menuRect = menu.getBoundingClientRect();
@@ -656,7 +804,7 @@
         }
     }
 
-    window.tmToggleMobileMenu = function(e) {
+    window.tmToggleMobileMenu = function(e, anchor) {
         const menu = document.getElementById('tmMobileMenu');
         if (!menu) return;
 
@@ -691,9 +839,9 @@
                 menu.style.width = `${nextWidth}px`;
                 menu.style.maxWidth = `${nextWidth}px`;
                 menu.style.right = '4px';
-                const trigger = e?.currentTarget instanceof Element
+                const trigger = anchor || (e?.currentTarget instanceof Element
                     ? e.currentTarget
-                    : e?.target?.closest?.('.tm-mobile-menu-btn button');
+                    : e?.target?.closest?.('.tm-mobile-menu-btn button'));
                 const triggerRect = trigger instanceof Element ? trigger.getBoundingClientRect() : null;
                 const top = Math.max(0, triggerRect && hostRect ? triggerRect.bottom - hostRect.top + 8 : 45);
                 menu.style.top = `${Math.round(top)}px`;
@@ -1624,6 +1772,7 @@
                 menu.style.minWidth = `${Math.max(Math.round(rect.width), 160)}px`;
                 menu.style.maxWidth = `min(${Math.max(Math.round(rect.width), 160)}px, calc(100vw - 16px))`;
                 menu.innerHTML = sourceMenu.innerHTML;
+                __tmBindManagerActions(menu);
                 document.body.appendChild(menu);
                 const menuRect = menu.getBoundingClientRect();
                 const maxLeft = Math.max(8, window.innerWidth - menuRect.width - 8);

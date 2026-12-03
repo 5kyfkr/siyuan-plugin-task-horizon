@@ -14943,7 +14943,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             { value: 'created_asc', label: __tmT("task.sortByCreatedTimeAsc"), selected: state.searchWorkspaceSort === 'created_asc', action: "tmChangeSearchWorkspaceSort('created_asc')" },
         ];
         return `
-            <form class="tm-inline-searchbar__inner" onsubmit="return tmApplyInlineSearch(event)">
+            <form class="tm-inline-searchbar__inner" data-tm-submit-action="search-apply">
                 <input
                     id="tmInlineSearchInput"
                     class="tm-inline-searchbar__input"
@@ -14953,33 +14953,33 @@ return Number(state.contextInteractionQuietUntil || 0);
                     autocomplete="off"
                     spellcheck="false"
                     aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.searchKeywords")}"
-                    oninput="tmInputInlineSearch(event)"
-                    onkeydown="return tmHandleInlineSearchKeydown(event)"
+                    data-tm-input-action="search-input"
+                    data-tm-keydown-action="search-input"
                 >
                 <button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon" type="submit"${__tmBuildTooltipAttrs(__tmT("task.search"), { side: 'bottom' })}>
                     <span class="tm-inline-searchbar__icon">${__tmPhosphorBoldSvg('search', { size: 14, className: 'tm-inline-searchbar__icon-svg' })}</span>
                 </button>
-                <div class="tm-search-fields" onkeydown="if(event.key === 'Escape')tmToggleSearchScope(event,false)">
-                    <button type="button" class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon tm-search-fields__trigger" aria-expanded="false" aria-controls="tmSearchScopePanel" onclick="tmToggleSearchScope(event)"${__tmBuildTooltipAttrs(__tmT("task.searchScope"), { side: 'bottom' })}>
+                <div class="tm-search-fields" data-tm-keydown-action="search-scope">
+                    <button type="button" class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon tm-search-fields__trigger" aria-expanded="false" aria-controls="tmSearchScopePanel" data-tm-click-action="search-scope"${__tmBuildTooltipAttrs(__tmT("task.searchScope"), { side: 'bottom' })}>
                         <span class="tm-inline-searchbar__icon">${__tmPhosphorBoldSvg('funnel', { size: 14, className: 'tm-inline-searchbar__icon-svg' })}</span>
                     </button>
                     <div id="tmSearchScopePanel" class="tm-search-fields__panel" hidden>
-                        <div class="tm-search-fields__heading"><span>${__tmT("task.searchScope")}</span><button type="button" class="tm-search-fields__reset" onclick="tmResetSearchFields(event)">${__tmIsDefaultTaskSearchScope() ? __tmT("task.selectAll") : __tmT("task.restoreDefault")}</button></div>
+                        <div class="tm-search-fields__heading"><span>${__tmT("task.searchScope")}</span><button type="button" class="tm-search-fields__reset" data-tm-click-action="search-reset-fields">${__tmIsDefaultTaskSearchScope() ? __tmT("task.selectAll") : __tmT("task.restoreDefault")}</button></div>
                         <div data-tm-search-field-options></div>
-                        <label class="tm-search-fields__option" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.scheduleSearchHint")}"><input type="checkbox" data-tm-search-schedules onchange="tmToggleSearchSchedules(event)"><span>${__tmT("kernel.schedule")}</span></label>
+                        <label class="tm-search-fields__option" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.scheduleSearchHint")}"><input type="checkbox" data-tm-search-schedules data-tm-change-action="search-schedules"><span>${__tmT("kernel.schedule")}</span></label>
                         <div class="tm-search-fields__hint">${__tmT("task.searchWithinTheSelectedScopes")}</div>
                     </div>
                 </div>
-                <button id="tmSearchWorkspaceToggle" class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon" type="button" aria-expanded="${state.searchWorkspaceExpanded ? 'true' : 'false'}" onclick="tmToggleSearchWorkspace(event)"${__tmBuildTooltipAttrs(state.searchWorkspaceExpanded ? __tmT("task.collapseSearchWorkspace") : __tmT("task.openSearchWorkspace"), { side: 'bottom' })}>
+                <button id="tmSearchWorkspaceToggle" class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon" type="button" aria-expanded="${state.searchWorkspaceExpanded ? 'true' : 'false'}" data-tm-click-action="search-workspace"${__tmBuildTooltipAttrs(state.searchWorkspaceExpanded ? __tmT("task.collapseSearchWorkspace") : __tmT("task.openSearchWorkspace"), { side: 'bottom' })}>
                     <span class="tm-inline-searchbar__icon">${__tmPhosphorBoldSvg('caret-down', { size: 14, className: 'tm-inline-searchbar__icon-svg' })}</span>
                 </button>
-                <button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon" type="button" onclick="tmCloseInlineSearch(event)"${__tmBuildTooltipAttrs(__tmT("task.closeSearchBar"), { side: 'bottom' })}>
+                <button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-inline-searchbar__btn tm-inline-searchbar__btn--icon" type="button" data-tm-click-action="search-close"${__tmBuildTooltipAttrs(__tmT("task.closeSearchBar"), { side: 'bottom' })}>
                     <span class="tm-inline-searchbar__icon">${__tmPhosphorBoldSvg('x', { size: 14, className: 'tm-inline-searchbar__icon-svg' })}</span>
                 </button>
                 <div class="tm-inline-searchbar__status" role="status" hidden></div>
                 <div class="tm-inline-searchbar__more" role="status" hidden>
                     <span>${__tmT("task.moreSearchResultsAvailable")}</span>
-                    <button type="button" class="tm-search-fields__reset" onclick="tmToggleSearchWorkspace(event)">${__tmT("task.viewFullSearch")}</button>
+                    <button type="button" class="tm-search-fields__reset" data-tm-click-action="search-workspace">${__tmT("task.viewFullSearch")}</button>
                 </div>
                 <div id="tmSearchWorkspacePanel" class="tm-search-workspace" hidden>
                     <div class="tm-search-workspace__toolbar">
@@ -15153,7 +15153,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         if (state.searchWorkspaceLoading) {
             stateEl.textContent = __tmT("task.loadingSearchContent");
         } else if (state.searchWorkspaceError) {
-            stateEl.innerHTML = `${esc(__tmT("task.failedToLoadSearchContentResultsMayBeIncomplete"))} <button type="button" class="tm-search-workspace__retry" onclick="tmSearchWorkspaceRetry(event)">${esc(__tmT("common.retry"))}</button>`;
+            stateEl.innerHTML = `${esc(__tmT("task.failedToLoadSearchContentResultsMayBeIncomplete"))} <button type="button" class="tm-search-workspace__retry" data-tm-click-action="search-retry">${esc(__tmT("common.retry"))}</button>`;
         } else {
             stateEl.textContent = __tmT("task.searchResults", { length: results.length });
         }
@@ -15166,7 +15166,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             return;
         }
         resultsEl.innerHTML = results.map((task, index) => task.type === 'schedule' ? `
-            <div role="listitem" tabindex="0" class="tm-search-workspace__row" data-tm-search-workspace-schedule="${esc(task.id)}" onclick="tmOpenSearchWorkspaceSchedule(event, ${index})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tmOpenSearchWorkspaceSchedule(event,${index});}">
+            <div role="listitem" tabindex="0" class="tm-search-workspace__row" data-tm-search-workspace-schedule="${esc(task.id)}" data-tm-search-result-index="${index}" data-tm-click-action="search-schedule" data-tm-keydown-action="search-schedule">
                 <span class="tm-search-workspace__schedule-icon" aria-label="${__tmT("kernel.schedule")}">${__tmPhosphorBoldSvg('calendar-days', { size: 14 })}</span>
                 <span class="tm-search-workspace__main">
                     <span class="tm-search-workspace__title">${__tmBuildSearchWorkspaceHighlightedHtml(task.content, query)}</span>
@@ -15179,13 +15179,14 @@ return Number(state.contextInteractionQuietUntil || 0);
                 </span>
             </div>
         ` : `
-            <div role="listitem" tabindex="0" class="tm-search-workspace__row" data-tm-search-workspace-task="${esc(task.id)}" onclick="tmOpenSearchWorkspaceResult(event, '${esc(task.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tmOpenSearchWorkspaceResult(event,'${esc(task.id)}');}">
+            <div role="listitem" tabindex="0" class="tm-search-workspace__row" data-tm-search-workspace-task="${esc(task.id)}" data-tm-click-action="search-result" data-tm-keydown-action="search-result">
                 ${__tmRenderTaskCheckboxWrap(task.id, task, {
                     checked: task.done,
                     disabled: true,
                     stopClick: true,
                     stopPointerDown: true,
                     extraClass: 'tm-search-workspace__checkbox',
+                    bindManagerActions: true,
                 })}
                 <span class="tm-search-workspace__main">
                     <span class="tm-search-workspace__title">${__tmBuildSearchWorkspaceHighlightedHtml(task.content, query)}</span>
@@ -15458,6 +15459,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         } else if (!bar.querySelector('#tmSearchWorkspacePanel') || !bar.querySelector('#tmSearchWorkspaceToggle')) {
             bar.innerHTML = __tmBuildInlineSearchBarPortalHtml(state.searchKeyword);
         }
+        __tmBindManagerActions(bar);
         const portalHost = __tmGetInlineSearchBarPortalHost();
         if (portalHost instanceof HTMLElement && bar.parentElement !== portalHost) portalHost.appendChild(bar);
         try {
@@ -15472,7 +15474,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         const list = bar.querySelector('[data-tm-search-field-options]');
         const signature = JSON.stringify(fieldOptions);
         if (list.dataset.signature !== signature) {
-            list.innerHTML = fieldOptions.map((field) => `<label class="tm-search-fields__option"><input type="checkbox" value="${esc(field.id)}" onchange="tmToggleSearchField(event)"><span>${esc(field.name)}</span></label>`).join('');
+            list.innerHTML = fieldOptions.map((field) => `<label class="tm-search-fields__option"><input type="checkbox" value="${esc(field.id)}" data-tm-change-action="search-field"><span>${esc(field.name)}</span></label>`).join('');
             list.dataset.signature = signature;
         }
         list.querySelectorAll('input').forEach((checkbox) => { checkbox.checked = fields.includes(checkbox.value); });
@@ -18195,11 +18197,11 @@ return Number(state.contextInteractionQuietUntil || 0);
         return __tmShouldUseCustomTouchTaskDrag();
     }
 
-    function __tmResolveTouchTaskDragSource(ev, taskId) {
+    function __tmResolveTouchTaskDragSource(ev, taskId, trigger = ev?.currentTarget) {
         const id = String(taskId || '').trim();
         if (!id) return null;
-        const sourceEl = ev?.currentTarget instanceof HTMLElement
-            ? ev.currentTarget.closest('.tm-checklist-item[data-id], .tm-cal-task[data-task-id], .tm-cal-task[data-id], #tmTaskTable tbody tr[data-id], #tmTimelineLeftTable tbody tr[data-id]')
+        const sourceEl = trigger instanceof HTMLElement
+            ? trigger.closest('.tm-checklist-item[data-id], .tm-cal-task[data-task-id], .tm-cal-task[data-id], #tmTaskTable tbody tr[data-id], #tmTimelineLeftTable tbody tr[data-id]')
             : (ev?.target instanceof Element ? ev.target.closest('.tm-checklist-item[data-id], .tm-cal-task[data-task-id], .tm-cal-task[data-id], #tmTaskTable tbody tr[data-id], #tmTimelineLeftTable tbody tr[data-id]') : null);
         if (!(sourceEl instanceof HTMLElement)) return null;
         const sourceType = String(sourceEl.tagName || '').toUpperCase() === 'TR'
@@ -18208,7 +18210,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         return { taskId: id, sourceEl, sourceType };
     }
 
-    function __tmStartTouchTaskDrag(ev, taskId) {
+    function __tmStartTouchTaskDrag(ev, taskId, trigger = ev?.currentTarget) {
         if (!__tmShouldUseCustomTouchTaskDrag()) return false;
         const requestedTaskId = String(taskId || '').trim();
         if (!requestedTaskId) return false;
@@ -18217,7 +18219,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         }
         if (!__tmIsTouchLikeChecklistPointer(ev)) return false;
         if (ev && typeof ev.button === 'number' && ev.button !== 0) return false;
-        const source = __tmResolveTouchTaskDragSource(ev, taskId);
+        const source = __tmResolveTouchTaskDragSource(ev, taskId, trigger);
         if (!source) return false;
         if (__tmShouldLetCalendarEngineHandleExternalDrag(source.sourceEl)) {
             return false;
@@ -18232,7 +18234,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         }
         const id = source.taskId;
         const sourceEl = source.sourceEl;
-        const activeEl = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
+        const activeEl = trigger instanceof HTMLElement ? trigger : null;
         let dragMeta = null;
         try {
             if (typeof window.tmCalendarGetTaskDragMeta === 'function') {
@@ -18749,9 +18751,9 @@ return Number(state.contextInteractionQuietUntil || 0);
         return true;
     }
 
-    window.tmTaskTouchDragStart = function(ev, taskId) {
+    window.tmTaskTouchDragStart = function(ev, taskId, trigger) {
         let handled = false;
-        try { handled = __tmStartTouchTaskDrag(ev, taskId) === true; } catch (e) { handled = false; }
+        try { handled = __tmStartTouchTaskDrag(ev, taskId, trigger) === true; } catch (e) { handled = false; }
         if (handled) {
             try { ev?.stopPropagation?.(); } catch (e) {}
         }

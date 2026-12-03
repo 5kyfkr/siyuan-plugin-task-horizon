@@ -10,6 +10,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const stores = read('src/task-horizon/main/10-stores-rules-and-cache.js');
 const services = read('src/task-horizon/main/20-api-and-runtime-services.js');
 const dialogs = read('src/task-horizon/main/30-dialogs-and-ui-foundation.js');
+const shell = read('src/task-horizon/main/render/45-render-shell-controls-and-resize.js');
 function extract(source, name) {
     const start = source.search(new RegExp(`    (?:async )?function ${name}\\(`));
     const end = source.indexOf('\n    }', start);
@@ -17,6 +18,7 @@ function extract(source, name) {
     return source.slice(start, end + 6);
 }
 const production = [
+    shell.slice(shell.indexOf('    const __tmManagerActionRoots ='), shell.indexOf('    function __tmClearTimelineTodayIndicatorTimer(')),
     ...[
         '__tmNormalizeCustomFieldId', '__tmParseCustomFieldColumnKey', '__tmGetTaskSearchFieldOptions', '__tmGetTaskSearchFields',
         '__tmNormalizeCustomFieldIdList', '__tmNormalizeCustomFieldValue', '__tmGetTaskCustomFieldValue',

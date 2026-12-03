@@ -53,13 +53,15 @@ function __tmBuildTimeGroupQuickAddBtnHtml(docId, groupLike = null, title = '') 
     const did = rawDocId && rawDocId !== 'all' ? rawDocId : '';
     const safeTitle = String(title || '').trim() || String.fromCharCode(26032, 24314, 20219, 21153);
     return `
-        <span class="tm-group-actions" onclick="event.stopPropagation()">
+        <span class="tm-group-actions" data-tm-click-action="stop">
             <button class="tm-group-create-btn"
                     type="button"
                     title="${esc(safeTitle)}"
                     aria-label="${esc(safeTitle)}"
-                    onpointerdown="event.stopPropagation()"
-                    onclick="event.preventDefault();event.stopPropagation();tmQuickAddOpenForPreset(&quot;${esc(did)}&quot;,&quot;&quot;,&quot;${esc(completionTime)}&quot;);">
+                    data-tm-pointerdown-action="stop"
+                    data-tm-click-action="add-to-time-group"
+                    data-tm-doc-id="${esc(did)}"
+                    data-tm-completion-time="${esc(completionTime)}">
                 ${__tmRenderLucideIcon('plus')}
             </button>
         </span>

@@ -181,9 +181,11 @@ return false;
                 : task.done === true;
             completeAtCell.classList.toggle('tm-cell-editable', completeAtEditable);
             if (completeAtEditable) {
-                completeAtCell.setAttribute('onclick', `tmBeginCellEdit('${id}','taskCompleteAt',this,event)`);
+                completeAtCell.dataset.tmClickAction = 'edit-cell';
+                completeAtCell.dataset.tmEditField = 'taskCompleteAt';
             } else {
-                completeAtCell.removeAttribute('onclick');
+                delete completeAtCell.dataset.tmClickAction;
+                delete completeAtCell.dataset.tmEditField;
             }
         }
         setCell('duration', esc(__tmFormatDurationDisplayValue(task.duration || '')), { html: true });

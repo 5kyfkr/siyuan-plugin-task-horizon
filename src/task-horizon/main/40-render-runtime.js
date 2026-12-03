@@ -458,8 +458,8 @@
         const docTabsArchiveButtonPosition = String(SettingsStore.data.docTabsArchiveButtonPosition || '').trim() === 'before-all' ? 'before-all' : 'after-docs';
         const docTabsArchiveButtonHtml = `<div
                             class="tm-doc-tab tm-doc-tab--archive ${docTabsArchiveMode ? 'active' : ''}"
-                            onclick="tmToggleDocTabsArchiveMode(event)"
-                            onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tmToggleDocTabsArchiveMode(event)}"
+                            data-tm-click-action="toggle-archive"
+                            data-tm-keydown-action="toggle-archive"
                             role="button"
                             tabindex="0"
                             aria-label="${docTabsArchiveMode ? __tmT("task.exitArchiveTabs") : __tmT("task.viewArchiveTabs")}"
@@ -689,7 +689,7 @@
         const canRenderCalendarSidebarCompactToggle = __tmIsTopbarButtonVisible('calendarSidebar');
         const showCalendarSidebarDesktopToolbarToggle = false;
         const calendarSidebarCompactButtonHtml = canRenderCalendarSidebarCompactToggle
-            ? `<button class="tm-btn tm-btn-info tm-calendar-sidebar-toggle-compact${showCalendarSidebarCompactToggle ? ' tm-calendar-sidebar-toggle-compact--visible' : ''} bc-btn bc-btn--sm" data-tm-calendar-compact-toggle="1" onclick="tmCalendarToggleSidebar()" aria-hidden="${showCalendarSidebarCompactToggle ? 'false' : 'true'}" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: none; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmRenderCalendarLeftSidebarToggleIcon()}</button>`
+            ? `<button class="tm-btn tm-btn-info tm-calendar-sidebar-toggle-compact${showCalendarSidebarCompactToggle ? ' tm-calendar-sidebar-toggle-compact--visible' : ''} bc-btn bc-btn--sm" data-tm-calendar-compact-toggle="1" data-tm-click-action="calendar-sidebar" aria-hidden="${showCalendarSidebarCompactToggle ? 'false' : 'true'}" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: none; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmRenderCalendarLeftSidebarToggleIcon()}</button>`
             : '';
         const showCalendarSideDockTopbarAction = !!(
             __tmIsTopbarButtonVisible('calendarSidebar')
@@ -700,29 +700,24 @@
             add: {
                 icon: 'plus',
                 label: __tmT("common.newTask"),
-                action: 'tmAdd()',
             },
             search: {
                 icon: 'search',
                 label: state.searchKeyword ? __tmT("task.search2", { searchKeyword: String(state.searchKeyword) }) : __tmT("task.search"),
-                action: 'tmShowSearchModal()',
                 active: !!String(state.searchKeyword || '').trim(),
             },
             refresh: {
                 icon: 'arrow-clockwise',
                 label: __tmT("ai.refresh"),
-                action: 'tmRefresh()',
             },
             ai: {
                 icon: 'bot',
                 label: state.aiSidebarOpen ? __tmT("task.collapseAiWorkbench") : __tmT("task.expandAiWorkbench"),
-                action: 'tmToggleAiSidebar()',
                 available: __tmIsAiFeatureEnabled(),
             },
             calendarSidebar: {
                 icon: 'sidebar',
                 label: __tmT("task.calendarSidebar"),
-                action: 'tmToggleCalendarSideDock()',
                 available: showCalendarSideDockTopbarAction,
             },
         };
@@ -759,7 +754,7 @@
                 const hiddenStyle = keepUnavailableCalendarAction ? ' display:none;' : '';
                 const actionDataAttr = id === 'calendarSidebar' ? ` data-tm-topbar-action-id="${id}"` : '';
                 const hiddenAriaAttr = keepUnavailableCalendarAction ? ' aria-hidden="true"' : '';
-                return `<button type="button" class="${classes}" onclick="${def.action}" aria-label="${__tmEscAttr(def.label)}"${searchStateAttrs}${actionDataAttr}${hiddenAriaAttr} style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;${hiddenStyle}"${__tmBuildTooltipAttrs(def.label, { side: 'bottom' })}>${iconHtml}</button>`;
+                return `<button type="button" class="${classes}" data-tm-click-action="${id === 'calendarSidebar' ? 'calendar-side-dock' : id}" aria-label="${__tmEscAttr(def.label)}"${searchStateAttrs}${actionDataAttr}${hiddenAriaAttr} style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;${hiddenStyle}"${__tmBuildTooltipAttrs(def.label, { side: 'bottom' })}>${iconHtml}</button>`;
             }).join('');
         };
         const desktopTopbarActionButtonsHtml = renderConfiguredTopbarActions(['add', 'search', 'refresh', 'ai', 'calendarSidebar']);
@@ -782,17 +777,13 @@
                                     class="tm-manager-brand-icon"
                                     data-tm-all-doc-menu-trigger="1"
                                     data-tm-siyuan-sync-status="${siyuanSyncStatus}"
-                                    onclick="tmHandleManagerIconClick(event)"
-                                    oncontextmenu="return tmHandleManagerIconContextMenu(event)"
-                                    onmousedown="tmTopbarManagerIconPressStart(event)"
-                                    onmousemove="tmTopbarManagerIconPressMove(event)"
-                                    onmouseup="tmTopbarManagerIconPressEnd(event)"
-                                    onmouseleave="tmTopbarManagerIconPressEnd(event)"
+                                    data-tm-click-action="brand"
+                                    data-tm-contextmenu-action="brand"
                                     ${__tmBuildTooltipAttrs(managerIconTooltip, { side: 'bottom' })}
                                 >${__tmRenderTaskHorizonTopbarIcon(16)}</button>
-                                ${`<button type="button" class="tm-btn tm-btn-info tm-homepage-entry-btn bc-btn bc-btn--sm ${state.homepageOpen ? 'is-active' : ''}" onclick="tmToggleHomepage(event)" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(state.homepageOpen ? __tmT("task.backToWorkspace") : __tmT("task.homeOverview"), { side: 'bottom' })}>${state.homepageOpen ? __tmPhosphorBoldSvg('arrow-u-up-right', { size: 15 }) : __tmRenderHomepageEntryIcon(15)}</button>`}
+                                ${`<button type="button" class="tm-btn tm-btn-info tm-homepage-entry-btn bc-btn bc-btn--sm ${state.homepageOpen ? 'is-active' : ''}" data-tm-click-action="homepage" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(state.homepageOpen ? __tmT("task.backToWorkspace") : __tmT("task.homeOverview"), { side: 'bottom' })}>${state.homepageOpen ? __tmPhosphorBoldSvg('arrow-u-up-right', { size: 15 }) : __tmRenderHomepageEntryIcon(15)}</button>`}
                                 ${comboBoardMode ? __tmRenderCustomBoardSetTopbar() : ''}
-                                ${(useCompactTopbarBrand || comboBoardMode) ? '' : `<span class="tm-manager-title-label" onclick="tmHandleManagerTitleClick(event)">${__tmT("common.taskManager")}</span>`}
+                                ${(useCompactTopbarBrand || comboBoardMode) ? '' : `<span class="tm-manager-title-label" data-tm-click-action="brand-title">${__tmT("common.taskManager")}</span>`}
                             </div>
                             ${!comboBoardMode && (showInlineDocGroupQuickSelect || showAdaptiveTabDocGroupQuickSelect) ? __tmRenderTopbarSelect({
                                 id: 'tmTopbarDocQuickSelect',
@@ -842,11 +833,11 @@
                             <div style="display:flex;align-items:center;gap:${showMobileLandscapeTimelineTopbar ? '6px' : '10px'};">
                                 ${isMobile ? topbarAddBtnHtml : ''}
                                 ${showMobileLandscapeTimelineTopbar ? timelineCompactToolbarButtonsHtml : ''}
-                                ${isMobile ? `<button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-mobile-topbar-refresh" onclick="tmRefresh()" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("ai.refresh"), { side: 'bottom' })}>${__tmRenderLucideIcon('arrow-clockwise')}</button>` : ''}
-                                <button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-mobile-topbar-menu" onclick="tmToggleMobileMenu(event)" ontouchend="tmToggleMobileMenu(event)" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.menu"), { side: 'bottom' })}>
+                                ${isMobile ? `<button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-mobile-topbar-refresh" data-tm-click-action="refresh" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("ai.refresh"), { side: 'bottom' })}>${__tmRenderLucideIcon('arrow-clockwise')}</button>` : ''}
+                                <button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-mobile-topbar-menu" data-tm-click-action="mobile-menu" data-tm-touchend-action="mobile-menu" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.menu"), { side: 'bottom' })}>
                                     ${__tmRenderLucideIcon('menu')}
                                 </button>
-                                ${isMobile && !isDockHost ? `<button class="tm-btn tm-btn-gray bc-btn bc-btn--sm bc-btn--ghost tm-mobile-topbar-close" onclick="tmClose(event)" ontouchend="tmClose(event)" style="padding: 0 10px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("common.close"), { side: 'bottom' })}>${__tmRenderLucideIcon('x')}</button>` : ''}
+                                ${isMobile && !isDockHost ? `<button class="tm-btn tm-btn-gray bc-btn bc-btn--sm bc-btn--ghost tm-mobile-topbar-close" data-tm-click-action="close" data-tm-touchend-action="close" style="padding: 0 10px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("common.close"), { side: 'bottom' })}>${__tmRenderLucideIcon('x')}</button>` : ''}
                             </div>
                         </div>
                         </div>
@@ -863,7 +854,7 @@
                             ${showTopbarTimelineToolbar ? `
                                 ${timelineCompactToolbarGroupHtml}
                             ` : ''}
-                            ${showCalendarSidebarDesktopToolbarToggle ? `<button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-calendar-sidebar-toggle" onclick="tmCalendarToggleSidebar()" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmRenderLucideIcon('calendar-days')}</button>` : ''}
+                            ${showCalendarSidebarDesktopToolbarToggle ? `<button class="tm-btn tm-btn-info bc-btn bc-btn--sm tm-calendar-sidebar-toggle" data-tm-click-action="calendar-sidebar" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.calendarViewSidebar"), { side: 'bottom' })}>${__tmRenderLucideIcon('calendar-days')}</button>` : ''}
                         </span>
                         ${!showMobileBottomViewBar ? `
                         <div class="tm-view-segmented bc-tabs-list" role="tablist" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.views")}">
@@ -872,7 +863,7 @@
                         ` : ''}
                         ${desktopTopbarActionButtonsHtml}
                         ${!false ? `
-                            <button class="tm-btn tm-btn-info tm-desktop-menu-btn bc-btn bc-btn--sm" onclick="tmToggleDesktopMenu(event)" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.menu"), { side: 'bottom' })}>
+                            <button class="tm-btn tm-btn-info tm-desktop-menu-btn bc-btn bc-btn--sm" data-tm-click-action="desktop-menu" style="padding: 0; width: 30px; min-width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;"${__tmBuildTooltipAttrs(__tmT("task.menu"), { side: 'bottom' })}>
                                 ${__tmRenderLucideIcon('menu')}
                             </button>
                         ` : ''}
@@ -897,9 +888,9 @@
                      ondragleave="tmDocTabDragLeave(event)"
                      ondragover="tmDocTabDragOver(event)"
                      ondrop="tmDocTabDrop(event, '')">
-                    <div class="tm-doc-tabs-scroll" style="display:flex; gap:8px; flex:1; padding: ${isMobile ? '4px 0 4px 0' : '4px 0 4px 0'};" oncontextmenu="tmShowDocTabsBlankContextMenu(event)" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '')">
+                    <div class="tm-doc-tabs-scroll" style="display:flex; gap:8px; flex:1; padding: ${isMobile ? '4px 0 4px 0' : '4px 0 4px 0'};" data-tm-contextmenu-action="doc-tabs-blank" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '')">
                         ${docTabsArchiveButtonPosition === 'before-all' ? docTabsArchiveButtonHtml : ''}
-                        <div class="tm-doc-tab tm-doc-tab--all ${state.activeDocId === 'all' ? 'active' : ''}" onclick="tmHandleAllDocTabClick(event)" oncontextmenu="tmShowAllDocTabContextMenu(event)">${docTabsArchiveMode ? __tmT("task.allArchived") : __tmT("calendar.all")}</div>
+                        <div class="tm-doc-tab tm-doc-tab--all ${state.activeDocId === 'all' ? 'active' : ''}" data-tm-click-action="all-docs" data-tm-contextmenu-action="all-docs">${docTabsArchiveMode ? __tmT("task.allArchived") : __tmT("calendar.all")}</div>
                         ${(() => {
                             const id = String(SettingsStore.data.newTaskDocId || '').trim();
                             if (__tmIsDocExcludedInGroup(id, currentGroupId)) return '';
@@ -923,12 +914,12 @@
                                 : '';
                             const tip = [expectedTip ? __tmT("task.expectedProgress", { expectedTip: expectedTip }) : '', procrastinationTip].filter(Boolean).join('\n');
                             setTimeout(() => __tmUpdateDocTabProgress(id, '', expectedPid), 0);
-                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(id)}" style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}" oncontextmenu="tmShowDocTabContextMenu(event, '${id}')" ondragenter="tmDocTabDragEnter(event)" ondragleave="tmDocTabDragLeave(event)" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '${id}')" onclick="tmSwitchDoc('${id}')"${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}><div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div><div class="tm-doc-tab-text">${__tmRenderDocIcon(id, { fallbackText: '📥', size: 14 })}<span>${esc(docName)}</span></div></div>`;
+                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(id)}" style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}" data-tm-contextmenu-action="document" ondragenter="tmDocTabDragEnter(event)" ondragleave="tmDocTabDragLeave(event)" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '${id}')" data-tm-click-action="document"${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}><div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div><div class="tm-doc-tab-text">${__tmRenderDocIcon(id, { fallbackText: '📥', size: 14 })}<span>${esc(docName)}</span></div></div>`;
                         })()}
                         ${showOtherBlocksTab ? (() => {
                             const isActive = __tmIsOtherBlockTabId(state.activeDocId);
                             const c = __tmGetDocColorHex(__TM_OTHER_BLOCK_TAB_ID, __tmIsDarkMode());
-                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(__TM_OTHER_BLOCK_TAB_ID)}" style="--tm-doc-color:${esc(c)}" onclick="tmSwitchDoc('${__TM_OTHER_BLOCK_TAB_ID}')" oncontextmenu="tmShowDocTabContextMenu(event, '${__TM_OTHER_BLOCK_TAB_ID}')">🧩 ${esc(__TM_OTHER_BLOCK_TAB_NAME)}</div>`;
+                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(__TM_OTHER_BLOCK_TAB_ID)}" style="--tm-doc-color:${esc(c)}" data-tm-click-action="document" data-tm-contextmenu-action="document">🧩 ${esc(__TM_OTHER_BLOCK_TAB_NAME)}</div>`;
                         })() : ''}
                         ${customTabGroups.map((entry) => {
                             const group = entry?.group || {};
@@ -943,9 +934,9 @@
                             return `<div class="tm-doc-tab tm-doc-tab--custom-group ${isActive ? 'active' : ''}"
                                 data-tm-doc-tab-group-id="${esc(groupId)}"
                                 style="--tm-doc-color:${esc(c)};--tm-doc-tab-group-color:${esc(c)}"
-                                onclick="tmHandleDocTabCustomGroupClick(event, '${escSq(groupId)}')"
-                                oncontextmenu="tmShowDocTabCustomGroupAllContextMenu(event, '${escSq(groupId)}')">
-                                <div class="tm-doc-tab-text"><span class="tm-doc-tab-label">${esc(label)}</span><button type="button" class="tm-doc-tab-group-caret" onclick="tmShowDocTabCustomGroupMenu(event, '${escSq(groupId)}')" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.expandtabGroups")}" aria-expanded="false">${__tmRenderLucideIcon('caret-right', '', { size: 12 })}</button></div>
+                                data-tm-click-action="document-tab-group"
+                                data-tm-contextmenu-action="document-tab-group">
+                                <div class="tm-doc-tab-text"><span class="tm-doc-tab-label">${esc(label)}</span><button type="button" class="tm-doc-tab-group-caret" data-tm-click-action="document-tab-group-menu" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.expandtabGroups")}" aria-expanded="false">${__tmRenderLucideIcon('caret-right', '', { size: 12 })}</button></div>
                             </div>`;
                         }).join('')}
                         ${docTabsToRender.map(doc => {
@@ -975,12 +966,12 @@
                             return `<div class="tm-doc-tab ${isActive ? 'active' : ''}"
                                 data-tm-doc-id="${esc(doc.id)}"
                                 style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}"
-                                oncontextmenu="tmShowDocTabContextMenu(event, '${doc.id}')"
+                                data-tm-contextmenu-action="document"
                                 ondragenter="tmDocTabDragEnter(event)"
                                 ondragleave="tmDocTabDragLeave(event)"
                                 ondragover="tmDocTabDragOver(event)"
                                 ondrop="tmDocTabDrop(event, '${doc.id}')"
-                                onclick="tmSwitchDoc('${doc.id}')"
+                                data-tm-click-action="document"
                                 ${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}>
                                 <div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div>
                                 <div class="tm-doc-tab-bg" id="${pid}" style="width:${cachedPercent}%"></div>
@@ -992,14 +983,14 @@
                     ${docTabsCanMultirow ? `
                     <div class="tm-doc-tabs-actions">
                         <button class="tm-doc-tabs-toggle bc-btn bc-btn--sm bc-btn--ghost"
-                            onclick="tmToggleDocTabsCollapsed(event)"
+                            data-tm-click-action="collapse-doc-tabs"
                             aria-label="${docTabsToggleTitle}"
                             aria-pressed="${docTabsCollapsed ? 'true' : 'false'}"
                             ${__tmBuildTooltipAttrs(docTabsToggleTitle, { side: 'bottom', ariaLabel: false })}>
                             ${__tmRenderLucideIcon(docTabsCollapsed ? 'chevrons-up-down' : 'chevrons-down-up')}
                         </button>
                         <button type="button" class="tm-doc-tabs-pin-toggle bc-btn bc-btn--sm bc-btn--ghost"
-                            onclick="tmToggleDocTabsPinned(event)"
+                            data-tm-click-action="pin-doc-tabs"
                             aria-label="${docTabsPinTitle}"
                             aria-pressed="${docTabsPinned ? 'true' : 'false'}"
                             ${__tmBuildTooltipAttrs(docTabsPinTitle, { side: 'bottom', ariaLabel: false })}>
@@ -2047,7 +2038,7 @@
                     ` : ''}
                 </div>
                 ${showMobileBottomViewBar ? `
-                    <div class="tm-mobile-bottom-viewbar ${mobileBottomViewbarActive ? 'tm-mobile-bottom-viewbar--active' : ''}${mobileBottomViewbarSwitching ? ' tm-mobile-bottom-viewbar--switching' : ''}" onpointerdown="tmTouchMobileBottomViewbar(event)" onclick="tmTouchMobileBottomViewbar(event)">
+                    <div class="tm-mobile-bottom-viewbar ${mobileBottomViewbarActive ? 'tm-mobile-bottom-viewbar--active' : ''}${mobileBottomViewbarSwitching ? ' tm-mobile-bottom-viewbar--switching' : ''}" data-tm-pointerdown-action="touch-viewbar" data-tm-click-action="touch-viewbar">
                         <div class="tm-mobile-bottom-viewbar__inner">
                             <div class="tm-view-segmented bc-tabs-list tm-mobile-bottom-view-switcher" role="tablist" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.views")}">
                                 ${__tmRenderViewSwitcherButtons({ compact: true, mobileBottom: true })}
@@ -2058,6 +2049,12 @@
             </div>
         `;
         shellTarget.innerHTML = shellHtml;
+        __tmBindManagerActions(shellTarget);
+        const managerIcon = shellTarget.querySelector('.tm-manager-brand-icon');
+        managerIcon?.addEventListener('mousedown', event => window.tmTopbarManagerIconPressStart(event));
+        managerIcon?.addEventListener('mousemove', event => window.tmTopbarManagerIconPressMove(event));
+        managerIcon?.addEventListener('mouseup', event => window.tmTopbarManagerIconPressEnd(event));
+        managerIcon?.addEventListener('mouseleave', event => window.tmTopbarManagerIconPressEnd(event));
         const reusedCalendarSideDock = __tmCommitCalendarSideDockFullRenderTransfer(
             preservedCalendarSideDockTransfer,
             state.modal,

@@ -24825,18 +24825,14 @@ if (!state.homepageOpen) return;
         const buttons = __tmGetEnabledViews().map((viewId) => {
             const view = __TM_ALL_VIEWS.find(v => v.id === viewId);
             if (!view) return '';
-            const extra = view.id === 'calendar'
-                ? ' oncontextmenu="return tmHandleCalendarViewButtonContextMenu(event)"'
-                : '';
+            const extra = view.id === 'calendar' ? ' data-tm-contextmenu-action="calendar-view"' : '';
             const active = activeMode === view.id;
-            const onclick = useMobileBottomSwitch
-                ? `return tmSwitchViewModeFromMobileBottomNav('${escSq(view.id)}', event)`
-                : `tmSwitchViewMode('${escSq(view.id)}')`;
+            const clickAction = useMobileBottomSwitch ? 'mobile-view' : 'view';
             const label = iconOnly
                 ? `<span class="tm-view-seg-item__icon" aria-hidden="true">${__tmRenderPrototypeViewIcon(view.id)}</span><span class="tm-sr-only">${view.longLabel}</span>`
                 : view.label;
             const tooltip = iconOnly ? __tmBuildTooltipAttrs(view.longLabel, { side: 'bottom', ariaLabel: false }) : '';
-            return `<button type="button" class="tm-view-seg-item bc-tabs-trigger ${iconOnly ? 'tm-view-seg-item--icon-only' : ''} ${active ? 'tm-view-seg-item--active' : ''}" data-state="${active ? 'active' : 'inactive'}" data-tm-view-mode="${__tmEscAttr(view.id)}" onclick="${onclick}"${extra} role="tab" aria-label="${__tmEscAttr(view.longLabel)}" aria-selected="${active ? 'true' : 'false'}"${buttonStyle}${tooltip}>${label}</button>`;
+            return `<button type="button" class="tm-view-seg-item bc-tabs-trigger ${iconOnly ? 'tm-view-seg-item--icon-only' : ''} ${active ? 'tm-view-seg-item--active' : ''}" data-state="${active ? 'active' : 'inactive'}" data-tm-view-mode="${__tmEscAttr(view.id)}" data-tm-click-action="${clickAction}"${extra} role="tab" aria-label="${__tmEscAttr(view.longLabel)}" aria-selected="${active ? 'true' : 'false'}"${buttonStyle}${tooltip}>${label}</button>`;
         }).join('');
         return buttons;
     };
@@ -24881,20 +24877,14 @@ if (!state.homepageOpen) return;
         const tooltipLabel = String(opts.tooltip || label || current.label || '').trim();
         return `
             <div class="tm-topbar-select ${extraClass}" id="${__tmEscAttr(id)}" data-open="false" data-tm-auto-width="${autoWidth ? 'true' : 'false'}"${styleAttr}>
-                <button class="bc-select-trigger" type="button" onclick="tmToggleTopbarSelect('${escSq(id)}', event)" aria-haspopup="listbox" aria-expanded="false" data-tm-tooltip-label="${__tmEscAttr(tooltipLabel)}" data-tm-tooltip-side="bottom" data-tm-tooltip-align="center">
+                <button class="bc-select-trigger" type="button" data-tm-click-action="topbar-select" aria-haspopup="listbox" aria-expanded="false" data-tm-tooltip-label="${__tmEscAttr(tooltipLabel)}" data-tm-tooltip-side="bottom" data-tm-tooltip-align="center">
                     <span class="bc-select-trigger__value">${esc(String(current?.label || ''))}</span>
                     <span class="bc-select-trigger__chevron" aria-hidden="true">
                         ${__tmLucideIconSvg('caret-down', { size: 14, className: 'tm-inline-icon__svg' })}
                     </span>
                 </button>
                 <div class="bc-select-menu" role="listbox" aria-label="${__tmEscAttr(label)}">
-                    ${options.map((item) => {
-                        const itemValue = String(item?.value || '');
-                        const itemLabel = String(item?.label || itemValue);
-                        const action = String(item?.action || '').trim();
-                        const selected = item?.selected === true;
-                        return `<button class="bc-select-option ${selected ? 'is-selected' : ''}" type="button" role="option" aria-selected="${selected ? 'true' : 'false'}" data-tm-option-value="${__tmEscAttr(itemValue)}" data-tm-option-label="${__tmEscAttr(itemLabel)}" data-tm-option-action="${__tmEscAttr(action)}" onclick="return tmHandleTopbarSelectOption('${escSq(id)}', '${escSq(itemValue)}', event);"><span>${esc(itemLabel)}</span><span class="bc-select-option__check tm-selection-check" aria-hidden="true"></span></button>`;
-                    }).join('')}
+                    ${__tmRenderTopbarSelectMenuItems(options, id)}
                 </div>
             </div>
         `;

@@ -34,7 +34,8 @@ assert.match(listRuntime, /const listStep = Math\.max\(20,/, 'progressive table 
 assert.match(checklistRuntime, /const checklistVirtualThreshold = state\.__tmSnapshotFirstRenderLimitMode \? 0 : 50;/, 'large checklist views must use the existing incremental render window');
 assert.doesNotMatch(checklistRuntime, /Object\.values\(state\.flatTasks/, 'checklist rendering must not scan and mutate the full task store');
 assert.doesNotMatch(checklistRuntime, /visibleDateAliases|writeVisibleDateAlias/, 'visible date aliases must be normalized at the data boundary, not during rendering');
-assert.match(checklistRuntime, /onclick="tmChecklistLoadMoreRows\(event\)"/, 'checklist load-more must use its own render-window policy');
+assert.match(checklistRuntime, /data-tm-click-action="checklist-load-more"/, 'checklist load-more must use its own render-window policy');
+assert.match(shellControlsRuntime, /'checklist-load-more': \(event\) => window\.tmChecklistLoadMoreRows\(event\)/);
 assert.match(viewSwitchRuntime, /__tmStartProgressiveViewRender\(next\)[\s\S]*__tmScheduleProgressiveViewRender\(next, progressiveJob\)/, 'view switches must retain the shared column-aware kanban continuation hook');
 assert.match(viewSwitchRuntime, /__tmSetInlineLoading\(true, \{ owner: 'view-switch', styleKind: 'topbar', delayMs: 180 \}\)[\s\S]*requestAnimationFrame\(scheduleAfterFeedbackPaint\)/, 'view switches must delay the loading indicator while selection and aria-busy provide immediate feedback');
 assert.doesNotMatch(viewSwitchRuntime, /tm-view-switch-progress/, 'view switches must not introduce a second loading prompt style');

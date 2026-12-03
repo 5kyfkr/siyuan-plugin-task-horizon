@@ -7,6 +7,8 @@ const { chromium } = require('./i18n-browser-fixture');
 const root = path.resolve(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const main = 'src/task-horizon/main/';
+const shell = read(main + 'render/45-render-shell-controls-and-resize.js');
+const managerActions = shell.slice(shell.indexOf('    const __tmManagerActionRoots ='), shell.indexOf('    function __tmClearTimelineTodayIndicatorTimer('));
 const renderer = read(main + 'render/42-render-list-and-checklist-body.js');
 const models = read(main + 'task-runtime/50-task-model-and-repeat-utils.js');
 const patches = read(main + 'task-runtime/51-whiteboard-and-link-runtime.js');
@@ -131,6 +133,7 @@ window.mount = (host='desktop',width=1000,theme='light',circle=true) => {
  el.className='tm-modal tm-modal--task-wrap'+(circle?' tm-modal--task-checkbox-circle':'')+(['mobile','dock-mobile'].includes(host)?' tm-modal--mobile':'')+(['dock','dock-mobile'].includes(host)?' tm-modal--dock':'');
  el.style.width=width+'px';state.modal=el;__tmChecklistUseSheetMode=()=>host!=='desktop';
  el.innerHTML=__tmBuildRenderSceneChecklistBodyHtml();
+ __tmBindManagerActions(el);
  if(host==='calendar'){const body=el.firstElementChild;el.innerHTML='<div class="tm-calendar-task-page-list tm-calendar-task-page-list--checklist"></div>';el.firstElementChild.append(body);}
  __tmSyncChecklistWrappedTitleClasses(el);
 };
@@ -149,7 +152,7 @@ window.__tmRerenderCurrentViewInPlace = () => {mount(currentHost,currentWidth);r
         const frameCss=`body{margin:20px;font:14px "Microsoft YaHei",sans-serif}.tm-modal{position:static;transform:none;min-width:0;height:860px;padding:0;display:block}.tm-body,.tm-checklist-layout{height:100%;max-height:none}.tm-checklist-side,.tm-checklist-resizer{display:none}.tm-checklist-pane{min-width:0;width:100%;height:100%}.tm-calendar-task-page-list{height:100%;min-height:0}`;
         await page.setContent('<main id="mount"></main>');
         await page.addStyleTag({content:read('task-horizon.css')+'\n'+read('calendar-view.css')+'\n'+frameCss});
-        await page.addScriptTag({content:setup+helpers+wrapCode+renderer+patchCode+toggleCode+hostFieldsCode+fieldOptionsCode+fieldSettingsCode+fieldPreviewCode+layoutSettingsCode+headingPolicyCode});
+        await page.addScriptTag({content:setup+helpers+wrapCode+renderer+managerActions+patchCode+toggleCode+hostFieldsCode+fieldOptionsCode+fieldSettingsCode+fieldPreviewCode+layoutSettingsCode+headingPolicyCode});
         // Shared behavior coverage replaces the old remark markup contracts.
         for (const [host, width] of [['desktop', 1000], ['mobile', 390]]) {
             await page.evaluate(({host,width}) => mount(host,width), {host,width});
@@ -534,7 +537,7 @@ window.__tmRerenderCurrentViewInPlace = () => {mount(currentHost,currentWidth);r
                     const holder=document.createElement('div');holder.innerHTML=__tmFieldPreviewListRow(__tmGetCompactChecklistMetaFieldsForCurrentHost(),width<760);
                     return [...holder.querySelector('.tm-checklist-meta-compact').children].map(node=>node.textContent);
                 },{width});
-                assert.deepEqual(preview,['周报','本周','9月20日 09:00','9月25日','还剩 2 天','1.5h','45 分钟','预计 3','实际 2','进行中','类别·示例','团队·示例']);
+                assert.deepEqual(preview,['周报','本周','9月20日','9月25日','还剩 2 天','1.5h','45 分钟','预计 3','实际 2','进行中','类别·示例','团队·示例']);
                 await page.evaluate(({host,width})=>{
                     Object.assign(state.filteredTasks[5],{startDate:'',duration:'',customFieldValues:{team:'产品'}});
                     mount(host,width);
