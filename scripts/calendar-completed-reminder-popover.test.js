@@ -83,7 +83,7 @@ vm.runInContext([
     'resolveSharedPrototypeEventStart', 'resolveSharedPrototypeEventEnd',
     'isCalendarForegroundEvent',
     'mergeCalendarAllDayReminders',
-    'countSharedPrototypeAllDayEvents', 'isRecurringTaskDateReadOnlyOccurrence', 'resolveCalendarEventDoneState',
+    'countSharedPrototypeAllDayEvents', 'isRecurringTaskDateReadOnlyOccurrence', 'getCalendarEventCheckinDate', 'resolveCalendarEventDoneState',
     'shouldHideCompletedAllDayCalendarEvent', 'closeTrackedPrototypeMorePopover',
     'isScheduleAllDayBottom', 'compareSharedPrototypeEvents',
     'showSharedPrototypeMorePopover',

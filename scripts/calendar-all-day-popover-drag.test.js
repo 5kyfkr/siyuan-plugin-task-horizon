@@ -84,7 +84,7 @@ function createFixture(surfaceSelector, options = {}) {
     });
     vm.runInContext([
         readFunction('bindPrototypeSurfacePointerHandler'),
-        readFunction('isRollupTaskDateDrag'),
+        readFunction('isScheduleOnlyTaskDateDrag'),
         readFunction('bindPrototypeMorePopoverDrag'),
         readFunction('closeTrackedPrototypeMorePopover'),
     ].join('\n'), context);
@@ -156,6 +156,14 @@ for (const surfaceSelector of ['[data-tm-cal-surface]', '[data-tm-side-proto-sur
     fixture.pop.dispatch('pointerdown', fixture.title);
     fixture.context.closeTrackedPrototypeMorePopover();
     assert.deepEqual(fixture.calls, ['pointerdown', 'pointercancel'], 'closing while pressed must clear timers and previews');
+
+    fixture = createFixture(surfaceSelector, { event: { editable: false, extendedProps: {
+        __tmSource: 'taskdate', __tmTaskId: 'habit', __tmCheckin: true, __tmCheckinDate: '2026-10-22',
+    } } });
+    fixture.pop.dispatch('pointerdown', fixture.title);
+    fixture.document.dispatch('pointermove', fixture.outside, { clientY: 70 });
+    fixture.document.dispatch('pointerup', fixture.outside);
+    assert.deepEqual(fixture.calls, ['pointerdown', 'pointermove', 'pointerup'], 'check-ins forward the drag to the owning calendar');
 
     fixture = createFixture(surfaceSelector, { view: 'dayGridMonth' });
     assert.equal(fixture.cleanupDrag, null, 'month overflow popovers must keep their existing behavior');

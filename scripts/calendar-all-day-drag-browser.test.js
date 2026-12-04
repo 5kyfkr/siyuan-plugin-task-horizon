@@ -14,12 +14,13 @@ function declaration(name) {
     return source.slice(start, source.indexOf(`\n${match[1]}};`, start) + match[1].length + 4);
 }
 
-function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', spanDays = 1, continuation = false, rollup = false) {
+function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', spanDays = 1, continuation = false, rollup = false, checkin = false) {
     const count = side || view === 'timeGridDay' ? 1 : view === 'timeGrid3Day' ? 3 : 7;
     const engine = ['calendar-date', 'calendar-store', 'calendar-layout', 'calendar-renderer', 'calendar-engine']
         .map(name => fs.readFileSync(path.join(root, 'src/calendar', `${name}.js`), 'utf8')).join('\n');
     const helpers = ['parseDateOnly', 'resolveSharedPrototypeEventStart', 'resolveSharedPrototypeEventEnd', 'resolvePrototypeTimedDropHit',
-        'buildPrototypeTimedDragPreview', 'isRollupTaskDateDrag', 'createScheduleFromRollupTaskDateDrop',
+        'buildPrototypeTimedDragPreview', 'isScheduleOnlyTaskDateDrag', 'createScheduleFromProtectedTaskDateDrop',
+        'filterTaskDateTimedDrop', 'isTimeGridViewType',
         'bindPrototypeSurfacePointerHandler', 'isPrototypeEventTextHit',
         'lockPrototypeTouchDragScroll', 'suppressPrototypeOpeningPointerClick',
         'getPrototypeTimelineMetrics', 'getPrototypeTimelineMetricsFromCanvas',
@@ -78,8 +79,8 @@ function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', s
         ${side ? 'const cal = owner; state.sideDay.calendar = owner;' : 'const calendar = owner; state.calendar = owner;'}
         owner.render();
         owner.addEvent({id:'task',title:${JSON.stringify(continuation ? '在线监控铭牌ECN' : '全天任务')},start:'2026-10-${continuation ? 20 : 22}',end:'2026-10-${22 + spanDays}',allDay:true,
-            editable:${!rollup},startEditable:${!rollup},durationEditable:${!rollup},
-            extendedProps:{__tmSource:${JSON.stringify(sourceType)},__tmTaskId:'task',__tmDurationMin:60,__tmTaskDateRollup:${rollup}}});
+            editable:${!rollup && !checkin},startEditable:${!rollup && !checkin},durationEditable:${!rollup && !checkin},
+            extendedProps:{__tmSource:${JSON.stringify(sourceType)},__tmTaskId:'task',__tmDurationMin:60,__tmTaskDateRollup:${rollup},__tmCheckin:${checkin},__tmCheckinDate:${checkin ? "'2026-10-22'" : "''"}}});
         ${continuation ? "owner.addEvent({id:'second',title:'样机ZP/VP泵安装',start:'2026-10-22',end:'2026-10-25',allDay:true,extendedProps:{__tmSource:'taskdate',__tmTaskId:'second'}});" : ''}
         const getCalendarView = value => value.view;
         const getCalendarEventById = (value,id) => value.getEventById(id);
@@ -111,7 +112,7 @@ function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', s
         const forgetPendingTaskDateEventPatch = () => {};
         const buildTaskDatePatchFromEvent = () => ({taskId:'task'});
         const shouldCreateScheduleFromTaskDateDrop = arg => !arg.event.allDay;
-        const createScheduleFromTaskDateDrop = async arg => { writes.push({kind:'create',hour:arg.event.start.getHours()});arg.revert?.(); };
+        const createScheduleFromTaskDateDrop = async arg => { writes.push({kind:'create',hour:arg.event.start.getHours(),checkinDate:arg.event.extendedProps.__tmCheckinDate});arg.revert?.(); };
         const persistTaskDateEventChange = async (arg,options) => { if(options.calendar!==owner) throw Error('wrong owner');writes.push({kind:'date'});return {}; };
         const persistScheduleEventTimeChange = async arg => { writes.push({kind:'schedule',hour:arg.event.start.getHours()});return {}; };
         const settleSidePrototypeCommittedDrag = () => {};
@@ -150,9 +151,9 @@ function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', s
     </script>`;
 }
 
-async function verify(page, side, view, sourceType, action, touch = false, spanDays = 1, grabFraction = null, continuation = false, rollup = false) {
+async function verify(page, side, view, sourceType, action, touch = false, spanDays = 1, grabFraction = null, continuation = false, rollup = false, checkin = false) {
     await page.goto('about:blank');
-    await page.setContent(fixture(side, view, sourceType, spanDays, continuation, rollup));
+    await page.setContent(fixture(side, view, sourceType, spanDays, continuation, rollup, checkin));
     const before = await page.evaluate(() => previewState());
     const origin = page.locator('.tm-proto-allday-cell [data-tm-proto-event="task"]').first();
     const box = await (spanDays > 1 && grabFraction === null ? origin.locator('.tm-proto-span-title') : origin).boundingBox();
@@ -164,7 +165,7 @@ async function verify(page, side, view, sourceType, action, touch = false, spanD
         const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);
     });
     const start = {x:box.x+box.width*(grabFraction ?? 0.5),y:box.y+box.height/2};
-    const target = {x:start.x,y:before.top+120};
+    const target = {x:start.x+(action === 'other-day' ? 130 : 0),y:before.top+120};
     const session = touch ? await page.context().newCDPSession(page) : null;
     const move = async point => {
         if (touch) await session.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[point]});
@@ -179,7 +180,7 @@ async function verify(page, side, view, sourceType, action, touch = false, spanD
     await page.evaluate(() => { const layer=document.createElement('div');layer.className='overlay';document.querySelector('.tm-proto-time-canvas').appendChild(layer); });
     await move(target);
     let current = await page.evaluate(() => previewState());
-    assert.equal(current.preview,1,`${side}/${view}: show the timed preview even under another layer`);
+    assert.equal(current.preview,action === 'other-day' ? 0 : 1,`${side}/${view}: show the timed preview even under another layer`);
     assert.ok(current.origin>=1,'the original all-day card must stay visible');
     assert.equal(current.top,before.top,'preview must not change the all-day lane height');
     assert.equal(current.writes.length,0,'moving only previews');
@@ -201,7 +202,11 @@ async function verify(page, side, view, sourceType, action, touch = false, spanD
     current = await page.evaluate(() => previewState());
     const commit = action === 'drop' || action === 'again';
     assert.equal(current.writes.length,commit ? 1 : 0,`${side}/${view}/${action}: commit exactly once only at the final timed drop`);
-    assert.equal(current.dispatches.length,commit && !rollup ? 1 : 0);
+    assert.equal(current.dispatches.length,commit && !rollup && !checkin ? 1 : 0);
+    if (checkin) {
+        assert.equal(current.pending,0,'creating a schedule never queues a task date write');
+        if (commit) assert.equal(current.writes[0].checkinDate,'2026-10-22');
+    }
     if (rollup) {
         const original = await page.evaluate(() => {
             const event=owner.getEventById('task');
@@ -257,6 +262,14 @@ async function main() {
         await verify(page,false,'timeGridWeek','schedule','return',false,3,0.7);
         await verifyContinuations();
         assert.deepEqual(errors,[],'browser gesture handlers must not throw');
+        for (const [side, view, action, touch] of [
+            [false,'timeGridWeek','drop',false],
+            [false,'timeGridWeek','other-day',false],
+            [false,'timeGridWeek','return',false],
+            [true,'timeGridDay','drop',true],
+            [true,'timeGridDay','cancel',true],
+        ]) await verify(page,side,view,'taskdate',action,touch,1,null,false,false,true);
+        console.log('all-day browser drag: check-ins create only on the same day, including touch and cancellation');
         console.log('all-day browser drag: touch, persistent origins, live previews, repeated moves and cancellation passed');
     } finally { await browser.close(); }
 }

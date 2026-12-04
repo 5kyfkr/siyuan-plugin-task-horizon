@@ -350,7 +350,19 @@
             if (target?.closest?.('[data-type~="a"], [data-type~="block-ref"]')) return;
             __tmRequestTaskTitleMobileKeyboard(element);
         });
+        const isDetailTitle = element.matches('[data-tm-detail="content"], [data-tm-detail-subtask-content]');
         on(element, 'keydown', event => {
+            if (isDetailTitle && !readOnly && event.target === element && !event.isComposing
+                && !event.altKey && !event.shiftKey && event.key?.toLowerCase() === 'a') {
+                const primaryModifier = /mac/i.test(navigator.platform)
+                    ? event.metaKey && !event.ctrlKey
+                    : event.ctrlKey && !event.metaKey;
+                if (primaryModifier) {
+                    // SiYuan cancels native Select All on contenteditable targets at window.
+                    event.stopPropagation();
+                    return;
+                }
+            }
             const node = event.target.closest?.('[data-type~="a"], [data-type~="block-ref"]');
             if (node && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); event.stopPropagation(); showPopover(node, !readOnly); }
             else if (event.key === 'Enter' && !event.isComposing) event.preventDefault();

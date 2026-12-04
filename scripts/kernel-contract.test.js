@@ -3266,9 +3266,35 @@ async function testNativeStatuses() {
     assert.ok((await query({ customStatuses: ['cancelled'] })).includes(IDS.secondTask));
 }
 
+async function testNewScheduleCompletionMode() {
+    const harness = createHarness();
+    await harness.start();
+    const settings = JSON.parse(harness.storage.get('task-settings.json'));
+    const input = { taskId: IDS.firstTask, title: 'Linked schedule', start: '2026-07-14T12:00:00+08:00', end: '2026-07-14T12:30:00+08:00' };
+    const create = async (id, taskId = input.taskId) => {
+        const result = await harness.call('taskHorizonCreateSchedule', { ...input, id, taskId });
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return result.data.schedule;
+    };
+    assert.equal((await create('first')).completionMode, 'linked');
+    settings.calendarNewScheduleCompletionMode = 'independent';
+    harness.storage.set('task-settings.json', JSON.stringify(settings));
+    assert.equal((await create('second')).completionMode, 'independent');
+    assert.equal((await create('standalone', '')).completionMode, undefined);
+    const loaded = await harness.call('taskHorizonLoadSchedules');
+    assert.equal(loaded.data.find(item => item.id === 'first').completionMode, 'linked');
+    assert.equal(loaded.data.find(item => item.id === 'second').taskId, IDS.firstTask);
+    const saved = await harness.call('taskHorizonSaveSchedules', [
+        { ...loaded.data.find(item => item.id === 'first'), completionMode: 'independent' },
+        { ...input, id: 'from-calendar', completionMode: 'independent' },
+    ], { op: 'add', scheduleId: 'from-calendar' });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.data.items.find(item => item.id === 'first').completionMode, 'linked');
+}
+
 module.exports = { createHarness, IDS };
 if (require.main === module) {
-    run().then(testNativeStatuses).then(() => {
+    run().then(testNativeStatuses).then(testNewScheduleCompletionMode).then(() => {
         process.stdout.write('kernel contract tests passed\n');
     }).catch((error) => {
         console.error(error);

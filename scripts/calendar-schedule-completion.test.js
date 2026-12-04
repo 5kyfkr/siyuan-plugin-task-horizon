@@ -7,6 +7,8 @@ const vm = require('./i18n-vm-fixture');
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8');
 const styles = fs.readFileSync(path.join(root, 'calendar-view.css'), 'utf8');
+const support = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/48-render-calendar-support-runtime.js'), 'utf8');
+const taskDoneReader = support.match(/    window\.tmIsTaskDone = function\(id, options = \{\}\) \{[\s\S]+?\r?\n    \};/)[0];
 assert.match(source, /class="b3-switch fn__flex-center" type="checkbox" data-tm-schedule-completion-linked/, 'completion linkage uses the standard settings switch');
 assert.ok(source.indexOf('tm-calendar-completion-setting') < source.indexOf('data-tm-cal-field="deviceScheduleSummary"'), 'completion linkage setting is before device reservation status');
 const slice = (start, end) => {
@@ -28,11 +30,27 @@ const common = [
     fn('buildEventsFromSchedule'), fn('dedupeMonthScheduleEvents'),
     fn('getScheduleLinkedTaskId'), fn('getScheduleLinkedBlockId'), fn('isVirtualRecurringTaskScheduleItem'),
     fn('saveScheduleAll'), fn('applyTaskDoneVisual'),
+    fn('addTaskScheduleCore'), fn('createScheduleFromTaskDateDrop'), fn('createScheduleFromProtectedTaskDateDrop'),
+    fn('persistScheduleEventTimeChange'),
     fn('buildSharedPrototypeEventMarkup'), fn('buildCalendarMergedReminderMarkup'),
 ].join('\n');
 const setup = `
-const settings = {showSchedule:true,showCompletedAllDaySchedules:true};
+const settings = {newScheduleCompletionMode:'linked',showSchedule:true,showCompletedAllDaySchedules:true};
 const tasks = {task:false};
+const checkinHistory = new Map();
+const checkinWrites = [];
+const __tmIsTaskCheckinChecked = (_task, date) => checkinHistory.get(date) === true;
+window.tmSetTaskCheckin = async (taskId, date, done) => {checkinWrites.push({taskId,date,done});checkinHistory.set(date,done);return true};
+let fixtureId = 0;
+const uuid = () => 'fixture-' + ++fixtureId;
+const addTaskSchedule = input => addTaskScheduleCore(input);
+const isScheduleColorExplicit = () => false;
+const clampNewScheduleDurationMin = minutes => minutes || 60;
+const pickDefaultCalendarId = () => 'default';
+const syncTaskDatesAfterScheduleMutation = async () => ({synced:false});
+const getScheduleIdFromCalendarEvent = event => event.extendedProps.__tmScheduleId;
+const refreshScheduleAfterMutationResult = () => {};
+const toast = (message, level) => {if(level === 'error') throw Error(message)};
 let persisted = JSON.stringify(['a','b','c'].map((id,index)=>({id,taskId:'task',title:'日程 '+id,start:'2026-09-28T'+String(8+index).padStart(2,'0')+':00:00',end:'2026-09-28T'+String(9+index).padStart(2,'0')+':00:00',repeatRule:{type:'none'}})));
 let storedModes = '{}', failNext = false, taskWrites = 0, historyWrites = 0, scheduleWrites = 0, patchedSchedules = [], prototypeRenders = 0;
 const state = {settingsStore:{data:{calendarTaskCompletionModes:{}},async save(){storedModes=JSON.stringify(this.data.calendarTaskCompletionModes)}},sideDay:{},scheduleCache:{},queuePrototypeSurfaceRender(){prototypeRenders++}};
@@ -43,14 +61,15 @@ const normalizeScheduleRepeatType = value=>value||'none';
 const normalizeScheduleSkippedOccurrenceKey = value=>String(value||'');
 const loadScheduleAll = async()=>JSON.parse(persisted);
 const cloneScheduleList = items=>JSON.parse(JSON.stringify(items));
-const performScheduleSaveAll = async items=>{await Promise.resolve();if(failNext){failNext=false;throw Error('disk failed')}persisted=JSON.stringify(items);scheduleWrites++};
+const performScheduleSaveAll = async items=>{await Promise.resolve();if(failNext){failNext=false;throw Error('disk failed')}persisted=JSON.stringify(items);state.scheduleCache.list=JSON.parse(persisted);scheduleWrites++};
 const isLinkedTaskRecurringTask = async()=>true;
 const syncTaskDateRecurringExceptionHistory = async()=>{historyWrites++;return '2026-09-28'};
 const refetchAllCalendars = ()=>{};
 const __tmPatchVisibleSingleScheduleInPlace = item=>{patchedSchedules.push(String(item?.id||''));return {touchedMain:true}};
 const __tmSchedulePostMutationRefresh = ()=>{};
 const scheduleCalendarRefresh = ()=>{};
-const collectCalendarsForTaskSync = ()=>[];
+const collectCalendarsForTaskSync = () => state.calendar ? [state.calendar] : [];
+const findCalendarEventsByTaskId = (calendar, taskId) => calendar.events.filter(event => event.extendedProps.__tmTaskId === taskId);
 const queueTaskDateCalendarRender = ()=>{};
 const toMs = value=>new Date(value).getTime();
 const safeISO = value=>new Date(value).toISOString();
@@ -75,13 +94,15 @@ const esc = value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').
 const getCalendarEventColor = ()=>'#527acc';
 const pad2 = value=>String(value).padStart(2,'0');
 const buildCalendarRecurringTaskIconMarkup = ()=>'';
-window.tmIsTaskDone = id=>tasks[id]===true;
+const __tmGetCalendarFlatTaskByIdSync = getCalendarTaskSnapshotById;
+const __tmIsCalendarTaskDoneSync = task=>task.done === true;
+${taskDoneReader}
 window.tmSetDone = async(id,done)=>{tasks[id]=done;taskWrites++;return true};
 `;
 const context = vm.createContext({console,Date,Map,Set,Promise,HTMLInputElement:class {},HTMLElement:class {},window:{}});
 vm.runInContext(setup + common + `
 globalThis.__tmCalendar={setScheduleOccurrenceDone};
-globalThis.api={state,tasks,settings,loadScheduleAll,getSettings,buildEventsFromSchedule,
+globalThis.api={state,tasks,settings,loadScheduleAll,getSettings,buildEventsFromSchedule,checkinWrites,
  get counters(){return {taskWrites,historyWrites,scheduleWrites,patchedSchedules:patchedSchedules.slice(),prototypeRenders}},
  fail(){failNext=true},seed(items){persisted=JSON.stringify(items)},
  restart(){state.settingsStore.data.calendarTaskCompletionModes=JSON.parse(storedModes)},
@@ -131,10 +152,10 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     assert.equal(api.counters.historyWrites,0);
     assert.equal(context.isScheduleOccurrenceDone((await api.loadScheduleAll())[0],stamp),true);
 
-    // One task-scoped option applies to every current and future schedule.
+    // The task-scoped control updates currently saved schedules.
     await context.setCalendarTaskCompletionMode('task',true);
     api.restart();
-    assert.equal(context.isScheduleCompletionIndependent({taskId:'task'}),false);
+    assert.equal(context.isScheduleCompletionIndependent((await api.loadScheduleAll())[0]),false);
     equal(api.events().map(e=>context.resolveCalendarEventDoneState(e.extendedProps)),[false,false,false]);
     api.tasks.task=true;
     assert.ok(api.events().every(e=>context.resolveCalendarEventDoneState(e.extendedProps)));
@@ -176,12 +197,10 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     await context.handleCalendarEventCheckboxToggle(check,null,null,repeating[0].extendedProps={...repeating[0].extendedProps,__tmScheduleCompletionIndependent:false},'task');
     assert.equal(api.counters.taskWrites,1,'explicit linked mode writes the task even for a recurring schedule');
     await context.setCalendarTaskCompletionMode('task',false);
-    const oldMode=api.state.settingsStore.data.calendarTaskCompletionModes;
-    const save=api.state.settingsStore.save;
-    api.state.settingsStore.save=async()=>{throw Error('settings failed')};
-    await assert.rejects(context.setCalendarTaskCompletionMode('task',true),/settings failed/);
-    assert.equal(api.state.settingsStore.data.calendarTaskCompletionModes,oldMode);
-    api.state.settingsStore.save=save;
+    const savedModes = Array.from(await api.loadScheduleAll(), item => item.completionMode);
+    api.fail();
+    await assert.rejects(context.setCalendarTaskCompletionMode('task',true),/disk failed/);
+    equal((await api.loadScheduleAll()).map(item => item.completionMode), savedModes);
 
     for(const mode of ['chip','block','allday','list']) {
         const markup=context.buildSharedPrototypeEventMarkup(api.events()[0],mode,false,'',api.settings,{viewType:'timeGridDay'});
@@ -192,6 +211,66 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     const plainMarkup=context.buildSharedPrototypeEventMarkup(api.events().find(e=>e.extendedProps.__tmScheduleId==='plain'),'chip',false,'',api.settings,{viewType:'timeGridDay'});
     assert.doesNotMatch(plainMarkup,/tm-proto-event--completion-independent/,'unlinked schedules do not receive the separated marker');
     assert.equal(context.dedupeMonthScheduleEvents(api.events()).length,api.events().length);
+    const legacy = {...base, id:'legacy', scheduleDone:undefined};
+    delete legacy.completionMode;
+    api.seed([legacy]);
+    api.settings.newScheduleCompletionMode = 'independent';
+    const created = {...legacy, id:'new'};
+    context.initializeNewScheduleCompletionMode(created);
+    api.seed([legacy, created]);
+    equal(api.events().map(e => e.extendedProps.__tmScheduleCompletionIndependent), [false, true]);
+    assert.equal((await api.loadScheduleAll())[0].completionMode, undefined);
+
+    const createAfterBatch = {...legacy, id:'after-batch'};
+    await context.setCalendarTaskCompletionMode('task', true);
+    context.initializeNewScheduleCompletionMode(createAfterBatch);
+    const afterBatch = await api.loadScheduleAll();
+    equal(afterBatch.map(item => context.isScheduleCompletionIndependent(item)), [false, false]);
+    assert.equal(context.isScheduleCompletionIndependent(createAfterBatch), true);
+
+    api.state.settingsStore.data.calendarTaskCompletionModes = {task:'independent'};
+    api.settings.newScheduleCompletionMode = 'linked';
+    const createdLinked = {...legacy, id:'new-linked'};
+    context.initializeNewScheduleCompletionMode(createdLinked);
+    assert.equal(context.isScheduleCompletionIndependent(legacy), true);
+    assert.equal(context.isScheduleCompletionIndependent(createdLinked), false);
+    assert.equal(context.isScheduleCompletionIndependent(created), true);
+    const createdUnlinked = {...createdLinked, taskId:'', completionMode:undefined};
+    context.initializeNewScheduleCompletionMode(createdUnlinked);
+    assert.equal(createdUnlinked.completionMode, undefined);
+
+    const planDay = '2026-09-30';
+    const allDay = {title:'??',allDay:true,extendedProps:{__tmSource:'taskdate',__tmTaskId:'task',__tmCheckin:true,__tmCheckinDate:planDay}};
+    const nextDayCard = {extendedProps:{...allDay.extendedProps,__tmCheckinDate:'2026-10-01',__tmTaskDone:false}};
+    const checkinCard = {extendedProps:allDay.extendedProps};
+    api.seed([]);
+    for (const mode of ['linked', 'independent']) {
+        api.settings.newScheduleCompletionMode = mode;
+        await context.createScheduleFromProtectedTaskDateDrop(allDay, new Date(2026,8,30,19), new Date(2026,8,30,20));
+        const createdSchedule = (await api.loadScheduleAll()).at(-1);
+        assert.equal(createdSchedule.taskCheckinDate, planDay);
+        assert.equal(createdSchedule.completionMode, mode);
+        const beforeMove = api.events().find(event => event.id === createdSchedule.id);
+        await context.persistScheduleEventTimeChange({event:{...beforeMove,start:new Date(2026,9,1,19),end:new Date(2026,9,1,20)}}, 'test-cross-day-move');
+        const moved = (await api.loadScheduleAll()).find(item => item.id === createdSchedule.id);
+        assert.equal(moved.taskCheckinDate, planDay);
+        assert.equal(new Date(moved.start).getDate(), 1);
+        const scheduleEvent = api.events().find(event => event.id === moved.id);
+        assert.equal(scheduleEvent.extendedProps.__tmScheduleCheckinDate, planDay);
+        api.state.calendar = {events:[checkinCard,nextDayCard,scheduleEvent]};
+        await context.handleCalendarEventCheckboxToggle(Object.assign(new context.HTMLInputElement(), {checked:true}),null,null,scheduleEvent.extendedProps,'task');
+        assert.equal(context.resolveCalendarEventDoneState(eventExt(moved.id)), true, 'completed state survives reload');
+        assert.equal(context.resolveCalendarEventDoneState(allDay.extendedProps), mode === 'linked');
+        assert.equal(nextDayCard.extendedProps.__tmTaskDone, false);
+        if (mode === 'linked') {
+            await context.handleCalendarEventCheckboxToggle(Object.assign(new context.HTMLInputElement(), {checked:false}),null,null,allDay.extendedProps,'task');
+            assert.equal(context.resolveCalendarEventDoneState(eventExt(moved.id)), false, 'unchecking the plan day clears the linked schedule');
+        } else {
+            await context.handleCalendarEventCheckboxToggle(Object.assign(new context.HTMLInputElement(), {checked:false}),null,null,eventExt(moved.id),'task');
+            assert.equal(context.resolveCalendarEventDoneState(eventExt(moved.id)), false);
+        }
+    }
+    equal(api.checkinWrites,[{taskId:'task',date:planDay,done:true},{taskId:'task',date:planDay,done:false}]);
     console.log('calendar schedule completion tests passed');
 })().catch(error=>{console.error(error);process.exitCode=1});
 
@@ -208,7 +287,7 @@ persisted=localStorage.getItem('completion-fixture-schedules')||persisted;
 storedModes=localStorage.getItem('completion-fixture-modes')||'{}';state.settingsStore.data.calendarTaskCompletionModes=JSON.parse(storedModes);
 state.settingsStore.save=async function(){storedModes=JSON.stringify(this.data.calendarTaskCompletionModes);localStorage.setItem('completion-fixture-modes',storedModes)};
 globalThis.__tmCalendar={setScheduleOccurrenceDone};
-const control=bindScheduleCompletionControl(document,()=> 'task');
+const control=bindScheduleCompletionControl(document,()=> 'task','a');
 document.querySelector('[data-tm-schedule-completion-linked]').addEventListener('change',async()=>{await control.save();render()});
 const events=()=>buildEventsFromSchedule(JSON.parse(persisted),new Date('2026-09-01'),new Date('2026-10-31'),settings);
 function render(){const all=events();document.querySelector('#cards').innerHTML=['chip','block','allday','list'].map(mode=>'<div class="cards">'+all.map(event=>buildSharedPrototypeEventMarkup(event,mode,false,'',settings,{viewType:'timeGridDay'})).join('')+'</div>').join('');

@@ -54,11 +54,11 @@ const fileSettings = {
     docGroups: [{ id: 'daily', name: 'File group', docs: [] }, { id: 'new', name: 'New group', docs: [] }],
 };
 
-async function withPage({ holdInitialRead = false, includeSettingsFile = true, cache = localSettings, file = fileSettings }, run) {
+async function withPage({ holdInitialRead = false, includeSettingsFile = true, cache = localSettings, file = fileSettings, settingsResponse = null }, run) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     try {
         await page.goto(origin);
-        await page.evaluate(({ cache, includeSettingsFile, holdInitialRead, settingsPath, templatePath, fileSettings }) => {
+        await page.evaluate(({ cache, includeSettingsFile, holdInitialRead, settingsPath, templatePath, fileSettings, settingsResponse }) => {
             localStorage.setItem('tm_settings_updated_at', JSON.stringify(cache.settingsUpdatedAt));
             localStorage.setItem('tm_doc_group_settings_updated_at', JSON.stringify(cache.docGroupSettingsUpdatedAt));
             localStorage.setItem('tm_current_group_id', JSON.stringify(cache.currentGroupId));
@@ -67,6 +67,7 @@ async function withPage({ holdInitialRead = false, includeSettingsFile = true, c
             localStorage.setItem('tm_settings_field_updated_at', JSON.stringify({ docGroups: 9999 }));
             window.groupProbe = {
                 holdInitialRead,
+                settingsResponse,
                 reads: 0,
                 writes: [],
                 files: new Map([
@@ -78,17 +79,21 @@ async function withPage({ holdInitialRead = false, includeSettingsFile = true, c
                 const probe = groupProbe;
                 if (String(url).endsWith('/api/file/getFile')) {
                     const target = JSON.parse(options.body).path;
-                    if (!probe.files.has(target)) return new Response('', { status: 404 });
-                    const snapshot = JSON.stringify(probe.files.get(target));
                     if (target === settingsPath) {
                         probe.reads++;
+                        if (probe.settingsResponse) {
+                            if (probe.settingsResponse.throws) throw new TypeError(probe.settingsResponse.throws);
+                            return new Response(probe.settingsResponse.body, { status: probe.settingsResponse.status });
+                        }
                         if (probe.holdInitialRead) {
                             probe.holdInitialRead = false;
                             probe.held = true;
                             await new Promise(resolve => { probe.release = resolve; });
                         }
                     }
-                    return new Response(snapshot, { status: 200 });
+                    // SiYuan 的 /api/file/getFile 以 202 + JSON 信封表示读取失败，404 表示文件不存在。
+                    if (!probe.files.has(target)) return new Response(JSON.stringify({ code: 404, msg: 'not found', data: null }), { status: 202 });
+                    return new Response(JSON.stringify(probe.files.get(target)), { status: 200 });
                 }
                 if (String(url).endsWith('/api/file/putFile')) {
                     const file = options.body.get('file');
@@ -101,7 +106,7 @@ async function withPage({ holdInitialRead = false, includeSettingsFile = true, c
                 }
                 return new Response(JSON.stringify({ code: 0, data: [] }), { status: 200 });
             };
-        }, { cache, includeSettingsFile, holdInitialRead, settingsPath, templatePath, fileSettings: file });
+        }, { cache, includeSettingsFile, holdInitialRead, settingsPath, templatePath, fileSettings: file, settingsResponse });
         await page.addScriptTag({ content: runtime });
         await run(page);
     } finally {
@@ -148,6 +153,89 @@ test('the local cache is only used to seed a missing settings file', () => withP
     assert.ok(result.file, `the migrated settings file must be written: ${JSON.stringify(result)}`);
     assert.deepEqual(result.file.docGroups.map(group => group.name), ['Local stale group']);
     assert.equal(Object.hasOwn(result.file, 'settingsFieldUpdatedAt'), false);
+}));
+
+test('a legacy HTTP 404 response still seeds the settings file from the local cache', () => withPage({
+    includeSettingsFile: false,
+    settingsResponse: { status: 404, body: '' },
+}, async page => {
+    await page.waitForFunction(settingsPath => groupProbe.files.has(settingsPath), settingsPath);
+    const groups = await page.evaluate(settingsPath => groupProbe.files.get(settingsPath).docGroups.map(group => group.name), settingsPath);
+    assert.deepEqual(groups, ['Local stale group']);
+}));
+
+test('a settings request that fails without a response keeps the file untouched', () => withPage({
+    settingsResponse: { throws: 'Failed to fetch' },
+}, async page => {
+    await page.waitForFunction(() => groupProbe.SettingsStore.loadError !== '');
+    const result = await page.evaluate(async ({ settingsPath }) => {
+        const fileBefore = JSON.stringify(groupProbe.files.get(settingsPath));
+        await groupProbe.SettingsStore.save();
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return {
+            loaded: groupProbe.SettingsStore.loaded,
+            loadError: String(groupProbe.SettingsStore.loadError || ''),
+            fileKept: JSON.stringify(groupProbe.files.get(settingsPath)) === fileBefore,
+            writes: groupProbe.writes.slice(),
+        };
+    }, { settingsPath });
+    assert.equal(result.loaded, false);
+    assert.ok(result.loadError);
+    assert.equal(result.fileKept, true);
+    assert.deepEqual(result.writes, []);
+}));
+
+test('a failed settings read keeps the file and local cache instead of writing defaults', () => withPage({
+    settingsResponse: { status: 202, body: JSON.stringify({ code: 500, msg: 'read failed', data: null }) },
+}, async page => {
+    // 运行时启动时会先做一次后台加载，这里等它失败后再检查是否有写盘。
+    await page.waitForFunction(() => groupProbe.SettingsStore.loadError !== '');
+    const result = await page.evaluate(async ({ settingsPath }) => {
+        const fileBefore = JSON.stringify(groupProbe.files.get(settingsPath));
+        const cacheBefore = localStorage.getItem('tm_kanban_appearance');
+        groupProbe.SettingsStore.data.kanbanAppearance = 'classic';
+        await groupProbe.SettingsStore.save();
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return {
+            loaded: groupProbe.SettingsStore.loaded,
+            loadError: String(groupProbe.SettingsStore.loadError || ''),
+            fileKept: JSON.stringify(groupProbe.files.get(settingsPath)) === fileBefore,
+            cacheKept: localStorage.getItem('tm_kanban_appearance') === cacheBefore,
+            writes: groupProbe.writes.slice(),
+        };
+    }, { settingsPath });
+    assert.equal(result.loaded, false);
+    assert.match(result.loadError, /500/);
+    assert.equal(result.fileKept, true);
+    assert.equal(result.cacheKept, true);
+    assert.deepEqual(result.writes, []);
+}));
+
+test('settings load replaces the in-memory defaults once the file can be read again', () => withPage({
+    settingsResponse: { status: 202, body: JSON.stringify({ code: -1, msg: 'busy', data: null }) },
+}, async page => {
+    await page.waitForFunction(() => groupProbe.SettingsStore.loadError !== '');
+    const result = await page.evaluate(async () => {
+        const failed = {
+            loaded: groupProbe.SettingsStore.loaded,
+            loadError: String(groupProbe.SettingsStore.loadError || ''),
+        };
+        groupProbe.settingsResponse = null;
+        await groupProbe.SettingsStore.load();
+        return {
+            failed,
+            loaded: groupProbe.SettingsStore.loaded,
+            loadError: String(groupProbe.SettingsStore.loadError || ''),
+            groups: groupProbe.SettingsStore.data.docGroups.map(group => group.name),
+            appearance: groupProbe.SettingsStore.data.kanbanAppearance,
+        };
+    });
+    assert.equal(result.failed.loaded, false);
+    assert.match(result.failed.loadError, /-1/);
+    assert.equal(result.loaded, true);
+    assert.equal(result.loadError, '');
+    assert.deepEqual(result.groups, ['File group', 'New group']);
+    assert.equal(result.appearance, 'lanes');
 }));
 
 test('two clients with different caches load the same synchronized file configuration', async () => {

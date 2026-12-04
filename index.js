@@ -559,6 +559,7 @@ const __tmResourceTextCache = new Map();
 const __tmResourceTextInflight = new Map();
 const __tmDeferredScriptLoaders = new Map();
 let taskScriptController;
+let taskScriptLoadToken;
 let taskUsesDevSources = false;
 
 const hasTaskMainRuntime = () => {
@@ -985,7 +986,12 @@ const loadScriptText = async (path, sourceName) => {
             signal?.addEventListener("abort", cancel, { once: true });
             script.onload = () => finish();
             script.onerror = () => finish(new Error(`Unable to load ${script.src}`));
-            script.src = path.slice("/data".length);
+            const scriptPath = path.slice("/data".length);
+            const sharedLibrary = path.includes("/src/vendor/") || path === BASECOAT_SCRIPT_PATH;
+            // A plugin reload stays in the same renderer and can reuse a cached script URL.
+            script.src = !sharedLibrary && taskScriptLoadToken
+                ? `${scriptPath}?th-load=${taskScriptLoadToken}`
+                : scriptPath;
             try { document.head.appendChild(script); } catch (error) { finish(error); }
         });
     } catch (e) {
@@ -1253,6 +1259,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
     async onload() {
         this._taskCountBadgeStartupReady = false;
         taskScriptController = new AbortController();
+        taskScriptLoadToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         taskUsesDevSources = false;
         clearPluginResourceTextCache();
         globalThis.__taskHorizonHostBridge = createTaskHorizonHostBridge(this);

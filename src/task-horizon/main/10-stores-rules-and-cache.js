@@ -9114,6 +9114,7 @@
             calendarScheduleFollowDocColor: false,
             calendar3DayTodayPosition: 1,
             calendarNewScheduleMaxDurationMin: 60,
+            calendarNewScheduleCompletionMode: 'linked',
             calendarQuickAddScheduleTimeMode: 'current',
             calendarCreateTaskForIndependentSchedule: false,
             calendarIndependentScheduleTaskLocation: '',
@@ -9406,6 +9407,7 @@
         savePromise: null,
         savePromiseResolve: null,
         savePromiseReject: null,
+        loadError: '',
         suppressMobileCloseSyncDirty: false,
         loadedWhiteboardStateVersion: 0,
         lastWhiteboardFingerprint: '',
@@ -9579,20 +9581,34 @@
                 this.refreshCustomFieldSyncState();
                 this.refreshCollapsedStateSyncState();
                 this.refreshSettingsSyncState();
+                this.loadError = '';
                 this.loaded = true;
                 __tmApplyEntryIconPreset(this.data.entryIconPreset);
             };
             // 从云端加载设置（优先）
+            // /api/file/getFile 读取失败时返回 HTTP 202 + JSON 信封（code 404 表示文件不存在），
+            // 202 同样满足 res.ok，不能当成设置内容，否则会用默认值覆盖设置文件。
+            let settingsFileState = 'failed';
+            let settingsFileError = 'settings-read-failed';
             try {
                 const res = await fetch('/api/file/getFile', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ path: SETTINGS_FILE_PATH }),
                 });
+                const text = res.ok ? await res.text() : '';
+                if (!isLoadCurrent('after-settings-read')) return;
+                if (res.ok) settingsFileState = 'ok';
+                if (res.status === 404) settingsFileState = 'missing';
+                if (!res.ok && res.status !== 404) settingsFileError = `getFile ${res.status}`;
+                if (res.status === 202) {
+                    let envelopeCode = 0;
+                    try { envelopeCode = Number(JSON.parse(text)?.code) || 0; } catch (e2) {}
+                    settingsFileState = envelopeCode === 404 ? 'missing' : 'failed';
+                    if (settingsFileState === 'failed') settingsFileError = `getFile ${envelopeCode || res.status}`;
+                }
 
-                if (res.ok) {
-                    const text = await res.text();
-                    if (!isLoadCurrent('after-settings-read')) return;
+                if (res.ok && settingsFileState === 'ok') {
                     // 如果文件内容有效且有数据
                     if (text && text.trim() !== '') {
                         try {
@@ -9857,6 +9873,7 @@
                                 if (typeof cloudData.calendarScheduleFollowDocColor === 'boolean') this.data.calendarScheduleFollowDocColor = cloudData.calendarScheduleFollowDocColor;
                                 if (typeof cloudData.calendar3DayTodayPosition === 'number') this.data.calendar3DayTodayPosition = cloudData.calendar3DayTodayPosition;
                                 if (typeof cloudData.calendarNewScheduleMaxDurationMin === 'number') this.data.calendarNewScheduleMaxDurationMin = cloudData.calendarNewScheduleMaxDurationMin;
+                                if (typeof cloudData.calendarNewScheduleCompletionMode === 'string') this.data.calendarNewScheduleCompletionMode = cloudData.calendarNewScheduleCompletionMode;
                                 if (typeof cloudData.calendarQuickAddScheduleTimeMode === 'string') this.data.calendarQuickAddScheduleTimeMode = cloudData.calendarQuickAddScheduleTimeMode;
                                 if (typeof cloudData.calendarCreateTaskForIndependentSchedule === 'boolean') this.data.calendarCreateTaskForIndependentSchedule = cloudData.calendarCreateTaskForIndependentSchedule;
                                 if (typeof cloudData.calendarIndependentScheduleTaskLocation === 'string') this.data.calendarIndependentScheduleTaskLocation = cloudData.calendarIndependentScheduleTaskLocation;
@@ -10113,6 +10130,7 @@
                                 this.refreshCustomFieldSyncState();
                                 this.refreshCollapsedStateSyncState();
                                 this.refreshSettingsSyncState();
+                                this.loadError = '';
                                 this.loaded = true;
                                 __tmApplyEntryIconPreset(this.data.entryIconPreset);
                                 if (!dedicatedTaskTemplateLibrary) {
@@ -10129,9 +10147,22 @@
                     }
                 }
             } catch (e) {
-                // Unreadable settings fall back to the local cache below.
+                // 请求失败时保持 failed 状态：不能把本地缓存或默认值写回设置文件。
+                if (settingsFileState === 'failed') settingsFileError = String(e?.message || e) || 'settings-read-failed';
             }
             if (!isLoadCurrent('before-local-fallback')) return;
+            if (settingsFileState === 'failed') {
+                // 读取失败与“文件不存在”不同：文件仍在磁盘上且可能有用户设置，
+                // 因此不写盘、不回退本地缓存，等下一次加载重试，避免用默认值覆盖。
+                this.loadError = settingsFileError || 'settings-read-failed';
+                try { console.warn('[task-horizon] settings read failed; existing settings file kept', this.loadError); } catch (e2) {}
+                if (preserveCurrent) {
+                    finishPreservedReload();
+                    return;
+                }
+                this.loaded = false;
+                return;
+            }
             if (preserveCurrent) {
                 finishPreservedReload();
                 return;
@@ -10146,6 +10177,7 @@
             this.refreshCustomFieldSyncState();
             this.refreshCollapsedStateSyncState();
             this.loadedSharedSettingsFingerprint = '';
+            this.loadError = '';
             this.loaded = true;
             __tmApplyEntryIconPreset(this.data.entryIconPreset);
             if (!dedicatedTaskTemplateLibrary) {
@@ -10461,6 +10493,7 @@
             this.data.calendar3DayTodayPosition = Number(Storage.get('tm_calendar_3day_today_position', this.data.calendar3DayTodayPosition));
             this.data.calendarNewScheduleMaxDurationMin = Number(Storage.get('tm_calendar_new_schedule_max_duration_min', this.data.calendarNewScheduleMaxDurationMin));
             this.data.calendarQuickAddScheduleTimeMode = String(Storage.get('tm_calendar_quick_add_schedule_time_mode', this.data.calendarQuickAddScheduleTimeMode) || 'current');
+            this.data.calendarNewScheduleCompletionMode = Storage.get('tm_calendar_new_schedule_completion_mode', this.data.calendarNewScheduleCompletionMode);
             this.data.calendarCreateTaskForIndependentSchedule = !!Storage.get('tm_calendar_create_task_for_independent_schedule', this.data.calendarCreateTaskForIndependentSchedule);
             this.data.calendarIndependentScheduleTaskLocation = String(Storage.get('tm_calendar_independent_schedule_task_location', this.data.calendarIndependentScheduleTaskLocation) || '').trim();
             this.data.calendarQuickAddScheduleCustomTime = String(Storage.get('tm_calendar_quick_add_schedule_custom_time', this.data.calendarQuickAddScheduleCustomTime) || '09:00');
@@ -11085,6 +11118,7 @@
             Storage.set('tm_calendar_3day_today_position', Number(this.data.calendar3DayTodayPosition) || 1);
             Storage.set('tm_calendar_new_schedule_max_duration_min', Number(this.data.calendarNewScheduleMaxDurationMin) || 60);
             Storage.set('tm_calendar_quick_add_schedule_time_mode', String(this.data.calendarQuickAddScheduleTimeMode || 'current').trim() || 'current');
+            Storage.set('tm_calendar_new_schedule_completion_mode', this.data.calendarNewScheduleCompletionMode);
             Storage.set('tm_calendar_create_task_for_independent_schedule', !!this.data.calendarCreateTaskForIndependentSchedule);
             Storage.set('tm_calendar_independent_schedule_task_location', String(this.data.calendarIndependentScheduleTaskLocation || '').trim());
             Storage.set('tm_calendar_quick_add_schedule_custom_time', String(this.data.calendarQuickAddScheduleCustomTime || '09:00').trim() || '09:00');
@@ -11465,6 +11499,7 @@
                     : 5;
             }
             this.data.calendarScheduleDatesFollowSchedule = this.data.calendarScheduleDatesFollowSchedule !== false;
+            this.data.calendarNewScheduleCompletionMode = this.data.calendarNewScheduleCompletionMode === 'independent' ? 'independent' : 'linked';
             this.data.calendarCreateTaskForIndependentSchedule = this.data.calendarCreateTaskForIndependentSchedule === true;
             const calendarIndependentScheduleTaskLocation = String(this.data.calendarIndependentScheduleTaskLocation || '').trim();
             this.data.calendarIndependentScheduleTaskLocation = calendarIndependentScheduleTaskLocation === '__lastSelected__' ? '' : calendarIndependentScheduleTaskLocation;
@@ -11660,6 +11695,8 @@
 
         async save(options = {}) {
             if (globalThis.__tmSuppressStorageWrites === true) return;
+            // 设置读取失败时内存里是默认值，禁止落盘覆盖磁盘上的真实设置。
+            if (this.loadError) return;
             try { globalThis.__tmTaskCountBadge?.configure?.(); } catch (e) {}
             const opts = (options && typeof options === 'object') ? options : {};
             if (opts.suppressMobileCloseSyncDirty === true) this.suppressMobileCloseSyncDirty = true;
@@ -11689,6 +11726,15 @@
 
         async flushSave() {
             if (globalThis.__tmSuppressStorageWrites === true) return;
+            if (this.loadError) {
+                // 读取失败后不再重试写入，避免把默认值快照写进设置文件。
+                this.saveDirty = false;
+                try { this.savePromiseResolve?.(); } catch (e) {}
+                this.savePromise = null;
+                this.savePromiseResolve = null;
+                this.savePromiseReject = null;
+                return;
+            }
             if (this.saving) return this.savePromise || undefined;
             if (!this.saveDirty) return this.savePromise || undefined;
             this.saving = true;

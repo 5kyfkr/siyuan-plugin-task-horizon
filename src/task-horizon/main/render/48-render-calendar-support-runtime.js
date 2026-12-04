@@ -1730,15 +1730,17 @@
     window.tmIsTaskDone = function(id, options = {}) {
         const tid = String(id || '').trim();
         if (!tid) return false;
-        const t = __tmGetCalendarFlatTaskByIdSync(tid);
-        if (t) return __tmIsCalendarTaskDoneSync(t);
-        try {
-            const cachedTasks = window.__tmCalendarAllTasksCache?.tasks;
-            if (Array.isArray(cachedTasks)) {
-                const cached = cachedTasks.find((item) => String(item?.id || '').trim() === tid);
-                if (cached) return __tmIsCalendarTaskDoneSync(cached);
-            }
-        } catch (e) {}
+        let task = __tmGetCalendarFlatTaskByIdSync(tid);
+        if (!task) {
+            try {
+                task = window.__tmCalendarAllTasksCache?.tasks?.find((item) => String(item?.id || '').trim() === tid);
+            } catch (e) {}
+        }
+        if (task) {
+            return options?.scheduledDate
+                ? __tmIsTaskCheckinChecked(task, options.scheduledDate)
+                : __tmIsCalendarTaskDoneSync(task);
+        }
         return Object.prototype.hasOwnProperty.call(options || {}, 'unknownValue') ? options.unknownValue : false;
     };
 

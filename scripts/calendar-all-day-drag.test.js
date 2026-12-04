@@ -81,7 +81,8 @@ function verifyUnchangedDrop(side, sourceType, allDay, staleTimedPreview, dayDel
         surface, prototypeSurface: surface,
         getCalendarEventById: () => eventApi, getSidePrototypeEvent: () => eventApi,
         getCalendarView: () => ({ type: 'timeGridWeek' }),
-        isRollupTaskDateDrag: vm.runInNewContext(`(${readFunction('isRollupTaskDateDrag')})`),
+        isScheduleOnlyTaskDateDrag: vm.runInNewContext(`(${readFunction('isScheduleOnlyTaskDateDrag')})`),
+        filterTaskDateTimedDrop: (_event, hit) => hit,
         getSettings: () => ({}),
         protoSafeDate: value => new Date(value), protoEventEnd: event => event.end,
         protoDayStart: value => { const date = new Date(value); date.setHours(0, 0, 0, 0); return date; },
@@ -145,14 +146,14 @@ function verifyTimedHitGeometry() {
 }
 
 async function verifyRollupScheduling() {
-    const isRollup = vm.runInNewContext(`(${readFunction('isRollupTaskDateDrag')})`);
+    const canSchedule = vm.runInNewContext(`(${readFunction('isScheduleOnlyTaskDateDrag')})`);
     const event = { id: 'parent', title: '在线监控铭牌ECN', editable: false, allDay: true,
         start: new Date(2026, 9, 20), end: new Date(2026, 9, 25),
         extendedProps: { __tmSource: 'taskdate', __tmTaskId: 'parent', __tmTaskDateRollup: true } };
-    assert.equal(isRollup(event), true);
+    assert.equal(canSchedule(event), true);
     for (const patch of [{ __tmSource: 'schedule' }, { __tmTaskDateRollup: false },
         { __tmTaskDateReadOnly: true }, { __tmCheckin: true }, { __tmTaskId: '' }]) {
-        assert.equal(isRollup({ ...event, extendedProps: { ...event.extendedProps, ...patch } }), false,
+        assert.equal(canSchedule({ ...event, extendedProps: { ...event.extendedProps, ...patch } }), false,
             'the scheduling exception must not enable other protected event kinds');
     }
     const notices = [], scheduled = [];
@@ -163,8 +164,8 @@ async function verifyRollupScheduling() {
         addTaskSchedule: async item => { scheduled.push(item); return item; },
         toast: (message, level) => notices.push(level),
     });
-    vm.runInContext([readFunction('createScheduleFromTaskDateDrop'), readFunction('createScheduleFromRollupTaskDateDrop')].join('\n'), context);
-    await context.createScheduleFromRollupTaskDateDrop(event, new Date(2026, 9, 22, 9), new Date(2026, 9, 22, 10));
+    vm.runInContext([readFunction('createScheduleFromTaskDateDrop'), readFunction('createScheduleFromProtectedTaskDateDrop')].join('\n'), context);
+    await context.createScheduleFromProtectedTaskDateDrop(event, new Date(2026, 9, 22, 9), new Date(2026, 9, 22, 10));
     assert.equal(scheduled.length, 1);
     assert.equal(scheduled[0].taskId, 'parent');
     assert.equal(scheduled[0].allDay, false);
@@ -174,6 +175,14 @@ async function verifyRollupScheduling() {
     assert.equal(event.start.getDate(), 20);
     assert.equal(event.end.getDate(), 25);
     assert.deepEqual(notices, ['success']);
+
+    const checkin = { ...event, extendedProps: {
+        __tmSource: 'taskdate', __tmTaskId: 'habit', __tmCheckin: true, __tmCheckinDate: '2026-10-22',
+    } };
+    assert.equal(canSchedule(checkin), true);
+    await context.createScheduleFromProtectedTaskDateDrop(checkin, new Date(2026, 9, 22, 9), new Date(2026, 9, 22, 10));
+    assert.equal(scheduled[1].taskId, 'habit');
+    assert.equal(scheduled[1].taskCheckinDate, '2026-10-22');
 }
 
 async function main() {

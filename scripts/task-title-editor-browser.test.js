@@ -67,6 +67,7 @@ async function main() {
             window.open=(href,target,features)=>{openedUrls.push({href,target,features});return null;};
             ${between(navigationSource, '    function __tmOpenTaskTitleLink(', '    function __tmBuildTaskAttachmentThumbHtml(')}
         ` });
+        await page.addScriptTag({ path: path.join(root, 'src/task-horizon/main/09-task-field-schema.js') });
         const indexCodec = ['__tmBuildTaskIndexBlockEntry', '__tmRestoreTaskIndexBlockEntry'].map(name => {
             const start=storesSource.indexOf(`    function ${name}(`);
             const end=storesSource.indexOf('\n    }',start)+6;
@@ -151,6 +152,41 @@ async function main() {
             ${diff}
             window.readDiff=nextContent=>buildDetailDiff(harness.task,{nextContent,nextStatus:'',nextPriority:'',nextPinned:false,nextStart:'',nextEnd:'',nextDuration:'',nextTomatoEstimateCount:'',nextRemark:'',nextCustomFieldTextValues:{}});
         ` });
+        // SiYuan's window listener cancels native Select All on targets other than input/textarea.
+        const selectAllKey = await page.evaluate(() => {
+            const isMac = /mac/i.test(navigator.platform);
+            window.selectAllHost = new AbortController();
+            window.addEventListener('keydown', event => {
+                const primaryModifier = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+                if (primaryModifier && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a'
+                    && !['INPUT', 'TEXTAREA'].includes(event.target.tagName)) {
+                    event.preventDefault();
+                }
+            }, { signal: window.selectAllHost.signal });
+            return isMac ? 'Meta+a' : 'Control+a';
+        });
+        const titleEditor = page.locator('[data-tm-title-editor]');
+        for (const [method, title, displayTitle] of [
+            ['create', '\u80cc\u5355\u8bcd', '\u80cc\u5355\u8bcd'],
+            ['createSubtask', 'Start [Link](https://example.invalid) End', 'Start Link End'],
+        ]) {
+            await page.evaluate(({ method, title }) => harness[method](title), { method, title });
+            await titleEditor.focus();
+            await titleEditor.evaluate(el => getSelection().collapse(el, el.childNodes.length));
+            await page.keyboard.press(selectAllKey);
+            const selection = await titleEditor.evaluate(el => ({
+                text: getSelection().toString(),
+                withinTitle: el.contains(getSelection().anchorNode) && el.contains(getSelection().focusNode),
+                saves: harness.requests.length,
+            }));
+            assert.deepEqual(selection, { text: displayTitle, withinTitle: true, saves: 0 }, method + ' selects only the title');
+            await page.keyboard.insertText('Replacement');
+            assert.equal(await titleEditor.textContent(), 'Replacement');
+            await page.keyboard.press(selectAllKey.replace('+a', '+z'));
+            assert.equal(await titleEditor.evaluate(el => el.value), title, 'native undo restores title source');
+        }
+        await page.evaluate(() => window.selectAllHost.abort());
+        console.log('native Select All, replacement and undo in task detail titles passed');
         const id = '20260101000000-abcdefg';
         const samples = [
             '开始 [文档](https://example.invalid/a(b)?a=1&b=2 "提示") 结束',

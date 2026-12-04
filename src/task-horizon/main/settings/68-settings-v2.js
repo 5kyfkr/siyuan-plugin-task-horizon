@@ -383,7 +383,7 @@
         'calendarInitialViewDesktop', 'calendarInitialViewMobile', 'calendarFirstDay',
         'calendar3DayTodayPosition', 'calendarSidebarDefaultPage', 'calendarHourSlotHeightMode',
         'calendarMonthMinVisibleEvents', 'calendarHolidayFetchMode', 'calendarIndependentScheduleTaskCreateMode',
-        'calendarNewScheduleMaxDurationMin', 'calendarQuickAddScheduleTimeMode',
+        'calendarNewScheduleMaxDurationMin', 'calendarQuickAddScheduleTimeMode', 'calendarNewScheduleCompletionMode',
         'calendarTomatoColorMode', 'calendarTomatoDisplayMode', 'calendarTaskDateColorMode', 'calendarScheduleReminderDefaultMode',
         'calendarIcsProvider',
     ]);

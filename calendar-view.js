@@ -7345,7 +7345,7 @@
             const eventId = getCalendarEventIdFromElement(eventEl);
             const eventApi = getCalendarEventById(activeCalendar, eventId)
                 || getCalendarEvents(activeCalendar).find((item) => String(item?.id || '').trim() === eventId);
-            if (!eventApi || (eventApi.editable === false && !isRollupTaskDateDrag(eventApi)) || eventApi.allDay !== true) return;
+            if (!eventApi || (eventApi.editable === false && !isScheduleOnlyTaskDateDrag(eventApi)) || eventApi.allDay !== true) return;
             pointerId = event.pointerId;
             handlers.pointerdown(event);
         };
@@ -9893,6 +9893,7 @@
             hideScheduledTaskDatesInAllDay: readStoredBool('tm_calendar_hide_scheduled_task_dates_in_all_day', typeof s.calendarHideScheduledTaskDatesInAllDay === 'boolean' ? !!s.calendarHideScheduledTaskDatesInAllDay : undefined),
             showCompletedAllDaySchedules: readStoredBool('tm_calendar_show_completed_all_day_schedules', typeof s.calendarShowCompletedAllDaySchedules === 'boolean' ? !!s.calendarShowCompletedAllDaySchedules : true),
             newScheduleMaxDurationMin: normalizeNewScheduleMaxDuration(s.calendarNewScheduleMaxDurationMin),
+            newScheduleCompletionMode: s.calendarNewScheduleCompletionMode === 'independent' ? 'independent' : 'linked',
             createTaskForIndependentSchedule: readStoredBool('tm_calendar_create_task_for_independent_schedule', typeof s.calendarCreateTaskForIndependentSchedule === 'boolean' ? !!s.calendarCreateTaskForIndependentSchedule : false),
             independentScheduleTaskLocation: independentScheduleTaskLocation0,
             quickAddScheduleTimeMode: quickAddScheduleTimeMode0,
@@ -14303,18 +14304,24 @@
     function getCalendarTaskCompletionMode(taskId) {
         const id = String(taskId || '').trim();
         const store = state.settingsStore || state.sideDay?.settingsStore;
-        // Linking is the default. The map stores explicit per-task overrides,
-        // so older settings without this field keep the linked behavior.
+        // Only legacy schedules read the task-level completion mode.
         return store?.data?.calendarTaskCompletionModes?.[id] === 'independent'
             ? 'independent'
             : 'linked';
     }
 
+    function getScheduleCompletionTaskId(item) {
+        if (isVirtualRecurringTaskScheduleItem(item) || isTaskDateRecurringExceptionScheduleItem(item)) return '';
+        return getScheduleLinkedTaskId(item) || getScheduleLinkedBlockId(item);
+    }
+
     function isScheduleCompletionIndependent(item) {
-        const taskId = getScheduleLinkedTaskId(item) || getScheduleLinkedBlockId(item);
-        return !!taskId && !isVirtualRecurringTaskScheduleItem(item)
-            && !isTaskDateRecurringExceptionScheduleItem(item)
-            && getCalendarTaskCompletionMode(taskId) === 'independent';
+        const taskId = getScheduleCompletionTaskId(item);
+        return !!taskId && (item.completionMode ?? getCalendarTaskCompletionMode(taskId)) === 'independent';
+    }
+
+    function initializeNewScheduleCompletionMode(item) {
+        if (getScheduleCompletionTaskId(item)) item.completionMode = getSettings().newScheduleCompletionMode;
     }
 
     function getScheduleSingleCompletionDone(item) {
@@ -14324,46 +14331,35 @@
             : isTaskDateRecurringExceptionDone(item);
     }
 
-    async function setCalendarTaskCompletionMode(taskId, linked) {
+    function setCalendarTaskCompletionMode(taskId, linked) {
         const id = String(taskId || '').trim();
-        if (!id) return;
+        if (!id) return Promise.resolve();
         const mode = linked ? 'linked' : 'independent';
-        if (getCalendarTaskCompletionMode(id) === mode) return;
-        const store = state.settingsStore || state.sideDay?.settingsStore;
-        if (!store?.data || typeof store.save !== 'function') throw new Error(__tmT("calendar.calendarSettingsAreNotReadyYet"));
-        const previous = store.data.calendarTaskCompletionModes;
-        const next = { ...previous, [id]: mode };
-        store.data.calendarTaskCompletionModes = next;
-        try {
-            await store.save();
-        } catch (error) {
-            if (store.data.calendarTaskCompletionModes === next) store.data.calendarTaskCompletionModes = previous;
-            throw error;
-        }
-        // Update already mounted calendar events immediately. The source
-        // refetch below is still needed for off-screen occurrences, but the
-        // visible cards should switch style without remounting the plugin.
-        try {
+        return withScheduleCompletionMutation(async () => {
             const schedules = await loadScheduleAll();
-            const patchedIds = new Set();
-            for (const item of (Array.isArray(schedules) ? schedules : [])) {
-                const linkedIds = [getScheduleLinkedTaskId(item), getScheduleLinkedBlockId(item)]
-                    .map((value) => String(value || '').trim())
-                    .filter(Boolean);
-                if (!linkedIds.includes(id) || patchedIds.has(String(item?.id || '').trim())) continue;
-                patchedIds.add(String(item?.id || '').trim());
-                if (typeof __tmPatchVisibleSingleScheduleInPlace === 'function') {
-                    __tmPatchVisibleSingleScheduleInPlace(item, 'upsert');
-                }
+            const changed = [];
+            const next = schedules.map((item) => {
+                if (getScheduleCompletionTaskId(item) !== id || isScheduleCompletionIndependent(item) === !linked) return item;
+                const updated = { ...item, completionMode: mode };
+                changed.push(updated);
+                return updated;
+            });
+            if (!changed.length) return;
+            await saveScheduleAll(next, {
+                reason: 'schedule-completion-mode',
+                op: 'update',
+                scheduleIds: changed.map((item) => item.id),
+                skipDeviceSync: true,
+            });
+            for (const item of changed) {
+                try { __tmPatchVisibleSingleScheduleInPlace(item, 'upsert'); } catch (e) {}
             }
-        } catch (e) {}
-        try { state.queuePrototypeSurfaceRender?.({ taskDoneChanged: true }); } catch (e) {}
-        // Rebuild every schedule for this task, including other dates and the
-        // side calendar. Completion records remain untouched when modes change.
-        refetchAllCalendars({ reason: 'schedule-completion-mode', hard: true, flushTaskPanel: false });
+            try { state.queuePrototypeSurfaceRender?.({ taskDoneChanged: true }); } catch (e) {}
+            refetchAllCalendars({ reason: 'schedule-completion-mode', hard: true, flushTaskPanel: false });
+        });
     }
 
-    function bindScheduleCompletionControl(host, resolveTaskId) {
+    function bindScheduleCompletionControl(host, resolveTaskId, scheduleId) {
         const row = host.querySelector('[data-tm-schedule-completion]');
         if (!row) return { sync() {}, async save() {} };
         row.innerHTML = `<label class="tm-calendar-completion-toggle"><span>${__tmT("calendar.linkWithTaskCompletion")}</span><input class="b3-switch fn__flex-center" type="checkbox" data-tm-schedule-completion-linked aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.linkWithTaskCompletion")}"></label><small>${__tmT("calendar.appliesToAllLinkedSchedulesOfThisTask")}</small>`;
@@ -14372,12 +14368,18 @@
         let dirty = false;
         const sync = () => {
             const id = String(resolveTaskId() || '').trim();
-            row.hidden = !id;
-            input.disabled = !id;
+            const item = state.scheduleCache.list?.find((entry) => String(entry?.id || '') === scheduleId);
+            const canBatchEdit = !!id && !!scheduleId && (!item || !!getScheduleCompletionTaskId(item));
+            row.hidden = !canBatchEdit;
+            input.disabled = !canBatchEdit;
             if (id !== boundId) {
                 boundId = id;
                 dirty = false;
-                input.checked = getCalendarTaskCompletionMode(id) === 'linked';
+            }
+            if (!dirty && canBatchEdit) {
+                input.checked = item && getScheduleCompletionTaskId(item) === id
+                    ? !isScheduleCompletionIndependent(item)
+                    : getCalendarTaskCompletionMode(id) === 'linked';
             }
         };
         input.addEventListener('change', () => { dirty = true; });
@@ -14386,7 +14388,7 @@
             sync,
             async save() {
                 sync();
-                if (!dirty || !boundId) return;
+                if (!dirty || input.disabled) return;
                 await setCalendarTaskCompletionMode(boundId, input.checked);
                 dirty = false;
             },
@@ -17844,6 +17846,8 @@
             item.detachedCompletedAt = String(base.detachedCompletedAt || base.repeatHistoryCompletedAt || '').trim();
             item.repeatHistoryCompletedAt = item.detachedCompletedAt;
         }
+        if (taskId && base.taskCheckinDate) item.taskCheckinDate = String(base.taskCheckinDate);
+        initializeNewScheduleCompletionMode(item);
         list.push(item);
         await saveScheduleAll(list, {
             reason: 'add-task-schedule',
@@ -19490,16 +19494,22 @@
         try { return isCalendarTaskRecurringSnapshot(getCalendarTaskSnapshotById(taskId)); } catch (e) { return false; }
     }
 
+    function getCalendarEventCheckinDate(ext) {
+        if (ext?.__tmCheckin === true) return String(ext.__tmCheckinDate || '').trim();
+        if (!ext?.__tmScheduleCheckinDate || !isTaskLinkedScheduleEventExt(ext)) return '';
+        return ext.__tmScheduleCheckinDate;
+    }
+
     function resolveCalendarEventDoneState(ext, options = {}) {
         const source = String(ext?.__tmSource || '').trim();
         if (source === 'reminder') return ext?.__tmReminderDone === true;
         if (!(source === 'taskdate' || source === 'schedule')) return false;
-        if (ext?.__tmCheckin === true) {
+        const checkinDate = getCalendarEventCheckinDate(ext);
+        if (checkinDate) {
             const tid = String(ext?.__tmTaskId || ext?.__tmBlockId || '').trim();
-            const day = String(ext?.__tmCheckinDate || '').trim();
             try {
-                const task = getCalendarTaskSnapshotById(tid);
-                if (task && typeof __tmIsTaskCheckinChecked === 'function') return __tmIsTaskCheckinChecked(task, day);
+                const done = window.tmIsTaskDone?.(tid, { scheduledDate: checkinDate, unknownValue: null });
+                if (typeof done === 'boolean') return done;
             } catch (e) {}
             return ext?.__tmTaskDone === true;
         }
@@ -19602,14 +19612,21 @@
         // after stopPropagation. Claim it before any asynchronous write.
         if (opt.jsEvent?.__tmCalendarCheckboxHandled === true) return false;
         if (opt.jsEvent) opt.jsEvent.__tmCalendarCheckboxHandled = true;
-        if (ext?.__tmCheckin === true) {
-            const day = String(ext?.__tmCheckinDate || '').trim();
-            if (!tid || typeof window.tmSetTaskCheckin !== 'function') throw new Error(__tmT("calendar.checkInApiIsNotAvailable"));
+        const checkinDate = getCalendarEventCheckinDate(ext);
+        if (checkinDate) {
             try {
-                await window.tmSetTaskCheckin(tid, day, nextDone, { source: 'calendar-checkin', refresh: false });
+                if (!tid || typeof window.tmSetTaskCheckin !== 'function') throw new Error(__tmT("calendar.checkInApiIsNotAvailable"));
+                const saved = await window.tmSetTaskCheckin(tid, checkinDate, nextDone, { source: 'calendar-checkin', refresh: false });
+                if (saved === false) throw new Error(__tmT("calendar.taskCompletionStatusWasNotSaved"));
                 ext.__tmTaskDone = nextDone;
                 applyTaskDoneVisual(wrapEl, titleText, nextDone);
-                collectCalendarsForTaskSync().forEach((cal) => queueTaskDateCalendarRender(cal));
+                collectCalendarsForTaskSync().forEach((cal) => {
+                    findCalendarEventsByTaskId(cal, tid).forEach((eventApi) => {
+                        const other = eventApi.extendedProps;
+                        if (getCalendarEventCheckinDate(other) === checkinDate) other.__tmTaskDone = nextDone;
+                    });
+                    queueTaskDateCalendarRender(cal);
+                });
                 return true;
             } catch (e) {
                 cb.checked = !nextDone;
@@ -21920,7 +21937,7 @@
                         const id = String(eventEl.getAttribute('data-tm-proto-event') || '').trim();
                         const activeCalendar = state.sideDay?.calendar || cal;
                         const eventApi = getSidePrototypeEvent(activeCalendar, id);
-                        if (!eventApi || (eventApi.editable === false && !isRollupTaskDateDrag(eventApi))) {
+                        if (!eventApi || (eventApi.editable === false && !isScheduleOnlyTaskDateDrag(eventApi))) {
                             return;
                         }
                         // Selected span text can start a native text drag and
@@ -22057,7 +22074,7 @@
                             const activeCalendar = state.sideDay?.calendar || cal;
                             const eventApi = getSidePrototypeEvent(activeCalendar, drag.id);
                             if (eventApi && eventApi.allDay === true && !drag.edge) {
-                                const timedDrop = resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY);
+                                const timedDrop = filterTaskDateTimedDrop(eventApi, resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY));
                                 if (timedDrop?.start) {
                                     const ext = eventApi.extendedProps || {};
                                     let durationMin = Number(ext.__tmDurationMin);
@@ -22233,7 +22250,7 @@
                             ? new Date(drag.originEnd.getTime())
                             : (resolveSharedPrototypeEventEnd(eventApi) || new Date(oldStart.getTime() + 30 * 60000));
                         const timedDrop = eventApi.allDay === true && !drag.edge
-                            ? resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY)
+                            ? filterTaskDateTimedDrop(eventApi, resolveSidePrototypeTimedDropAtPoint(event.clientX, event.clientY))
                             : null;
                         const oldDurationMin = Math.max(30, Math.round((oldEnd - oldStart) / 60000 / 15) * 15);
                         if (drag.timedScheduleResize && sidePrototypeDragScrollSnapshot) {
@@ -22287,10 +22304,10 @@
                                 nextEnd = new Date(nextStart.getTime() + 30 * 60000);
                             }
                         }
-                        if (isRollupTaskDateDrag(eventApi)) {
+                        if (isScheduleOnlyTaskDateDrag(eventApi)) {
                             restoreSidePrototypeDragPreview(drag);
                             finishSidePrototypeDragScroll(surface);
-                            if (timedDrop) void createScheduleFromRollupTaskDateDrop(eventApi, nextStart, nextEnd);
+                            if (timedDrop) void createScheduleFromProtectedTaskDateDrop(eventApi, nextStart, nextEnd);
                             return;
                         }
                         if (!timedDrop && nextStart.getTime() === oldStart.getTime() && nextEnd.getTime() === oldEnd.getTime()) {
@@ -23732,6 +23749,7 @@
                         __tmOccurrenceOrdinal: Number(occurrence?.ordinal) || 1,
                         __tmScheduleOccurrenceDone: occurrenceDone,
                         __tmScheduleCompletionIndependent: completionIndependent,
+                        __tmScheduleCheckinDate: repeatType === 'none' && !isDetachedScheduleOccurrence ? String(it?.taskCheckinDate || '').trim() : '',
                         __tmDetachedTaskOccurrence: isDetachedTaskOccurrence,
                         __tmDetachedScheduleOccurrence: isDetachedScheduleOccurrence,
                         __tmLinkedAllDayTaskSchedule: isLinkedAllDayTaskSchedule,
@@ -23862,6 +23880,7 @@
             '__tmOccurrenceStartMs',
             '__tmScheduleOccurrenceDone',
             '__tmScheduleCompletionIndependent',
+            '__tmScheduleCheckinDate',
             '__tmDetachedTaskOccurrence',
             '__tmDetachedScheduleOccurrence',
             '__tmLinkedAllDayTaskSchedule',
@@ -26165,19 +26184,23 @@
         return repeatRule ? { ...patch, saved: true, recurring: true, scope: 'all' } : patch;
     }
 
-    function isRollupTaskDateDrag(eventApi) {
+    function isScheduleOnlyTaskDateDrag(eventApi) {
         const ext = eventApi?.extendedProps || {};
         return eventApi?.allDay === true
             && ext.__tmSource === 'taskdate'
-            && ext.__tmTaskDateRollup === true
             && ext.__tmTaskDateReadOnly !== true
-            && ext.__tmCheckin !== true
-            && !!String(ext.__tmTaskId || '').trim();
+            && !!String(ext.__tmTaskId || '').trim()
+            && (ext.__tmCheckin === true ? !!ext.__tmCheckinDate : ext.__tmTaskDateRollup === true);
     }
 
-    async function createScheduleFromRollupTaskDateDrop(eventApi, start, end) {
-        // A rollup date is derived from child tasks. Schedule a separate timed
-        // projection without changing the protected event in the calendar store.
+    function filterTaskDateTimedDrop(eventApi, hit) {
+        const ext = eventApi?.extendedProps;
+        if (hit?.start && ext?.__tmCheckin === true && formatDateKey(hit.start) !== ext.__tmCheckinDate) return null;
+        return hit;
+    }
+
+    async function createScheduleFromProtectedTaskDateDrop(eventApi, start, end) {
+        // A derived date stays in the all-day lane while the timed schedule is created.
         const event = Object.create(eventApi, {
             start: { value: new Date(start.getTime()), enumerable: true },
             end: { value: new Date(end.getTime()), enumerable: true },
@@ -26237,6 +26260,7 @@
             durationMin,
             durationExplicit: true,
             allDay: false,
+            taskCheckinDate: ext.__tmCheckin === true ? ext.__tmCheckinDate : '',
         });
         try { arg?.revert?.(); } catch (e) {}
         return item;
@@ -29282,7 +29306,7 @@
         `;
         document.body.appendChild(modal);
         state.modalEl = modal;
-        const completionControl = bindScheduleCompletionControl(modal, () => linkedTaskIdDraft || linkedBlockIdDraft);
+        const completionControl = bindScheduleCompletionControl(modal, () => linkedTaskIdDraft || linkedBlockIdDraft, scheduleId);
         if (!isEdit && !taskDateEditor) {
             const titleField = modal.querySelector('[data-tm-cal-field="title"]');
             if (titleField instanceof HTMLInputElement || titleField instanceof HTMLTextAreaElement) {
@@ -30104,6 +30128,7 @@
                     delete item.linkedDocId;
                     delete item.linked_doc_id;
                 }
+                if (!isEdit && idx < 0) initializeNewScheduleCompletionMode(item);
                 const isRecurringEdit = idx >= 0 && normalizeScheduleRepeatType(getScheduleRepeatType(prevItem)) !== 'none';
                 let mutationResult = null;
                 if (isRecurringEdit) {
@@ -33272,7 +33297,8 @@
                 const eventId = getCalendarEventIdFromElement(eventEl);
                 const activeCalendar = state.calendar || calendar;
                 const eventApi = getCalendarEventById(activeCalendar, eventId);
-                if (!eventApi || (eventApi.editable === false && !isRollupTaskDateDrag(eventApi))) return;
+                if (!eventApi || (eventApi.editable === false && !isScheduleOnlyTaskDateDrag(eventApi))) return;
+                if (eventApi.extendedProps?.__tmCheckin === true && !isTimeGridViewType(getCalendarView(activeCalendar)?.type)) return;
                 if (event.pointerType === 'mouse' && eventEl.classList.contains('tm-proto-span-bar')) event.preventDefault();
                 const resizeHandle = target?.closest?.('[data-tm-proto-resize]');
                 const resizeEdge = String(resizeHandle?.getAttribute?.('data-tm-proto-resize') || '').trim();
@@ -33468,7 +33494,7 @@
                                 const targetDay = targetDayKey
                                     ? protoDayStart(new Date(`${targetDayKey}T00:00:00`))
                                     : null;
-                                const preview = getPrototypeAllDayDragDates(drag, eventApi, isRollupTaskDateDrag(eventApi) ? drag.originStart : targetDay);
+                                const preview = getPrototypeAllDayDragDates(drag, eventApi, isScheduleOnlyTaskDateDrag(eventApi) ? drag.originStart : targetDay);
                                 if (preview) {
                                     const previewKey = `${drag.id}|allday|${preview.start.getTime()}|${preview.end.getTime()}`;
                                     const previewDiffersFromOrigin = preview.start.getTime() !== drag.originStart.getTime()
@@ -33488,7 +33514,7 @@
                                 return;
                             }
                             const timedDrop = !drag.resizeEdge && !allDayCell
-                                ? resolvePrototypeTimedDropAtPoint(event.clientX, event.clientY)
+                                ? filterTaskDateTimedDrop(eventApi, resolvePrototypeTimedDropAtPoint(event.clientX, event.clientY))
                                 : null;
                             if (timedDrop?.start && !isMonthCell) {
                                 const ext = eventApi.extendedProps || {};
@@ -33817,7 +33843,7 @@
                     }
                     const timedDrop = eventApi.allDay === true && !drag.resizeEdge
                         && !resolvePrototypeAllDayCellAtPoint(drag, event.clientX, event.clientY)
-                        ? resolvePrototypeTimedDropAtPoint(event.clientX, event.clientY)
+                        ? filterTaskDateTimedDrop(eventApi, resolvePrototypeTimedDropAtPoint(event.clientX, event.clientY))
                         : null;
                     if (eventApi.allDay === true && !drag.resizeEdge && !timedDrop && drag.previewMode === 'timed') {
                         // A pointerup can arrive before the final move frame
@@ -33906,12 +33932,12 @@
                         restorePrototypeDragPreview(drag);
                         return;
                     }
-                    if (isRollupTaskDateDrag(eventApi)) {
+                    if (isScheduleOnlyTaskDateDrag(eventApi)) {
                         prototypeSuppressClickUntil = Date.now() + 650;
                         prototypeSuppressClickEventId = drag.id;
                         try { event.preventDefault(); event.stopPropagation(); } catch (e) {}
                         restorePrototypeDragPreview(drag);
-                        if (timedDrop) void createScheduleFromRollupTaskDateDrop(eventApi, nextStart, nextEnd);
+                        if (timedDrop) void createScheduleFromProtectedTaskDateDrop(eventApi, nextStart, nextEnd);
                         return;
                     }
                     if (String(eventApi?.extendedProps?.__tmSource || '').trim() === 'taskdate' && meta.allDay === true) {
@@ -37626,7 +37652,7 @@
                     syncTitleFieldHeight();
                 }
                 pop.querySelector('[data-tm-proto-edit-field="note"]')?.addEventListener('input', () => { noteTouched = true; scheduleNote = String(pop.querySelector('[data-tm-proto-edit-field="note"]')?.value || ''); });
-                completionControl = bindScheduleCompletionControl(pop, () => linkedTaskId || linkedBlockId);
+                completionControl = bindScheduleCompletionControl(pop, () => linkedTaskId || linkedBlockId, isNew ? '' : scheduleId);
                 try { ensureInlineRepeatControls(); } catch (e) {}
                 bind();
                 try { syncInlineRepeatControls(); } catch (e) {}
@@ -38041,6 +38067,7 @@
                             delete nextItem.customColor;
                         }
                         if (taskIdKeep || blockIdKeep) { delete nextItem.note; if (linkedDocId) nextItem.docId = linkedDocId; } else { delete nextItem.docId; delete nextItem.rootId; delete nextItem.root_id; delete nextItem.linkedDocId; delete nextItem.linked_doc_id; }
+                        if (isNew) initializeNewScheduleCompletionMode(nextItem);
                         let mutation = null;
                         if (!isNew && normalizeScheduleRepeatType(getScheduleRepeatType(previous)) !== 'none') {
                             const scope = await showScheduleRecurringEditScopeDialog({ message: __tmT("calendar.thisIsARecurringScheduleApplyThisSaveTo") });
@@ -43712,6 +43739,13 @@
                         </div>
                     </div>` : ''}
                     <div class="tm-calendar-settings-row">
+                        <div class="tm-calendar-settings-label">${__tmT("calendar.newLinkedScheduleCompletionMode")}<div class="tm-calendar-settings-label-desc">${__tmT("calendar.newLinkedScheduleCompletionModeDescription")}</div></div>
+                        <select class="tm-calendar-settings-select" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.newLinkedScheduleCompletionMode")}" aria-description="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.newLinkedScheduleCompletionModeDescription")}" data-tm-cal-setting="calendarNewScheduleCompletionMode">
+                            <option value="linked" ${s.newScheduleCompletionMode === 'linked' ? 'selected' : ''}>${__tmT("calendar.completionModeLinked")}</option>
+                            <option value="independent" ${s.newScheduleCompletionMode === 'independent' ? 'selected' : ''}>${__tmT("calendar.completionModeIndependent")}</option>
+                        </select>
+                    </div>
+                    <div class="tm-calendar-settings-row">
                         <div class="tm-calendar-settings-label">${__tmT("calendar.linkBottomBarPomodoro")}<div class="tm-calendar-settings-label-desc">${__tmT("calendar.readsFocusBreakIdleAndTaskReminderRecordsFrom")}</div>
                         </div>
                         <input class="b3-switch fn__flex-center" type="checkbox" data-tm-cal-setting="calendarLinkDockTomato" ${s.linkDockTomato ? 'checked' : ''}>
@@ -44010,6 +44044,8 @@
                 const allowed = new Set([60, 120, 180, 240]);
                 const num = Number(el.value);
                 store.data[key] = allowed.has(num) ? num : 60;
+            } else if (key === 'calendarNewScheduleCompletionMode') {
+                store.data[key] = el.value === 'independent' ? 'independent' : 'linked';
             } else if (key === 'calendarIndependentScheduleTaskCreateMode') {
                 const mode = String(el.value || '').trim();
                 const current = String(store.data.calendarIndependentScheduleTaskLocation || '').trim();
@@ -44171,8 +44207,8 @@
                         || key === 'calendarAllDayReminderTime') {
                         markCalendarSubscriptionDirty(`settings:${key}`);
                     }
-                } else if (key === 'calendarScheduleDatesFollowSchedule') {
-                    // No visual refresh is required; the flag affects subsequent schedule mutations.
+                } else if (key === 'calendarScheduleDatesFollowSchedule' || key === 'calendarNewScheduleCompletionMode') {
+                    // These settings are read by subsequent schedule mutations.
                 } else if (key === 'calendarCreateTaskForIndependentSchedule'
                     || key === 'calendarIndependentScheduleTaskLocation'
                     || key === 'calendarIndependentScheduleTaskCreateMode') {

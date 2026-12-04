@@ -168,6 +168,7 @@
         'calendarScheduleFollowDocColor',
         'calendar3DayTodayPosition',
         'calendarNewScheduleMaxDurationMin',
+        'calendarNewScheduleCompletionMode',
         'calendarCreateTaskForIndependentSchedule',
         'calendarIndependentScheduleTaskLocation',
         'calendarQuickAddScheduleTimeMode',

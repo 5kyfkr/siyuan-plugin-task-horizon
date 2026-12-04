@@ -6,6 +6,25 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.2
+
+**Calendar**
+
+- Set the **Completion mode for new linked schedules** in Calendar settings. Choose **Link with task** (the default) or **Complete independently** to check off a schedule on its own.
+- Fix creating a linked schedule by dragging a planned check-in to a time slot on the same day. When completion is linked, checking off the schedule updates that day's check-in.
+- Fix occasional schedule loss when adding a schedule and stale calendar scripts after a plugin reload.
+
+**Settings**
+
+- Fix occasional settings loss when a reload fails to read the settings file.
+
+**Task details**
+
+- Fix Ctrl+A and Cmd+A in task and subtask title editors.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.1
 
 **Remote kernel**
@@ -24,9 +43,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Document pickers**
 - Show document icons when creating tasks, searching documents, configuring document groups and document weights, or changing a task's document.
 - Fix document-tree disclosure arrows, checkboxes, and indentation under theme overrides.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.0
 

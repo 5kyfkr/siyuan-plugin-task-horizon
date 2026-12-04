@@ -798,6 +798,15 @@ async function checkRecommendedRules(page) {
         await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).calendarFirstDay === 0);
         assert.equal(await page.locator('[data-tm-cal-setting="calendarVisibleStartTime"]').getAttribute('hidden'), null, 'long time scale stays native');
         await page.evaluate(() => tmOpenSettingsV3Subpage('c-content'));
+        const completionChoices = page.getByRole('radiogroup', { name: '新建关联日程的完成方式', exact: true });
+        assert.equal(await completionChoices.locator('[aria-checked="true"]').textContent(), '与任务联动');
+        const completionDescription = page.getByText('仅对之后新建的关联日程生效，已有日程保持原有设置。', { exact: false });
+        assert.equal(await completionDescription.isVisible(), true);
+        await completionChoices.getByRole('radio', { name: '单独完成', exact: true }).click();
+        await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).calendarNewScheduleCompletionMode === 'independent');
+        await page.evaluate(() => tmOpenSettingsV3Subpage('c-cal'));
+        await page.evaluate(() => tmOpenSettingsV3Subpage('c-content'));
+        assert.equal(await completionChoices.locator('[aria-checked="true"]').textContent(), '单独完成');
         const holidayChoices = page.getByRole('radiogroup', { name: '官方节假日获取方式', exact: true });
         assert.equal(await holidayChoices.getByRole('radio').count(), 2, 'holiday fetching uses two segmented choices');
         assert.match(await holidayChoices.getAttribute('aria-description'), /自动获取：.*离线时使用已有数据。手动获取：.*只有点击「更新今年和明年节假日」才会联网/);

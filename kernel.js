@@ -9857,7 +9857,7 @@
         if (operation === 'delete' && changedIDs.length) {
             const removed = new Set(changedIDs);
             next = current.filter((item) => !removed.has(text(item.id)));
-        } else if ((operation === 'create' || operation === 'update') && changedIDs.length) {
+        } else if ((operation === 'add' || operation === 'create' || operation === 'update') && changedIDs.length) {
             const changed = new Set(changedIDs);
             next = current.map((item) => changed.has(text(item.id)) && incomingByID.has(text(item.id)) ? incomingByID.get(text(item.id)) : item);
             changedIDs.forEach((id) => {
@@ -9900,6 +9900,10 @@
             const list = await loadSchedules({ allowMissing: true });
             const item = normalizeSchedule(input);
             await normalizeScheduleTaskLink(item, input && input.scopeToken);
+            if (item.taskId && !item.virtualTask) {
+                const settings = await getSettings();
+                item.completionMode = settings.calendarNewScheduleCompletionMode === 'independent' ? 'independent' : 'linked';
+            }
             item.id = text(input && input.id) || token('schedule');
             if (list.some((current) => text(current.id) === item.id)) throw new DomainError(ERROR.CONFLICT, __tmT("kernel.scheduleIdAlreadyExists"));
             list.push(item);

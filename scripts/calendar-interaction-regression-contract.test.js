@@ -167,7 +167,7 @@ assert.match(
 );
 assert.match(
     source,
-    /const timedDrop = !drag\.resizeEdge && !allDayCell\s*\n\s*\? resolvePrototypeTimedDropAtPoint/,
+    /const timedDrop = !drag\.resizeEdge && !allDayCell\s*\n\s*\? filterTaskDateTimedDrop\(eventApi, resolvePrototypeTimedDropAtPoint/,
     'week all-day dragging must enter the time axis only after leaving the all-day lane',
 );
 assert.match(
