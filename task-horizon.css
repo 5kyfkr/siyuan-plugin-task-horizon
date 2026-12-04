@@ -11601,7 +11601,7 @@ select.tm-btn-secondary {
 
 /* Both appearances share column/card markup and all task interactions. */
 .tm-body.tm-body--kanban[data-kanban-appearance="classic"] {
-    border-radius: 10px;
+    border-radius: 8px;
 }
 
 .tm-body.tm-body--kanban[data-kanban-appearance="lanes"] {
@@ -12135,7 +12135,7 @@ select.tm-btn-secondary {
     box-sizing: border-box;
     min-height: calc(var(--tm-kanban-card-row-min-height) + 14px);
     padding: 6px 8px 6px 10px;
-    border-radius: 10px;
+    border-radius: 8px;
     border-color: color-mix(in srgb, var(--tm-border-color) 88%, var(--tm-secondary-text) 12%);
     background: var(--card);
     box-shadow: 0 1px 2px rgba(9, 30, 66, 0.08), 0 0.5px 0 rgba(9, 30, 66, 0.18);

@@ -8588,7 +8588,7 @@
     margin: 0;
     padding: 6px 8px 6px 10px;
     border: 1px solid color-mix(in srgb, var(--tm-border-color, var(--tm-cal-border)) 88%, var(--tm-secondary-text, var(--tm-cal-muted)) 12%);
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--card, var(--tm-cal-panel));
     box-shadow: 0 1px 2px rgba(9,30,66,.08), 0 .5px 0 rgba(9,30,66,.18);
     color: var(--card-foreground, var(--tm-cal-text));
