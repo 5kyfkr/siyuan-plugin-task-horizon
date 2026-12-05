@@ -572,7 +572,8 @@
                 </div>
                 <div class="tm-topbar-menu__preferences" role="group" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.displayAndInteraction")}">
                     ${renderToggle(__tmT("task.multiSelectMode"), !!state.multiSelectModeEnabled, 'multi-select')}
-                    ${renderToggle(__tmT("task.showCompletedTasks"), !!state.showCompletedTasks, 'show-completed')}
+                    ${!customBoardMode || __tmGetActiveCustomBoardSet(SettingsStore.data)
+                        ? renderToggle(__tmT("task.showCompletedTasks"), !!state.showCompletedTasks, 'show-completed') : ''}
                     ${renderToggle(__tmT("task.donTGroupCompletedTasks"), !!SettingsStore.data.completedTasksInlineInGroups, 'completed-inline')}
                     ${opts.showCalendarSideDock ? renderToggle(__tmT("task.calendarSidebar"), !!SettingsStore.data.calendarSideDockEnabled, 'show-calendar-side-dock') : ''}
                     ${renderToggle(__tmT("task.whiteboardOrderMode"), !!SettingsStore.data.whiteboardSequenceMode, 'whiteboard-sequence')}
@@ -719,13 +720,22 @@
         render();
     };
 
-    window.tmToggleShowCompletedTasks = async function(enabled) {
+    window.tmToggleShowCompletedTasks = async function(enabled, { documentGroup = false } = {}) {
+        const customBoardMode = state.viewMode === 'comboBoard';
+        const saveToBoard = customBoardMode && !documentGroup;
         const groupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
-        const next = (typeof enabled === 'boolean') ? enabled : !__tmGetShowCompletedTasksFromSettings();
-        __tmSetShowCompletedTasksInSettings(next, SettingsStore.data, groupId);
+        const boardSet = saveToBoard ? __tmGetActiveCustomBoardSet() : null;
+        if (saveToBoard && !boardSet) return;
+        const next = (typeof enabled === 'boolean') ? enabled
+            : !__tmGetShowCompletedTasksFromSettings(null, groupId, saveToBoard ? state.viewMode : '');
+        if (boardSet) boardSet.showCompletedTasks = next;
+        else __tmSetShowCompletedTasksInSettings(next, SettingsStore.data, groupId);
         __tmApplyCompletedVisibilityToRuntime();
         try { await SettingsStore.save(); } catch (e) {}
-        if (groupId !== (String(SettingsStore.data.currentGroupId || 'all').trim() || 'all')) return;
+        if (customBoardMode !== (state.viewMode === 'comboBoard')) return;
+        if (boardSet) {
+            if (boardSet.id !== __tmGetActiveCustomBoardSet(SettingsStore.data)?.id) return;
+        } else if (groupId !== (String(SettingsStore.data.currentGroupId || 'all').trim() || 'all')) return;
         __tmApplyCompletedVisibilityToRuntime();
         try { __tmRecomputeTaskProjection({ reason: 'show-completed-toggle' }); } catch (e) {}
         try { globalThis.__tmCalendar?.refreshTaskListState?.(); } catch (e) {}

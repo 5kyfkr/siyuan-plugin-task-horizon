@@ -641,6 +641,7 @@ context.SettingsStore.data.customBoardSets = [];
     context.SettingsStore.data.customBoardSets = [{
         id: 'set-projection',
         name: 'Projection',
+        showCompletedTasks: false,
         boards: [{ id: 'board-projection', name: 'Filtered', ruleId: 'rule-needle', scope: { mode: 'docs', docIds: ['doc-a1'] } }],
     }];
     context.SettingsStore.data.activeCustomBoardSetId = 'set-projection';
@@ -751,6 +752,8 @@ context.SettingsStore.data.customBoardSets = [];
     taskStoreDocRevisions.set('doc-b1', taskStoreGlobalRevision);
     context.state.viewMode = 'comboBoard';
     context.state.openToken = 1;
+    vm.runInContext(storeSource.slice(storeSource.indexOf('    function __tmNormalizeShowCompletedTasksByGroup('),
+        storeSource.indexOf('    function __tmNormalizeTaskDeleteMode(')), context);
     context.render = () => {};
     let cachedReloadTaskLoads = 0;
     context.loadSelectedDocuments = async () => { cachedReloadTaskLoads += 1; };

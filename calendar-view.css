@@ -8650,16 +8650,6 @@
     font-size: calc(var(--tm-font-size, 13px) - 1px);
     line-height: 1.35;
 }
-.tm-proto-list-task-title{
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-}
-.tm-proto-list-task-title > .tm-kanban-card-title-inline{
-    flex: 1 1 auto;
-    width: auto;
-}
 .tm-proto-list-task-card .tm-kanban-card-meta,
 .tm-proto-list-task-card .tm-kanban-subtask-meta{
     display: flex;
@@ -8732,11 +8722,6 @@
 }
 
 
-.tm-proto-list-subtasks .tm-badge--count{
-    min-width: 0;
-    padding: 1px 5px;
-    font-size: 10px;
-}
 .tm-proto-list-subtasks .tm-kanban-subtasks-list{
     display: flex;
     flex-direction: column;
@@ -8773,10 +8758,6 @@
 .tm-proto-list-subtasks.tm-kanban--clean{
     align-items: stretch;
 }
-.tm-proto-list-subtasks.tm-kanban--clean > .tm-kanban-subtasks-progress{
-    width: 100%;
-    align-self: stretch;
-}
 .tm-proto-list-subtasks .tm-kanban-subtasks-list{
     display: flex;
     flex-direction: column;
@@ -8786,40 +8767,6 @@
 }
 
 
-.tm-proto-list-subtasks .tm-kanban-subtasks-chevron{
-    display: grid;
-    flex: 0 0 18px;
-    width: 18px;
-    height: 18px;
-    place-items: center;
-    color: var(--tm-secondary-text, var(--tm-cal-muted));
-    transition: color .18s ease, transform .22s ease;
-}
-.tm-proto-list-subtasks .tm-kanban-subtasks-chevron::after{
-    content: '';
-    width: 6px;
-    height: 6px;
-    border-right: 1.7px solid currentColor;
-    border-bottom: 1.7px solid currentColor;
-    transform: translateY(-1px) rotate(45deg);
-    transition: transform .22s ease;
-}
-.tm-proto-list-subtasks.is-collapsed .tm-kanban-subtasks-chevron::after{
-    transform: translateY(-1px) rotate(-45deg);
-}
-.tm-proto-list-subtasks .tm-kanban-subtasks-progress{
-    height: 3px;
-    margin-top: 3px;
-    border-radius: 999px;
-    overflow: hidden;
-    background: color-mix(in srgb, var(--tm-secondary-text, var(--tm-cal-muted)) 16%, transparent);
-}
-.tm-proto-list-subtasks .tm-kanban-subtasks-progress > span{
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: color-mix(in srgb, var(--tm-primary-color, var(--tm-cal-primary)) 72%, var(--tm-secondary-text, var(--tm-cal-muted)) 28%);
-}
 .tm-proto-list-subtasks .tm-kanban-subtasks-list{
     margin: 0;
     padding-top: 5px;
@@ -8887,7 +8834,7 @@
     color: var(--tm-secondary-text, var(--tm-cal-muted));
     line-height: 18px;
 }
-.tm-proto-list-subtasks .tm-kanban-subtask-actions{
+.tm-proto-list-task-card .tm-kanban-subtask-actions{
     display: inline-flex;
     flex: 0 0 auto;
     flex-direction: row;
@@ -8896,8 +8843,7 @@
     margin-top: 0;
     margin-left: auto;
 }
-.tm-proto-list-subtasks .tm-kanban-subtask-more{
-    height: 22px;
+.tm-proto-list-task-card .tm-kanban-subtask-more{
     min-width: 24px;
     margin-top: 0;
     padding: 0 5px;
@@ -8905,11 +8851,10 @@
     border-radius: 7px;
     opacity: .68;
 }
+.tm-proto-list-task-card:hover > .tm-kanban-card-main .tm-kanban-subtask-more,
 .tm-proto-list-subtasks .tm-kanban-subtask-row:hover .tm-kanban-subtask-more,
-.tm-proto-list-subtasks .tm-kanban-subtask-more:hover,
-.tm-proto-list-subtasks .tm-kanban-subtask-more:focus-visible{
+.tm-proto-list-task-card .tm-kanban-subtask-more:focus-visible{
     opacity: 1;
-    background: color-mix(in srgb, var(--tm-header-bg, var(--tm-cal-surface)) 74%, transparent);
     color: var(--tm-text-color, var(--tm-cal-text));
 }
 .tm-proto-list-task-card.tm-kanban-card--done .tm-kanban-card-title-inline,

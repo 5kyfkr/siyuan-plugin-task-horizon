@@ -23,7 +23,8 @@ function subtaskSection(taskId) {
     const list = attributes({ 'aria-hidden': 'false' });
     const section = attributes({ 'data-tm-proto-list-subtasks-owner': taskId });
     section.classList = { toggle(name, value) { section.collapsed = value; } };
-    section.querySelector = (selector) => selector.includes('toggle-subtasks') ? toggle : list;
+    section.closest = () => ({ querySelector: () => toggle });
+    section.querySelector = () => list;
     return { section, toggle, list };
 }
 const first = subtaskSection('task-a');
@@ -75,6 +76,8 @@ for (const item of [first, repeated]) {
 assert.equal(unrelated.section.collapsed, undefined);
 assert.equal(click(repeated.toggle), true);
 assert.equal(first.section.collapsed, false);
+assert.equal(first.toggle.getAttribute('aria-expanded'), 'true');
+assert.equal(repeated.toggle.getAttribute('aria-expanded'), 'true');
 assert.equal(repeated.list.getAttribute('aria-hidden'), 'false');
 assert.equal(collapsedTaskIds.size, 0);
 assert.equal(sharedPersisted, 2, 'Subtask toggles must persist the main task view state');

@@ -2934,6 +2934,17 @@
                     <div class="tm-settings-panel" data-tm-settings-section="layout">
                         <div class="tm-settings-section-title">${__tmT("settings.viewsLayout")}</div>
                         <div class="tm-settings-section-desc">${__tmT("settings.controlsTheDefaultViewCompactModesAndDisplayLayouts")}</div>
+                        ${renderSingleSwitchSetting(
+                            ...__tmSettingsQueryText('checklistCompactMode'),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.checklistCompactMode ? 'checked' : ''} onchange="updateChecklistCompactMode(this.checked)">`,
+                            { style: 'margin-bottom:10px;' }
+                        )}
+                        ${renderSingleSwitchSetting(
+                            __tmT("settings.checklistCompactHierarchyLines"),
+                            __tmT("settings.showsVerticalHierarchyLinesForSubtasksInTheChecklist"),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.checklistCompactTreeGuides ? 'checked' : ''} onchange="updateChecklistCompactTreeGuides(this.checked)">`,
+                            { style: 'margin-bottom:10px;' }
+                        )}
                         ${renderSingleFieldSetting(
                             __tmT("settings.defaultView"),
                             __tmT("settings.theViewOpenedByDefaultOnDesktopWhenThe"),
@@ -3165,17 +3176,6 @@
                              <span class="tm-setting-field-unit" style="min-width:42px;text-align:right;">${__tmNormalizeKanbanLaneColorStrength(SettingsStore.data.kanbanLaneColorStrength)}%</span>`,
                             { style: 'margin-bottom:10px;' }
                         ) : ''}
-                        ${renderSingleSwitchSetting(
-                            ...__tmSettingsQueryText('checklistCompactMode'),
-                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.checklistCompactMode ? 'checked' : ''} onchange="updateChecklistCompactMode(this.checked)">`,
-                            { style: 'margin-bottom:10px;' }
-                        )}
-                        ${renderSingleSwitchSetting(
-                            __tmT("settings.checklistCompactHierarchyLines"),
-                            __tmT("settings.showsVerticalHierarchyLinesForSubtasksInTheChecklist"),
-                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.checklistCompactTreeGuides ? 'checked' : ''} onchange="updateChecklistCompactTreeGuides(this.checked)">`,
-                            { style: 'margin-bottom:10px;' }
-                        )}
                         ${renderSingleFieldSetting(
                             __tmT("settings.kanbanWidth"),
                             __tmT("settings.adjustsKanbanColumnWidthForDifferentInformationDensities"),

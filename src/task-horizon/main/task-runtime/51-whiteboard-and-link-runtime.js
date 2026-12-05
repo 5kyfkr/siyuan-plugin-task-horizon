@@ -4744,6 +4744,10 @@ return false;
         roots.forEach((root) => {
             root.querySelectorAll(`[data-tm-subtask-count-owner="${escapedId}"]`).forEach((node) => countNodes.add(node));
             root.querySelectorAll(`[data-tm-subtask-progress-owner="${escapedId}"]`).forEach((node) => progressNodes.add(node));
+            root.querySelectorAll(`[data-tm-subtask-hidden-note-owner="${escapedId}"]`).forEach((note) => {
+                note.hidden = stats.total === 0 || stats.completed !== stats.total;
+                touched = true;
+            });
         });
         countNodes.forEach((node) => {
             if (!(node instanceof HTMLElement)) return;
@@ -12520,7 +12524,7 @@ return false;
         const showCompletedSubtasks = __tmShouldShowCompletedSubtasksForTask(task?.id);
         const children = __tmBuildTaskDetailSubtaskTree(allChildren, showCompletedSubtasks);
         if (!children.length) {
-            return `<div class="tm-task-detail-empty tm-checklist-empty-detail">${__tmT("task.completedSubtasksUnderThisParentAreHidden")}</div>`;
+            return `<div class="tm-task-detail-empty">${__tmT("task.completedSubtasksUnderThisParentAreHidden")}</div>`;
         }
         const renderNode = (item, depth = 0) => {
             const tid = String(item?.id || '').trim();

@@ -108,6 +108,7 @@
             sets.push({
                 id,
                 name: String(rawSet.name || '').trim() || __tmT("task.untitledBoardSet"),
+                ...(typeof rawSet.showCompletedTasks === 'boolean' ? { showCompletedTasks: rawSet.showCompletedTasks } : {}),
                 boards,
             });
             return sets;
@@ -177,9 +178,9 @@
         return gate.canUseMultiple && Number(index) < sets.length;
     }
 
-    function __tmGetActiveCustomBoardSet() {
-        const sets = __tmGetCustomBoardSets();
-        const activeId = String(SettingsStore?.data?.activeCustomBoardSetId || '').trim();
+    function __tmGetActiveCustomBoardSet(data = null) {
+        const sets = data ? (Array.isArray(data.customBoardSets) ? data.customBoardSets : []) : __tmGetCustomBoardSets();
+        const activeId = String((data || SettingsStore?.data)?.activeCustomBoardSetId || '').trim();
         const accessibleSets = __tmGetAccessibleCustomBoardSets(sets);
         return accessibleSets.find((set) => set.id === activeId) || accessibleSets[0] || null;
     }
@@ -847,6 +848,7 @@
             try { render(); } catch (e) {}
             return;
         }
+        __tmApplyCompletedVisibilityToRuntime();
         if (__tmTryRestoreCachedCustomBoardProjection()) {
             try { render(); } catch (e) {}
             return true;

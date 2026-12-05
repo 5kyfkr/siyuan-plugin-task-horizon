@@ -55,9 +55,16 @@ runtime = runtime.slice(0, startup) + `
                 id: '20261107100000-' + String(i + 1).padStart(7, '0'), root_id: docs[i % docs.length],
                 content: 'Task ' + i, markdown: '- [ ] Task ' + i, done: false, children: [],
             }));
+            tasks[26].parentTaskId = tasks[1].id;
+            for (const [index, parent] of [tasks[0], tasks[1], tasks[26]].entries()) {
+                tasks.push({ id: '20261107100000-' + String(181 + index).padStart(7, '0'),
+                    root_id: parent.root_id, parentTaskId: parent.id, content: 'Completed task',
+                    markdown: '- [x] Completed task', done: true, children: [] });
+            }
             Object.assign(store.data, { currentGroupId: 'all', newTaskDocId: '', selectedDocIds: docs,
                 enabledViews: ['checklist', 'kanban', 'comboBoard'], kanbanAppearance: 'lanes', kanbanFillColumns: false,
-                kanbanCardFields: ['remark'], enableTomatoIntegration: false, docH2SubgroupEnabled: false, excludeCompletedTasks: true });
+                kanbanCardFields: ['remark'], enableTomatoIntegration: false, docH2SubgroupEnabled: false,
+                showCompletedTasksByGroup: { all: false } });
             Object.assign(state, { viewMode: 'checklist', viewModeInitialized: true, activeDocId: 'all',
                 showCompletedTasks: false, otherBlocks: [], currentRule: null, filterRules: [], rule: {},
                 searchKeyword: '', homepageOpen: false, attachmentLibraryOpen: false, groupByDocName: true });
@@ -67,7 +74,7 @@ runtime = runtime.slice(0, startup) + `
             state.__tmLoadedDocIdsForTasks = docs.slice();
             __tmTaskStore.acceptAuthoritative(tasks, { replaceDocuments: true, replaceStructure: true, docIds: docs });
             comboTest.returnScope();
-            store.data.customBoardSets = [{ id: 'set-test', name: 'Test', boards: [
+            store.data.customBoardSets = [{ id: 'set-test', name: 'Test', showCompletedTasks: false, boards: [
                 { id: 'a', name: 'A', color: '#ff0000', groupMode: 'none', scope: { mode: 'docs', docIds: docs } },
                 { id: 'b', name: 'B', groupMode: 'none', scope: { mode: 'docs', docIds: docs } },
                 { id: 'c', name: 'C', groupMode: 'none', scope: { mode: 'docs', docIds: docs.slice(1) } },
@@ -205,6 +212,65 @@ runtime = runtime.slice(0, startup) + `
         assert.deepEqual(await page.evaluate(() => comboTest.batches.map(b => b.length)), [12, 12, 1],
             'more than twelve changed documents must refresh in bounded batches');
         assert.equal(await page.evaluate(() => comboTest.fullLoads), 0);
+
+        const completedIsProjected = () => page.evaluate(() => comboTest.state.customBoardProjection[0].tasks
+            .some(task => task.id === tasks.at(-1).id));
+        assert.equal(await completedIsProjected(), false);
+        const [parentId, mixedParentId, nestedParentId] = await page.evaluate(() => [tasks[0].id, tasks[1].id, tasks[26].id]);
+        const customColumn = page.locator('[data-col-key="custom:a"]');
+        const completedCards = customColumn.locator('.tm-kanban-card--done:visible');
+        const assertSubtaskProgress = async (scope) => {
+            for (const [id, count, width] of [[parentId, '1/1', '100%'], [mixedParentId, '1/2', '50%'], [nestedParentId, '1/1', '100%']]) {
+                const card = scope.locator(`.tm-kanban-card[data-id="${id}"]`);
+                assert.equal(await card.locator(`[data-tm-subtask-count-owner="${id}"]`).textContent(), count);
+                assert.equal(await card.locator(`[data-tm-subtask-progress-owner="${id}"]`).evaluate(el => el.style.width), width);
+            }
+        };
+        const hiddenNote = (scope, id) => scope.locator(`.tm-kanban-card[data-id="${id}"] > .tm-kanban-subtasks > .tm-kanban-subtasks-list > .tm-kanban-subtasks-hidden-note`);
+        await assertSubtaskProgress(customColumn);
+        assert.equal(await completedCards.count(), 0);
+        const parentHiddenNote = hiddenNote(customColumn, parentId);
+        await parentHiddenNote.waitFor({ state: 'visible' });
+        assert.equal(await parentHiddenNote.textContent(), '已隐藏已完成子任务');
+        assert.equal(await hiddenNote(customColumn, mixedParentId).isVisible(), false);
+        assert.equal(await hiddenNote(customColumn, nestedParentId).isVisible(), true);
+        const toggle = customColumn.locator(`[data-tm-kanban-collapse-owner="${parentId}"]`);
+        await toggle.click();
+        await parentHiddenNote.waitFor({ state: 'hidden' });
+        await toggle.click();
+        await parentHiddenNote.waitFor({ state: 'visible' });
+        const desktopMenu = page.locator('[data-tm-render-mode="comboBoard"] [data-tm-click-action="desktop-menu"]');
+        await desktopMenu.click();
+        const showCompleted = page.locator('#tmDesktopMenu [data-tm-change-action="show-completed"]');
+        assert.equal(await showCompleted.isChecked(), false);
+        await showCompleted.check();
+        await page.waitForFunction(() => comboTest.state.customBoardProjection[0]?.tasks.some(task => task.id === tasks.at(-1).id));
+        assert.deepEqual(await page.evaluate(() => comboTest.SettingsStore.data.showCompletedTasksByGroup), { all: false });
+        for (const [mode, visible] of [['checklist', false], ['kanban', false], ['comboBoard', true]]) {
+            await page.evaluate(mode => tmSwitchViewMode(mode), mode);
+            await page.waitForFunction(mode => comboTest.state.modal.getAttribute('data-tm-render-mode') === mode, mode);
+            assert.equal(await page.evaluate(() => comboTest.state.showCompletedTasks), visible);
+            if (mode === 'kanban') {
+                const kanban = page.locator('[data-tm-render-mode="kanban"]');
+                await assertSubtaskProgress(kanban);
+                assert.equal(await kanban.locator('.tm-kanban-card--done:visible').count(), 0);
+                assert.equal(await hiddenNote(kanban, parentId).isVisible(), true);
+                assert.equal(await hiddenNote(kanban, nestedParentId).isVisible(), true);
+            }
+        }
+        assert.equal(await completedIsProjected(), true);
+        await assertSubtaskProgress(customColumn);
+        await completedCards.nth(2).waitFor({ state: 'visible' });
+        assert.equal(await completedCards.count(), 3);
+        assert.equal(await parentHiddenNote.isVisible(), false);
+        await desktopMenu.click();
+        assert.equal(await showCompleted.isChecked(), true);
+        await showCompleted.uncheck();
+        await page.waitForFunction(() => comboTest.state.customBoardProjection[0]?.tasks.every(task => task.id !== tasks.at(-1).id));
+        await assertSubtaskProgress(customColumn);
+        await completedCards.first().waitFor({ state: 'hidden' });
+        assert.equal(await completedCards.count(), 0);
+        await parentHiddenNote.waitFor({ state: 'visible' });
 
         const viewRestore = await page.evaluate(() => {
             comboTest.cancel();

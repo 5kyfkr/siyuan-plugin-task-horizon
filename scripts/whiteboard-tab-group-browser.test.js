@@ -136,6 +136,29 @@ runtime = runtime.slice(0, startup) + `
         assert.equal(await page.locator('.tm-whiteboard-node[data-task-id="unlinked"]').count(),0,'retained endpoint documents must not pull unrelated tasks back into the group');
         fs.mkdirSync(path.join(root,'output/tab-group-whiteboard'),{recursive:true});
         await page.screenshot({path:path.join(root,'output/tab-group-whiteboard/mobile-global.png')});
+        await page.evaluate(() => {
+            const { state, SettingsStore: store } = whiteboardTest;
+            const parent = state.flatTasks.one;
+            const child = { id: 'completed-child', root_id: parent.root_id, parentTaskId: parent.id,
+                content: 'Completed child', markdown: '- [x] Completed child', done: true, children: [] };
+            parent.children = [child];
+            state.flatTasks[child.id] = child;
+            __tmTaskStore.acceptAuthoritative(Object.values(state.flatTasks), { replaceAll: true, replaceDocuments: true,
+                docIds: state.taskTree.map(doc => doc.id), replaceStructure: true });
+            store.data.showCompletedTasksByGroup = { parent: false };
+            state.showCompletedTasks = false;
+            whiteboardTest.applyFilters();
+            whiteboardTest.mount();
+        });
+        const parentNode = page.locator('.tm-whiteboard-node[data-task-id="one"]');
+        const hiddenNote = parentNode.locator('.tm-kanban-subtasks-hidden-note');
+        const subtaskToggle = parentNode.locator('.tm-kanban-subtask-toggle-control');
+        await hiddenNote.waitFor({ state: 'visible' });
+        assert.equal(await parentNode.locator('[data-task-id="completed-child"]').count(), 0);
+        await subtaskToggle.evaluate(button => button.click());
+        await hiddenNote.waitFor({ state: 'hidden' });
+        await subtaskToggle.evaluate(button => button.click());
+        await hiddenNote.waitFor({ state: 'visible' });
         assert.deepEqual(errors,[],'whiteboard UI must not report browser errors');
         console.log('whiteboard tab-group browser behavior tests passed');
     } finally {

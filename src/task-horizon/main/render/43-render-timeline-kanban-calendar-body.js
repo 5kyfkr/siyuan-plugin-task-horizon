@@ -1359,7 +1359,7 @@
             });
 
             const completedTodayKey = __tmNormalizeDateOnly(new Date());
-            const renderCard = (task, depthInCol, isSub, isChildRoot, parentTxt, childrenHtml, toggleHtml, isParent, inCompletedRootGroup = false, usePassedTask = false) => {
+            const renderCard = (task, isSub, isChildRoot, parentTxt, childrenHtml, hasVisibleChildren, inCompletedRootGroup = false, usePassedTask = false) => {
                 // Custom-board projections are already rebuilt from the task store.
                 if (!usePassedTask) task = resolveKanbanProjectedTask(task) || task;
                 const id = String(task?.id || '').trim();
@@ -1378,6 +1378,8 @@
                 const isTaskOverdue = __tmIsTaskCardDateOverdue(task, completedTodayKey);
                 const directChildStats = getDirectChildStats(task);
                 const totalChildren = directChildStats.total;
+                const hasSubtasks = totalChildren > 0;
+                const isParent = isSub ? isCustomBoard && hasVisibleChildren : hasSubtasks;
                 const statusChipStyle = __tmBuildStatusChipStyle(opt.color || '#757575');
                 let statusChip = '';
                 if (!taskDone) {
@@ -1469,13 +1471,25 @@
                 const cardMetaParts = docChipHtml ? [...metaParts, docChipHtml] : metaParts;
                 const cardMetaHtml = cardMetaParts.length ? `<div class="tm-kanban-card-meta">${cardMetaParts.join('')}</div>` : '';
                 const subtaskMetaHtml = metaParts.length ? `<div class="tm-kanban-subtask-meta">${metaParts.join('')}</div>` : '';
+                const hasSubtaskDisclosure = hasSubtasks || (isSub && hasVisibleChildren);
                 const subtaskToggleTitle = isChildrenCollapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks");
-                const subtaskCountButtonHtml = `<button class="tm-badge tm-badge--count tm-kanban-subtasks-count" type="button" data-tm-kanban-collapse-owner="${id}" data-tm-subtask-count-owner="${id}" aria-expanded="${isChildrenCollapsed ? 'false' : 'true'}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${subtaskToggleTitle}">${completedChildren}/${totalChildren}</button>`;
-                const subtaskToggleControlHtml = toggleHtml
-                    ? `<span class="tm-kanban-subtask-toggle-control">${subtaskCountButtonHtml}${toggleHtml}</span>`
+                const subtaskToggleAttrs = `type="button" data-tm-kanban-collapse-owner="${id}" aria-expanded="${!isChildrenCollapsed}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${subtaskToggleTitle}"`;
+                const subtaskChevronHtml = `<span class="tm-kanban-subtasks-chevron" aria-hidden="true"><svg class="tm-tree-toggle-icon" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+                const subtaskToggleControlHtml = hasSubtaskDisclosure
+                    ? `<button class="tm-kanban-subtask-toggle-control" ${subtaskToggleAttrs}><span class="tm-badge tm-badge--count tm-kanban-subtasks-count" data-tm-subtask-count-owner="${id}">${completedChildren}/${totalChildren}</span>${subtaskChevronHtml}</button>`
                     : '';
-                const nestedSubtasksHtml = (isSub && totalChildren > 0)
-                    ? `<div class="tm-kanban-subtasks tm-kanban-subtasks--nested" data-tm-kanban-subtasks-owner="${id}"><div class="tm-kanban-subtasks-progress" role="presentation"><span data-tm-subtask-progress-owner="${id}" style="width:${childProgressPercent}%"></span></div>${toggleHtml ? `<div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list aria-hidden="${isChildrenCollapsed ? 'true' : 'false'}"${isChildrenCollapsed ? ' hidden' : ''}>${childrenHtml}</div>` : ''}</div>`
+                const useInlineActions = isSub || hasSubtaskDisclosure;
+                const detailButtonHtml = `<button class="tm-kanban-more${useInlineActions ? ' tm-kanban-subtask-more' : ''}" onclick="tmOpenTaskDetail('${id}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${__tmRenderLucideIcon('dots-three')}</button>`;
+                const inlineActionsHtml = `<div class="tm-kanban-subtask-actions">${detailButtonHtml}${subtaskToggleControlHtml}</div>`;
+                const subtasksProgressHtml = `<div class="tm-kanban-subtasks-progress" role="presentation"><span data-tm-subtask-progress-owner="${id}" style="width:${childProgressPercent}%"></span></div>`;
+                const hideCompletedSubtasks = hasSubtasks && state.showCompletedTasks !== true;
+                const showHiddenSubtasksNote = hideCompletedSubtasks && !hasVisibleChildren && completedChildren === totalChildren;
+                const hiddenSubtasksNoteHtml = hideCompletedSubtasks
+                    ? `<div class="tm-kanban-subtasks-hidden-note" data-tm-subtask-hidden-note-owner="${id}"${showHiddenSubtasksNote ? '' : ' hidden'}>${__tmT("task.completedSubtasksHiddenInCard")}</div>`
+                    : '';
+                const subtasksListHtml = `<div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list aria-hidden="${isChildrenCollapsed}"${isChildrenCollapsed ? ' hidden' : ''}>${childrenHtml}${hiddenSubtasksNoteHtml}</div>`;
+                const nestedSubtasksHtml = (isSub && hasSubtasks)
+                    ? `<div class="tm-kanban-subtasks" data-tm-kanban-subtasks-owner="${id}">${subtasksProgressHtml}${hasVisibleChildren || showHiddenSubtasksNote ? subtasksListHtml : ''}</div>`
                     : '';
 
                 if (isSub) {
@@ -1490,10 +1504,7 @@
                                     <span class="tm-kanban-subtask-title tm-task-content-clickable" ${titleAttrs}>${titleInnerHtml}</span>
                                     ${subtaskMetaHtml}
                                 </div>
-                                <div class="tm-kanban-subtask-actions">
-                                    <button class="tm-kanban-more tm-kanban-subtask-more" onclick="tmOpenTaskDetail('${id}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${__tmRenderLucideIcon('dots-three')}</button>
-                                    ${subtaskToggleControlHtml}
-                                </div>
+                                ${inlineActionsHtml}
                             </div>
                             ${remarkHtml}
                             ${nestedSubtasksHtml}
@@ -1501,17 +1512,11 @@
                     `;
                 }
 
-                const childrenCollapsed = !!(isParent && isChildrenCollapsed);
-                const subtasksSectionHtml = isParent && totalChildren > 0
+                const subtasksSectionHtml = hasSubtaskDisclosure
                     ? `
                         <section class="tm-kanban-subtasks" data-tm-kanban-subtasks-owner="${id}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.subtasks")}">
-                            <button class="tm-kanban-subtasks-head" type="button" data-tm-kanban-collapse-owner="${id}" aria-expanded="${childrenCollapsed ? 'false' : 'true'}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${childrenCollapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks")}">
-                                <span class="tm-kanban-subtasks-label">${__tmRenderBadgeIcon('clipboard-list', 14)}<span>${__tmT("calendar.subtasks")}</span></span>
-                                <span class="tm-badge tm-badge--count" data-tm-subtask-count-owner="${id}">${completedChildren}/${totalChildren}</span>
-                                <span class="tm-kanban-subtasks-chevron" aria-hidden="true"><svg class="tm-tree-toggle-icon" viewBox="0 0 16 16" width="12" height="12" style="transform:rotate(${childrenCollapsed ? '0deg' : '90deg'});"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                            </button>
-                            <div class="tm-kanban-subtasks-progress" role="presentation"><span data-tm-subtask-progress-owner="${id}" style="width:${childProgressPercent}%"></span></div>
-                            <div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list aria-hidden="${childrenCollapsed ? 'true' : 'false'}"${childrenCollapsed ? ' hidden' : ''}>${childrenHtml}</div>
+                            ${subtasksProgressHtml}
+                            ${subtasksListHtml}
                         </section>
                     `
                     : '';
@@ -1520,14 +1525,17 @@
                     <div class="${cardClass}" ${cardAttrs}${pinnedCardStyle}>
                         <div class="tm-kanban-card-top tm-kanban-card-main">
                             <div class="tm-kanban-card-head">
-                                ${!isParent ? (toggleHtml || '') : ''}
+                                ${!isParent && hasVisibleChildren ? `<button class="tm-kanban-subtask-toggle-control" ${subtaskToggleAttrs}>${subtaskChevronHtml}</button>` : ''}
                                 ${checkboxHtml}
                                 <div class="tm-kanban-card-text">
-                                    <span class="tm-kanban-card-title-inline tm-task-content-clickable${parentTaskTitleCls}" ${titleAttrs}>${titleInnerHtml}</span>
+                                    <div class="tm-kanban-card-title-row">
+                                        <span class="tm-kanban-card-title-inline tm-task-content-clickable${parentTaskTitleCls}" ${titleAttrs}>${titleInnerHtml}</span>
+                                        ${hasSubtaskDisclosure ? inlineActionsHtml : ''}
+                                    </div>
                                     ${cardMetaHtml}
                                 </div>
                             </div>
-                            <button class="tm-kanban-more" onclick="tmOpenTaskDetail('${id}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${__tmRenderLucideIcon('dots-three')}</button>
+                            ${hasSubtaskDisclosure ? '' : detailButtonHtml}
                         </div>
                         ${remarkHtml}
                         ${parentTxt ? `<div class="tm-kanban-parent-line" style="font-size:12px;color:var(--tm-secondary-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:6px;" title="${esc(parentTxt)}"><span>${__tmT("calendar.parentTask")}</span><span style="font-weight:${SettingsStore.data.parentTaskNameBoldEnabled === false ? '400' : '800'};color:var(--card-foreground);">${esc(parentTxt)}</span></div>` : ''}
@@ -1961,20 +1969,15 @@
                         const parentText = !parentInColumn && parent ? String(parent.content || '').trim() : '';
                         const childList = childrenByParent.get(id) || [];
                         const collapsed = !!(childList.length && __tmKanbanGetCollapsedSet().has(id));
-                        const toggleHtml = childList.length
-                            ? `<button class="tm-kanban-subtask-toggle tm-kanban-subtasks-chevron" data-tm-kanban-collapse-owner="${id}" aria-expanded="${collapsed ? 'false' : 'true'}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${collapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks")}"><svg class="tm-tree-toggle-icon" viewBox="0 0 16 16" width="12" height="12" style="transform:rotate(${collapsed ? '0deg' : '90deg'});"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`
-                            : '';
                         const childrenHtml = childList.length
                             ? childList.map((child) => renderCustomBoardTaskTree(child, depthInCol + 1, insideCollapsedTask || collapsed)).join('')
                             : '';
                         const html = renderCard(
                             task,
-                            depthInCol,
                             depthInCol > 0,
                             false,
                             parentText,
                             childrenHtml,
-                            toggleHtml,
                             childList.length > 0,
                             false,
                             true
@@ -2272,12 +2275,8 @@
                             parentTxt = String(parent.content || '').trim();
                         }
                     }
-                    const hasDirectChildren = getDirectChildStats(task).total > 0;
                     const childList = (childrenByParent.get(id) || []).filter((child) => __tmShouldKeepChildTaskVisible(task, child, inheritedHideCompleted));
                     const collapsed = childList.length ? (__tmKanbanGetCollapsedSet().has(id) && !hasTomatoFocusDescendant(id)) : false;
-                    const toggleHtml = childList.length
-                        ? `<button class="tm-kanban-subtask-toggle tm-kanban-subtasks-chevron" data-tm-kanban-collapse-owner="${id}" aria-expanded="${collapsed ? 'false' : 'true'}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${collapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks")}"><svg class="tm-tree-toggle-icon" viewBox="0 0 16 16" width="12" height="12" style="transform:rotate(${collapsed ? '0deg' : '90deg'});"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`
-                        : '';
                     const childrenHtml = childList.length
                         ? childList.map(ch => renderTree(
                             ch,
@@ -2289,13 +2288,11 @@
                         : '';
                     const cardHtml = renderCard(
                         task,
-                        depthInCol,
                         depthInCol > 0,
                         depthInCol === 0 && !!pid,
                         parentTxt,
                         childrenHtml,
-                        toggleHtml,
-                        depthInCol === 0 && hasDirectChildren,
+                        childList.length > 0,
                         inCompletedRootGroup
                     );
                     if (deferredStart === columnDeferredCardCount) treeWindow.remember(id, columnRenderedCardCount - subtreeStart);

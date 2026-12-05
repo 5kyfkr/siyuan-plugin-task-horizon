@@ -1139,6 +1139,7 @@
         state.viewMode = next;
         try { void __tmShortcuts?.persistSession?.(); } catch (e) {}
         if (prev === __TM_CUSTOM_BOARD_VIEW_MODE || next === __TM_CUSTOM_BOARD_VIEW_MODE) {
+            __tmApplyCompletedVisibilityToRuntime();
             if (next === __TM_CUSTOM_BOARD_VIEW_MODE) {
                 try { customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection() === true; } catch (e) {}
                 if (!customBoardProjectionRestored) {

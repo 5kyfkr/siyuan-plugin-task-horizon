@@ -21,7 +21,7 @@
     }
     const TM_SETTINGS_V3_SUBPAGES = {
         docs: [['t-src', __tmT("settings.documentsSources")], ['t-new', __tmT("common.newTask")], ['t-status', __tmT("settings.statusList")], ['t-done', __tmT("settings.completionArchiving")], ['t-review', __tmT("settings.reviewDates")]],
-        view: [['v-start', __tmT("settings.startupEntries")], ['v-float', __tmT("settings.quickbarInteraction")], ['v-fields', __tmT("settings.fieldsGrouping")], ['v-table', __tmT("settings.tableChecklist")], ['v-tl', __tmT("settings.timelineKanbanWhiteboard")]],
+        view: [['v-start', __tmT("settings.startupEntries")], ['v-float', __tmT("settings.quickbarInteraction")], ['v-fields', __tmT("settings.fieldsGrouping")], ['v-columns', __tmT("settings.tableColumns")], ['v-table', __tmT("settings.tableChecklist")], ['v-tl', __tmT("settings.timelineKanbanWhiteboard")]],
         calendar: [['c-cal', __tmT("calendar.calendar")], ['c-content', __tmT("settings.scheduleDisplay")], ['c-remind', __tmT("settings.remindersNotifications")], ['c-ics', __tmT("settings.icsSubscription")], ['c-caldav', __tmT("caldav.title")], ['c-focus', __tmT("settings.focusIntegrations")]],
         appearance: [['l-density', __tmT("settings.fontSizeDensity")], ['l-icon', __tmT("settings.iconsCheckboxes")], ['l-color', __tmT("settings.colors")], ['l-top', __tmT("settings.topBarControls")]],
         ai: [['a-mode', __tmT("settings.workflow")], ['a-agent', __tmT("settings.agent")], ['a-legacy', __tmT("settings.legacyAccess")], ['a-policy', __tmT("kernel.schedulingRules")]],
@@ -43,8 +43,8 @@
         'v-start:layout': __tmT("settings.startupDefaultView"), 'v-start:topbar': __tmT("settings.siyuanEntry"), 'v-start:appearance-topbar': __tmT("settings.pluginTopBarEntry"),
         'v-start:shortcuts': __tmT("settings.shortcutSidebar"),
         'v-float:layout': __tmT("settings.taskClickBehavior"), 'v-float:quickbar': __tmT("settings.taskQuickbar2"),
-        'v-fields:layout': __tmT("settings.compactFields"), 'v-fields:search': __tmT("settings.taskGroupingSorting"),
-        'v-table:columns': __tmT("settings.tableColumns"), 'v-table:layout': __tmT("settings.checklistLayout"),
+        'v-fields:search': __tmT("settings.taskGroupingSorting"),
+        'v-columns:columns': __tmT("settings.tableColumnsShowOrderWidth"), 'v-table:layout': __tmT("settings.checklistLayout"), 'v-table:compact-fields': __tmT("settings.compactFields"),
         'v-tl:timeline': __tmT("task.timeline"), 'v-tl:kanban': __tmT("task.kanban"), 'v-tl:whiteboard': __tmT("task.whiteboard"), 'v-tl:cards': __tmT("settings.commonCardSettings"),
         'l-density:display': __tmT("settings.fontSizeReadingDensity"), 'l-density:layout': __tmT("settings.compactFieldFontSize"),
         'l-icon:icons': __tmT("settings.pluginIcon"), 'l-icon:checkbox': __tmT("settings.taskCheckboxes"), 'l-icon:colors': __tmT("settings.priorityIcon"),
@@ -75,14 +75,14 @@
             else if (/(?:add|update|move|delete)DurationOption/.test(handlers)) sub = 'c-focus';
             else if (/updateChecklistCompactRightFontSize/.test(handlers)) sub = 'l-density';
             else if (/update(?:TaskTitleClickAction|DockTaskTitleClickAction|MobileTaskTitleClickAction)/.test(handlers)) sub = 'v-float';
-            else if (/updateChecklistCompactMetaFieldVisibility/.test(handlers)) sub = 'v-fields';
+            else if (/updateChecklistCompactMetaFieldVisibility/.test(handlers)) sub = 'v-table';
             else if (/updateChecklistCompact(?:Mode|TreeGuides)/.test(handlers)) sub = 'v-table';
             else if (/update(?:DefaultViewMode|MobileAutoOpen|DocTabsAutoHide|DocTabProcrastination|DockSidebar|DockDefaultView|EnabledView)/.test(handlers)) sub = 'v-start';
             else sub = ({ display: 'l-density', 'new-task': 't-new', status: 't-status', layout: 'v-tl', search: 'v-fields', topbar: 'v-start', quickbar: 'v-float', tomato: 'c-focus' })[section] || 'v-start';
         } else if (tab === 'appearance') {
             if (/tmUpdateAppearanceMetric/.test(handlers)) sub = 'l-top';
             else if (/tmUpdatePriorityIconStyle/.test(handlers)) sub = 'l-icon';
-            else sub = ({ columns: 'v-table', tabs: 't-src', topbar: 'v-start', icons: 'l-icon', checkbox: 'l-icon', colors: 'l-color' })[section] || 'l-density';
+            else sub = ({ columns: 'v-columns', tabs: 't-src', topbar: 'v-start', icons: 'l-icon', checkbox: 'l-icon', colors: 'l-color' })[section] || 'l-density';
         } else if (tab === 'docs') sub = section === 'import' ? 'd-io' : 't-src';
         else if (tab === 'calendar') sub = ({ 'calendar-content': 'c-content', 'calendar-reminders': 'c-remind', 'calendar-subscription': 'c-ics', 'calendar-subscription-scope': 'c-ics', 'calendar-caldav': 'c-caldav' })[section] || 'c-cal';
         else if (tab === 'ai' || tab === 'scheduled') sub = ({ 'ai-agent': 'a-agent', 'ai-policy': 'a-policy', 'ai-connection': 'a-legacy' })[section] || 'a-mode';
@@ -129,8 +129,9 @@
         function appendGroup(node, source, section, route, preservePanel = false) {
             if (route.page !== page) return;
             let groupSection = source === 'appearance' && section === 'topbar' ? 'appearance-topbar' : section;
+            const handlers = __tmSettingsV3Handlers(node);
+            if (/updateChecklistCompactMetaFieldVisibility/.test(handlers)) groupSection = 'compact-fields';
             if (route.sub === 'v-tl') {
-                const handlers = __tmSettingsV3Handlers(node);
                 if (/Timeline/.test(handlers)) groupSection = 'timeline';
                 else if (/Kanban|updateTaskCardFieldVisibility\('kanban'/.test(handlers)) groupSection = 'kanban';
                 else if (/Whiteboard|updateTaskCardFieldVisibility\('whiteboard'/.test(handlers)) groupSection = 'whiteboard';

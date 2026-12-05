@@ -2338,7 +2338,7 @@
     };
 
     window.updateShowCompletedTasks = async function(enabled) {
-        return window.tmToggleShowCompletedTasks(!!enabled);
+        return window.tmToggleShowCompletedTasks(!!enabled, { documentGroup: true });
     };
 
     window.updateExcludeCompletedTasks = async function(enabled) {

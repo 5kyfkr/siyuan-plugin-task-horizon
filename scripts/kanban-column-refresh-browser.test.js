@@ -25,14 +25,18 @@ let renderer = section(read('render/43-render-timeline-kanban-calendar-body.js')
     'function __tmBuildRenderSceneKanbanBodyHtml(', 'function __tmBuildRenderSceneCalendarBodyHtml(');
 const decoration = section(renderer, 'const renderCard = ', 'const kanbanBoardNavItems = ');
 const sharedGroups = section(renderer, 'const renderKanbanGroupItems = ', '            if (isCustomBoard) {');
-renderer = renderer.replace(decoration, `const renderCard = (task, depth, sub, childRoot, title, children, toggle) => {
+renderer = renderer.replace(decoration, `const renderCard = (task, sub, childRoot, title, children, hasVisibleChildren) => {
     renderedTaskIds.push(task.id);
+    const collapsed = __tmKanbanGetCollapsedSet().has(task.id);
+    const toggle = hasVisibleChildren
+        ? '<button data-tm-kanban-collapse-owner="' + task.id + '" aria-expanded="' + !collapsed + '"></button>'
+        : '';
     return '<article class="tm-kanban-card' + (sub ? ' tm-kanban-card--sub' : '')
         + '" data-id="' + task.id + '" data-done="' + !!task.done + '" data-status="' + task.customStatus
         + '" data-tm-placement-parent="' + (task.parentTaskId || '')
         + '"><span class="tm-task-content-clickable" style="color:rgb(70,70,70)">' + task.content + '</span>' + (toggle || '')
         + '<div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list'
-        + (__tmKanbanGetCollapsedSet().has(task.id) ? ' hidden' : '') + '>' + children + '</div></article>';
+        + (collapsed ? ' hidden' : '') + '>' + children + '</div></article>';
 };\n${sharedGroups}`);
 const code = [read('32-runtime-state-and-events.js'), read('33-task-boundary-facades.js'), read('34-task-projection-engine.js'), read('21-view-render-state.js'), read('render/40-render-list-context-helpers.js'),
     section(read('render/45-render-shell-controls-and-resize.js'), 'function __tmBuildGroupModeMenuOptions()', 'function __tmBuildKanbanModeMenuOptions()'),

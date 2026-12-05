@@ -18,7 +18,7 @@ const projectionRuntimeSource = fs.readFileSync(
     'utf8',
 );
 
-const renderCardStart = source.indexOf('const renderCard = (task, depthInCol');
+const renderCardStart = source.indexOf('const renderCard = (task, isSub, isChildRoot, parentTxt');
 const renderCardEnd = source.indexOf('\n            const kanbanBoardNavItems = [];', renderCardStart);
 assert.ok(renderCardStart >= 0 && renderCardEnd > renderCardStart, 'kanban card renderer must exist');
 const renderCard = source.slice(renderCardStart, renderCardEnd);

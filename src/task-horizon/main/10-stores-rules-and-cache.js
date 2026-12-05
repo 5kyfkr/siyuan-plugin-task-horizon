@@ -2720,7 +2720,7 @@
         const groupMode = String(opts.groupMode ?? __tmGetEffectiveGroupModeValue()).trim();
         const viewMode = String(opts.viewMode ?? state?.viewMode ?? '').trim();
         const activeDocId = String(opts.activeDocId ?? state?.activeDocId ?? 'all').trim() || 'all';
-        const showCompleted = __tmGetShowCompletedTasksFromSettings(SettingsStore?.data, opts.groupId) ? 1 : 0;
+        const showCompleted = __tmGetShowCompletedTasksFromSettings(SettingsStore?.data, opts.groupId, viewMode) ? 1 : 0;
         const completedTodayOnly = SettingsStore?.data?.completedTasksTodayOnly === true ? 1 : 0;
         const completedInlineInGroups = SettingsStore?.data?.completedTasksInlineInGroups === true ? 1 : 0;
         const completedTasksGroupBy = __tmNormalizeCompletedTasksGroupBy(SettingsStore?.data?.completedTasksGroupBy);
@@ -2806,13 +2806,18 @@
         return result;
     }
 
-    function __tmGetShowCompletedTasksFromSettings(data = null, groupId = null) {
+    function __tmGetShowCompletedTasksFromSettings(data = null, groupId = null, viewMode = '') {
         const src = (data && typeof data === 'object') ? data : SettingsStore?.data;
+        const defaultShow = typeof src?.showCompletedTasks === 'boolean'
+            ? src.showCompletedTasks : src?.excludeCompletedTasks !== true;
+        if (viewMode === 'comboBoard') {
+            const show = __tmGetActiveCustomBoardSet(src)?.showCompletedTasks;
+            return typeof show === 'boolean' ? show : defaultShow;
+        }
         const gid = String(groupId ?? src?.currentGroupId ?? 'all').trim() || 'all';
         const byGroup = src?.showCompletedTasksByGroup;
         if (byGroup && Object.prototype.hasOwnProperty.call(byGroup, gid) && typeof byGroup[gid] === 'boolean') return byGroup[gid];
-        if (src && typeof src.showCompletedTasks === 'boolean') return !!src.showCompletedTasks;
-        return !(src && src.excludeCompletedTasks === true);
+        return defaultShow;
     }
 
     function __tmSetShowCompletedTasksInSettings(show, data = null, groupId = null) {
@@ -2838,7 +2843,7 @@
     }
 
     function __tmApplyCompletedVisibilityToRuntime() {
-        const show = __tmGetShowCompletedTasksFromSettings();
+        const show = __tmGetShowCompletedTasksFromSettings(null, null, state.viewMode);
         const changed = state.showCompletedTasks !== show;
         state.showCompletedTasks = show;
         state.excludeCompletedTasks = !show;
@@ -2875,6 +2880,7 @@
         const opts = (options && typeof options === 'object') ? options : {};
         const data = SettingsStore?.data || {};
         const groupMode = __tmGetEffectiveGroupModeValue();
+        const viewMode = String(opts.viewMode || state?.viewMode || '').trim();
         const rule = Object.prototype.hasOwnProperty.call(opts, 'rule')
             ? opts.rule
             : __tmGetTaskSnapshotRuleForView();
@@ -2893,7 +2899,7 @@
             v: 1,
             day,
             groupId: String(opts.groupId || data.currentGroupId || 'all').trim() || 'all',
-            viewMode: String(opts.viewMode || state?.viewMode || '').trim(),
+            viewMode,
             activeDocId: String(opts.activeDocId || state?.activeDocId || 'all').trim() || 'all',
             ruleId: String(state?.currentRule ?? data.currentRule ?? '').trim(),
             rule: rule ? __tmStableSettingsJsonValue({
@@ -2908,13 +2914,13 @@
             hideInboxFromAllTab: data.hideInboxFromAllTab === true ? 1 : 0,
             newTaskDocId: String(data.newTaskDocId || '').trim(),
             groupMode,
-            kanbanBoardMode: String(opts.viewMode || state?.viewMode || '') === 'kanban' ? __tmGetKanbanBoardMode() : '',
+            kanbanBoardMode: viewMode === 'kanban' ? __tmGetKanbanBoardMode() : '',
             groupByDocName: groupMode === 'doc' ? 1 : 0,
             groupByTaskName: groupMode === 'task' ? 1 : 0,
             groupByTime: groupMode === 'time' ? 1 : 0,
             quadrantEnabled: groupMode === 'quadrant' ? 1 : 0,
             pinTasksWithinGroups: data.pinTasksWithinGroups ? 1 : 0,
-            showCompleted: __tmGetShowCompletedTasksFromSettings(data, opts.groupId) ? 1 : 0,
+            showCompleted: __tmGetShowCompletedTasksFromSettings(data, opts.groupId, viewMode) ? 1 : 0,
             completedTodayOnly: data.completedTasksTodayOnly ? 1 : 0,
             completedInlineInGroups: data.completedTasksInlineInGroups ? 1 : 0,
             completedTasksGroupBy: __tmNormalizeCompletedTasksGroupBy(data.completedTasksGroupBy),

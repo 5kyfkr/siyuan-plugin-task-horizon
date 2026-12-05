@@ -6,6 +6,27 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.3
+
+**Board sets**
+
+- Each board set now remembers its own **Show completed tasks** setting.
+
+**Kanban, board-set and whiteboard cards**
+
+- Simplify card styling and move the subtask count and expand control next to the title. Cards retain progress when completed subtasks are hidden. If all subtasks are hidden, the expanded card shows a message.
+
+**Calendar list**
+
+- Use the same subtask controls and hidden-subtask message on list cards.
+
+**Table and checklist settings**
+
+- Give table columns their own settings page and group compact-mode, hierarchy-line, and field options under **Checklist**.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.2
 
 **Calendar**
@@ -21,9 +42,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Task details**
 
 - Fix Ctrl+A and Cmd+A in task and subtask title editors.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.1
 

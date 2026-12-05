@@ -683,6 +683,7 @@ if (shouldMarkDirty) {
             state.viewMode = 'list';
             state.viewModeInitialized = true;
         }
+        __tmApplyCompletedVisibilityToRuntime();
         if (mobileStartupOpen && runtimeMobile) {
             // The mobile Dock (side panel) can claim the mount while this cold-start
             // open still waits for the first task load. Startup auto-open must always
@@ -720,6 +721,7 @@ if (shouldMarkDirty) {
                     });
                     profileRequiresTaskReload = appliedProfile?.customFieldReloadNeeded === true;
                 } catch (e) { profileRequiresTaskReload = true; }
+                __tmApplyCompletedVisibilityToRuntime();
                 try {
                     // Closing removes the mobile shell but retains task data.
                     // Apply the restored context before its first visible render.

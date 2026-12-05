@@ -32432,7 +32432,7 @@
                     prototypeSurface.querySelectorAll('[data-tm-proto-list-subtasks-owner]').forEach((section) => {
                         if (section.getAttribute('data-tm-proto-list-subtasks-owner') !== taskId) return;
                         section.classList.toggle('is-collapsed', collapsed);
-                        const toggle = section.querySelector('[data-tm-proto-list-action="toggle-subtasks"]');
+                        const toggle = section.closest('.tm-proto-list-task-card')?.querySelector('[data-tm-proto-list-action="toggle-subtasks"]');
                         toggle?.setAttribute('aria-expanded', String(!collapsed));
                         toggle?.setAttribute('title', collapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks"));
                         section.querySelector('[data-tm-kanban-subtasks-list]')?.setAttribute('aria-hidden', String(collapsed));
@@ -36256,13 +36256,14 @@
                 const isConcreteSchedule = eventApi?.allDay !== true
                     && (String(eventProps.__tmSource || '').trim() === 'schedule' || !!String(eventProps.__tmScheduleId || '').trim());
                 const useTaskDetailClick = !isConcreteSchedule;
-                const taskDetailClick = useTaskDetailClick ? ` onclick="tmOpenTaskDetail('${esc(id)}', event)"` : '';
+                const taskDetailClick = useTaskDetailClick ? ` onclick="if (!event.target.closest('[data-tm-proto-list-action]')) tmOpenTaskDetail('${esc(id)}', event)"` : '';
                 const bridge = globalThis.__tmCalendarKanbanCardHelpers || {};
                 const checkbox = typeof bridge.renderCheckboxWrap === 'function'
                     ? bridge.renderCheckboxWrap(checkboxTaskId, checkboxTask, { checked: done, stopMouseDown: true, stopPointerDown: true, stopClick: true })
                     : typeof __tmRenderTaskCheckboxWrap === 'function'
                         ? __tmRenderTaskCheckboxWrap(checkboxTaskId, checkboxTask, { checked: done, stopMouseDown: true, stopPointerDown: true, stopClick: true })
                     : `<input class="tm-task-checkbox" type="checkbox" data-task-id="${esc(checkboxTaskId)}" ${done ? 'checked' : ''} onchange="tmSetDone('${esc(checkboxTaskId)}', this.checked, event)" onclick="event.stopPropagation()">`;
+                const renderDetailButton = (taskId) => `<button class="tm-kanban-more tm-kanban-subtask-more" onclick="tmOpenTaskDetail('${esc(taskId)}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${typeof __tmRenderLucideIcon === 'function' ? __tmRenderLucideIcon('dots-three') : '⋯'}</button>`;
                 const showCompletedTasks = protoListShowCompletedTasks();
                 const childRows = children.filter((child) => !protoListTaskCanceled(child)
                     && (showCompletedTasks || !protoListTaskDone(child))).map((child) => {
@@ -36307,18 +36308,28 @@
                     const childAttrs = `data-id="${esc(childId)}"${globalThis.__tmTaskBackgroundAttrs?.(child, child.sourceTaskId || child.recurringSourceTaskId || childId) || ''} draggable="true" ondragstart="tmKanbanDragStart(event, '${esc(childId)}')" ondragend="tmKanbanDragEnd(event, '${esc(childId)}')" onpointerdown="tmKanbanCardPointerDown(event, '${esc(childId)}')"${useTaskDetailClick ? ` onclick="tmOpenTaskDetail('${esc(childId)}', event)"` : ` onclick="tmKanbanCardClick('${esc(childId)}', event)"`} oncontextmenu="tmShowTaskContextMenu(event, '${esc(childId)}')" ondblclick="tmKanbanCardDblClick('${esc(childId)}', event)"`;
                     const childTitleInner = `${childTitle}${typeof __tmRenderRecurringTaskInlineIcon === 'function' ? __tmRenderRecurringTaskInlineIcon(child) : ''}`;
                     const childMeta = String(protoListTaskMetaHtml(child, false, eventApi) || '').replace('tm-kanban-card-meta', 'tm-kanban-subtask-meta');
-                    return `<div class="${childClass}"${childPinnedStyle} ${childAttrs}><div class="tm-kanban-subtask-row-main">${childCheckbox}<div class="tm-kanban-subtask-text"><span class="tm-kanban-subtask-title tm-task-content-clickable" ${childTitleAttrs}>${childTitleInner}</span>${childMeta}</div><div class="tm-kanban-subtask-actions"><button class="tm-kanban-more tm-kanban-subtask-more" onclick="tmOpenTaskDetail('${esc(childId)}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${typeof __tmRenderLucideIcon === 'function' ? __tmRenderLucideIcon('dots-three') : '⋯'}</button></div></div></div>`;
+                    return `<div class="${childClass}"${childPinnedStyle} ${childAttrs}><div class="tm-kanban-subtask-row-main">${childCheckbox}<div class="tm-kanban-subtask-text"><span class="tm-kanban-subtask-title tm-task-content-clickable" ${childTitleAttrs}>${childTitleInner}</span>${childMeta}</div><div class="tm-kanban-subtask-actions">${renderDetailButton(childId)}</div></div></div>`;
                 }).join('');
+                const collapsed = children.length > 0 && protoListCollapsedTaskIds().has(id);
+                const completed = children.filter((child) => protoListTaskDone(child) || protoListTaskCanceled(child)).length;
+                const progress = children.length ? Math.round((completed / children.length) * 100) : 0;
+                const hiddenSubtasksNoteHtml = !showCompletedTasks && !childRows && children.length > 0 && completed === children.length
+                    ? `<div class="tm-kanban-subtasks-hidden-note">${__tmT("task.completedSubtasksHiddenInCard")}</div>`
+                    : '';
+                const subtaskToggleAttrs = `type="button" data-tm-proto-list-action="toggle-subtasks" data-tm-proto-list-task-id="${esc(id)}" aria-expanded="${!collapsed}" title="${collapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks")}"`;
+                const cardSubtaskToggleHtml = children.length
+                    ? `<button class="tm-kanban-subtask-toggle-control" ${subtaskToggleAttrs}><span class="tm-badge tm-badge--count tm-kanban-subtasks-count">${completed}/${children.length}</span><span class="tm-kanban-subtasks-chevron" aria-hidden="true"><svg class="tm-tree-toggle-icon" aria-hidden="true" viewBox="0 0 16 16" width="12" height="12"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>`
+                    : '';
+                const cardActionsHtml = children.length
+                    ? `<div class="tm-kanban-subtask-actions">${renderDetailButton(id)}${cardSubtaskToggleHtml}</div>`
+                    : '';
                 const subtaskHtml = children.length
-                    ? (() => {
-                        const collapsed = protoListCollapsedTaskIds().has(id);
-                        const completed = children.filter((child) => protoListTaskDone(child) || protoListTaskCanceled(child)).length;
-                        const progress = children.length ? Math.round((completed / children.length) * 100) : 0;
-                        const subtaskIcon = typeof bridge.renderBadgeIcon === 'function'
-                            ? bridge.renderBadgeIcon('clipboard-list', 14)
-                            : typeof __tmRenderBadgeIcon === 'function' ? __tmRenderBadgeIcon('clipboard-list', 14) : '';
-                        return `<section class="tm-kanban-subtasks tm-proto-list-subtasks tm-kanban--clean${collapsed ? ' is-collapsed' : ''}" data-tm-proto-list-subtasks-owner="${esc(id)}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.subtasks")}"><button class="tm-kanban-subtasks-head" type="button" data-tm-proto-list-action="toggle-subtasks" data-tm-proto-list-task-id="${esc(id)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks")}"><span class="tm-kanban-subtasks-label">${subtaskIcon}<span>${__tmT("calendar.subtasks")}</span></span><span class="tm-badge tm-badge--count">${completed}/${children.length}</span><span class="tm-kanban-subtasks-chevron" aria-hidden="true"></span></button><div class="tm-kanban-subtasks-progress" role="presentation"><span style="width:${progress}%"></span></div><div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list aria-hidden="${collapsed ? 'true' : 'false'}">${childRows}</div></section>`;
-                    })()
+                    ? `
+                        <section class="tm-kanban-subtasks tm-proto-list-subtasks tm-kanban--clean${collapsed ? ' is-collapsed' : ''}" data-tm-proto-list-subtasks-owner="${esc(id)}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.subtasks")}">
+                            <div class="tm-kanban-subtasks-progress" role="presentation"><span style="width:${progress}%"></span></div>
+                            <div class="tm-kanban-subtasks-list" data-tm-kanban-subtasks-list aria-hidden="${collapsed ? 'true' : 'false'}">${childRows || hiddenSubtasksNoteHtml}</div>
+                        </section>
+                    `
                     : '';
                 const overdueClass = options.kind === 'expired' ? ' tm-kanban-card--overdue' : '';
                 const pinned = typeof protoListTaskPinned === 'function'
@@ -36329,7 +36340,7 @@
                 const reminderTime = buildCalendarMergedReminderMarkup(eventProps);
                 const reminderTitle = eventProps.__tmMergedReminderLabel
                     ? ` title="${esc(__tmT("calendar.reminder2", { value1: task.content || eventApi.title || '', tmMergedReminderLabel: eventProps.__tmMergedReminderLabel }))}"` : '';
-                return `<div class="tm-proto-list-event tm-proto-list-task-card tm-kanban-card${done ? ' tm-kanban-card--done' : ''}${pinnedClass}${overdueClass}" data-tm-proto-event="${esc(eventId)}" data-tm-proto-list-task-id="${esc(id)}"${globalThis.__tmTaskBackgroundAttrs?.(task, task.sourceTaskId || task.recurringSourceTaskId || id) || ''}${taskDetailClick}${reminderTitle} style="--tm-proto-event-color:${protoEventColor(eventApi)}${pinnedStyle}"><div class="tm-kanban-card-top tm-kanban-card-main"><div class="tm-kanban-card-head">${checkbox}<div class="tm-kanban-card-text"><div class="tm-proto-list-task-title"><span class="tm-kanban-card-title-inline${parentTitleClass}" style="${protoListTaskTitleStyle(task)}">${protoListTaskTitleHtml(task, eventApi?.title)}</span>${reminderTime}</div>${protoListTaskMetaHtml(task, true, eventApi)}</div></div></div>${subtaskHtml}</div>`;
+                return `<div class="tm-proto-list-event tm-proto-list-task-card tm-kanban-card${done ? ' tm-kanban-card--done' : ''}${pinnedClass}${overdueClass}" data-tm-proto-event="${esc(eventId)}" data-tm-proto-list-task-id="${esc(id)}"${globalThis.__tmTaskBackgroundAttrs?.(task, task.sourceTaskId || task.recurringSourceTaskId || id) || ''}${taskDetailClick}${reminderTitle} style="--tm-proto-event-color:${protoEventColor(eventApi)}${pinnedStyle}"><div class="tm-kanban-card-top tm-kanban-card-main"><div class="tm-kanban-card-head">${checkbox}<div class="tm-kanban-card-text"><div class="tm-kanban-card-title-row"><span class="tm-kanban-card-title-inline${parentTitleClass}" style="${protoListTaskTitleStyle(task)}">${protoListTaskTitleHtml(task, eventApi?.title)}</span>${reminderTime}${cardActionsHtml}</div>${protoListTaskMetaHtml(task, true, eventApi)}</div></div></div>${subtaskHtml}</div>`;
             };
             const protoListEventRow = (eventApi, kind = 'regular') => {
                 const id = String(eventApi?.id || '').trim();

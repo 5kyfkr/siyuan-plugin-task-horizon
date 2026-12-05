@@ -12,6 +12,7 @@ const storeSource = read('10-stores-rules-and-cache.js');
 const syncSource = read('render/39-render-doc-group-sync-and-refresh.js');
 const controlsSource = read('render/45-render-shell-controls-and-resize.js');
 const dialogSource = read('30-dialogs-and-ui-foundation.js');
+const boardSource = read('35-custom-board-runtime.js');
 const whiteboardSource = read('task-runtime/51-whiteboard-and-link-runtime.js');
 const exportSource = read('settings/64-export-runtime.js');
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -65,6 +66,8 @@ function harness(overrides = {}) {
         WhiteboardStore: { loaded: false },
     });
     context.window = context;
+    vm.runInContext(between(storeSource, '    function __tmNormalizeCustomBoardGroupMode(', '    // 设置存储'), context);
+    vm.runInContext(between(boardSource, '    function __tmNormalizeCustomBoardScope(', '    function __tmBuildCustomBoardProjectionShell('), context);
     vm.runInContext(between(dialogSource, '    const __TM_DOC_TAB_CUSTOM_GROUP_ACTIVE_PREFIX =', '    function __tmFindDocTabCustomGroupById('), context);
     vm.runInContext(between(whiteboardSource, '    function __tmRemoveWhiteboardScopes(', '    function __tmGetWhiteboardAllTabsDocOrderByGroupMap('), context);
     vm.runInContext(helpers, context);
@@ -104,6 +107,66 @@ test('A, B and all remember independent values without rewriting the legacy defa
     context.__tmNormalizeCompletedVisibilitySettings(data);
     assert.equal(data.showCompletedTasks, true);
     assert.equal(data.excludeCompletedTasks, false);
+});
+
+test('combination board sets remember their own choices across groups and settings reload', async () => {
+    const { context, data, storage } = harness({
+        showCompletedTasksByGroup: { A: false, B: true },
+        customBoardSets: [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }],
+        activeCustomBoardSetId: 'first',
+    });
+    const apply = () => {
+        context.__tmApplyCompletedVisibilityToRuntime();
+        return context.state.showCompletedTasks;
+    };
+    context.state.viewMode = 'comboBoard';
+    assert.equal(apply(), true, 'a legacy board uses the global default even on a group with its own override');
+    await context.tmToggleShowCompletedTasks();
+    assert.equal(apply(), false);
+    data.currentGroupId = 'B';
+    assert.equal(apply(), false);
+    data.activeCustomBoardSetId = 'second';
+    assert.equal(apply(), true);
+    await context.tmToggleShowCompletedTasks(true);
+    data.activeCustomBoardSetId = 'first';
+    assert.equal(apply(), false);
+    assert.deepEqual(plain(data.showCompletedTasksByGroup), { A: false, B: true });
+    vm.runInContext(between(read('settings/70-doc-group-and-settings-actions.js'), '    window.updateShowCompletedTasks =', '    window.updateSemanticDateAutoPromptEnabled ='), context);
+    await context.updateShowCompletedTasks(false);
+    assert.equal(data.showCompletedTasksByGroup.B, false);
+    await context.updateShowCompletedTasks(true);
+    assert.equal(apply(), false, 'the document-group setting remains independent when opened from a combination board');
+    context.state.viewMode = 'list';
+    assert.equal(apply(), true);
+
+    const save = storeSource.match(/^\s*Storage.set\('tm_custom_board_sets'.*$/m)[0];
+    const load = between(storeSource, "            const customBoardSets = Storage.get('tm_custom_board_sets'", '            this.data.viewSwitcherStyle =');
+    vm.runInContext(`(function() { ${save} }).call(SettingsStore)`, context);
+    data.customBoardSets = [];
+    storage.set('tm_active_custom_board_set_id', 'first');
+    vm.runInContext(`(function() { ${load} }).call(SettingsStore)`, context);
+    context.state.viewMode = 'comboBoard';
+    assert.equal(apply(), false);
+    data.activeCustomBoardSetId = 'second';
+    assert.equal(apply(), true);
+});
+
+test('a delayed board save cannot repaint a different combination board set', async () => {
+    const { context, data, renders } = harness({
+        customBoardSets: [{ id: 'first', name: 'First' }, { id: 'second', name: 'Second' }],
+        activeCustomBoardSetId: 'first',
+    });
+    context.state.viewMode = 'comboBoard';
+    let finishSave;
+    context.SettingsStore.save = () => new Promise(resolve => { finishSave = resolve; });
+    const pending = context.tmToggleShowCompletedTasks(false);
+    data.activeCustomBoardSetId = 'second';
+    context.__tmApplyCompletedVisibilityToRuntime();
+    finishSave();
+    await pending;
+    assert.equal(context.state.showCompletedTasks, true);
+    assert.equal(data.customBoardSets[0].showCompletedTasks, false);
+    assert.deepEqual(renders, []);
 });
 
 test('explicit overrides work when the old global choice was hidden', () => {
@@ -295,5 +358,5 @@ test('group switches and loader restore visibility before any asynchronous first
     assert.ok(loaderStart >= 0);
     assert.ok(loader.indexOf('__tmApplyCompletedVisibilityToRuntime();', loaderStart) < loader.indexOf('await ', loaderStart));
     assert.doesNotMatch(loader, /state\.showCompletedTasks = !!SettingsStore\.data\.showCompletedTasks/);
-    assert.match(storeSource, /showCompleted: __tmGetShowCompletedTasksFromSettings\(data, opts\.groupId\)/);
+    assert.match(storeSource, /showCompleted: __tmGetShowCompletedTasksFromSettings\(data, opts\.groupId, viewMode\)/);
 });

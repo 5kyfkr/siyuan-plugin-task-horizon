@@ -15,7 +15,7 @@ const read = file => baseline && changedRuntimeFiles.has(file)
     : fs.readFileSync(path.join(root, file), 'utf8');
 const manifest = JSON.parse(read('src/task-horizon/manifest.main.json'));
 let runtime = manifest.scripts.map(file => read('src/task-horizon/' + file)).join('\n');
-const cardStart = 'const renderCard = (task, depthInCol, isSub, isChildRoot, parentTxt, childrenHtml, toggleHtml, isParent, inCompletedRootGroup = false, usePassedTask = false) => {';
+const cardStart = 'const renderCard = (task, isSub, isChildRoot, parentTxt, childrenHtml, hasVisibleChildren, inCompletedRootGroup = false, usePassedTask = false) => {';
 assert.ok(runtime.includes(cardStart));
 runtime = runtime.replace(cardStart, cardStart + '\nwindow.largeBoardTest.cardRenders++;');
 const startup = runtime.lastIndexOf("    if (document.readyState === 'loading') {");

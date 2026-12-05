@@ -91,6 +91,7 @@ class FakeElement {
 
 const count = new FakeElement(['tm-badge--count']);
 const progress = new FakeElement();
+const hiddenSubtasksNote = new FakeElement();
 const remainingCount = new FakeElement(['tm-task-child-count'], {
     'data-tm-subtask-count-format': 'remaining',
 });
@@ -107,6 +108,7 @@ const modal = new FakeElement();
 modal.querySelectorAll = (selector) => {
     if (selector.includes('data-tm-subtask-count-owner')) return [count, remainingCount];
     if (selector.includes('data-tm-subtask-progress-owner')) return [progress, backgroundProgress];
+    if (selector.includes('data-tm-subtask-hidden-note-owner')) return [hiddenSubtasksNote];
     return [];
 };
 
@@ -182,6 +184,7 @@ context.__tmTaskStore.listProjectedDirectChildren = () => children;
 assert.equal(context.__tmSyncTaskSubtaskSummaryInPlace('parent', modal), true);
 assert.equal(count.textContent, '1/2');
 assert.equal(detailCount.textContent, '1/2');
+assert.equal(hiddenSubtasksNote.hidden, true);
 assert.equal(remainingCount.textContent, '1');
 assert.equal(remainingCount.hidden, false);
 assert.equal(progress.style.width, '50%');
@@ -191,6 +194,7 @@ children[1].taskMarker = '-';
 assert.equal(context.__tmSyncTaskSubtaskSummaryInPlace('parent', modal), true);
 assert.equal(count.textContent, '2/2', 'abandoned subtasks must count toward the parent completion total');
 assert.equal(detailCount.textContent, '2/2');
+assert.equal(hiddenSubtasksNote.hidden, false);
 assert.equal(remainingCount.textContent, '0');
 assert.equal(remainingCount.hidden, true);
 assert.equal(progress.style.width, '100%');
@@ -207,6 +211,7 @@ children[0].taskMarker = ' ';
 children[1].taskMarker = '/';
 assert.equal(context.__tmSyncTaskSubtaskSummaryInPlace('parent', modal), true);
 assert.equal(count.textContent, '0/2', 'reopening abandoned subtasks must restore the remaining count');
+assert.equal(hiddenSubtasksNote.hidden, true);
 assert.equal(detailCount.textContent, '0/2');
 assert.equal(remainingCount.textContent, '2');
 assert.equal(remainingCount.hidden, false);
@@ -251,9 +256,9 @@ assert.match(kanbanSource, /data-tm-subtask-count-owner=/);
 assert.match(kanbanSource, /data-tm-subtask-progress-owner=/);
 assert.match(listSource, /const progressBgStyle = progressPercent > 0/,
     'list progress must depend on the complete child set, not the filtered visible-child set');
-assert.match(kanbanSource, /const nestedSubtasksHtml = \(isSub && totalChildren > 0\)/,
+assert.match(kanbanSource, /const nestedSubtasksHtml = \(isSub && hasSubtasks\)/,
     'nested kanban progress must remain mounted when every completed grandchild is filtered out');
-assert.match(kanbanSource, /const hasDirectChildren = getDirectChildStats\(task\)\.total > 0;[\s\S]*depthInCol === 0 && hasDirectChildren/,
+assert.match(kanbanSource, /const totalChildren = directChildStats\.total;\s*const hasSubtasks = totalChildren > 0;[\s\S]*const hasSubtaskDisclosure = hasSubtasks\b/,
     'root kanban progress must use the complete child set even when no child card remains visible');
 assert.match(whiteboardSource, /data-tm-subtask-count-owner=/);
 assert.match(whiteboardSource, /data-tm-subtask-progress-owner=/);
