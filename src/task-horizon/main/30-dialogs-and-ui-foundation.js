@@ -5757,7 +5757,9 @@ return Number(state.contextInteractionQuietUntil || 0);
 
             const modal = document.createElement('div');
             modal.className = 'tm-prompt-modal';
-            const normalizedDocs = (Array.isArray(docs) ? docs : [])
+            const loadDocs = typeof options.loadDocs === 'function' ? options.loadDocs : null;
+            const groups = Array.isArray(options.groups) ? options.groups : [];
+            const normalizeDocs = (entries) => (Array.isArray(entries) ? entries : [])
                 .map((doc) => {
                     const id = String(doc?.id || '').trim();
                     if (!id) return null;
@@ -5765,14 +5767,17 @@ return Number(state.contextInteractionQuietUntil || 0);
                     const displayName = __tmGetDocDisplayName({ ...doc, name: rawName }, rawName) || rawName;
                     const alias = __tmGetDocAliasValue({ ...doc, name: rawName });
                     const path = String(doc?.path || '').trim();
+                    const location = loadDocs && doc.notebook
+                        ? __tmGetNotebookDisplayName(doc.notebook, doc.notebook) + path
+                        : path;
                     return {
                         ...doc,
                         id,
                         name: rawName,
                         displayName,
                         alias,
-                        path,
-                        searchText: [displayName, rawName, alias, id, path].join('\n').toLowerCase(),
+                        location,
+                        searchText: [displayName, rawName, alias, id, location].join('\n').toLowerCase(),
                     };
                 })
                 .filter(Boolean);
@@ -5780,10 +5785,16 @@ return Number(state.contextInteractionQuietUntil || 0);
             const emptyText = String(options?.emptyText || '').trim() || __tmT("calendar.noMatchingDocuments");
             const limit = Math.max(20, Math.min(200, Math.round(Number(options?.limit) || 80)));
             const fallbackDocIcon = __tmRenderLucideIcon('file-text');
+            const groupLabel = __tmT('task.documentGroups');
+            const groupOptions = groups.map(({ id, name }) => `<option value="${esc(id)}">${esc(name)}</option>`).join('');
 
             modal.innerHTML = `
                 <div class="tm-prompt-box" style="width:min(92vw,560px);max-height:78vh;display:flex;flex-direction:column;">
                     <div class="tm-prompt-title">${esc(String(title || __tmT("calendar.searchDocuments")))}</div>
+                    ${groupOptions ? `<select class="tm-prompt-input tm-prompt-select" data-tm-doc-search-group aria-label="${esc(groupLabel)}">
+                        <option value="all">${esc(__tmT('settings.allGroups'))}</option>
+                        ${groupOptions}
+                    </select>` : ''}
                     <input class="tm-prompt-input" data-tm-doc-search-input placeholder="${esc(placeholder)}" autocomplete="off">
                     <div data-tm-doc-search-count style="margin-top:8px;font-size:12px;color:var(--tm-secondary-text);"></div>
                     <div data-tm-doc-search-list style="margin-top:10px;max-height:min(52vh,420px);overflow:auto;"></div>
@@ -5797,17 +5808,21 @@ return Number(state.contextInteractionQuietUntil || 0);
             __tmApplyPopupOpenAnimation(modal, modal.querySelector('.tm-prompt-box'));
 
             const input = modal.querySelector('[data-tm-doc-search-input]');
+            const groupSelect = modal.querySelector('[data-tm-doc-search-group]');
             const countEl = modal.querySelector('[data-tm-doc-search-count]');
             const listEl = modal.querySelector('[data-tm-doc-search-list]');
             const cancelBtn = modal.querySelector('#tm-doc-search-cancel');
 
             const removeFromStack = __tmModalStackBind(() => cancelBtn.click());
-            let currentMatches = normalizedDocs.slice();
+            let normalizedDocs = normalizeDocs(docs);
+            let currentMatches = [];
+            let statusText = '';
+            let loadVersion = 0;
 
-            const finish = (value) => {
+            const finish = (doc) => {
                 removeFromStack();
                 modal.remove();
-                resolve(value || null);
+                resolve(doc ? (loadDocs ? { ...doc, groupId: groupSelect?.value || 'all' } : doc.id) : null);
             };
 
             const renderList = () => {
@@ -5817,15 +5832,15 @@ return Number(state.contextInteractionQuietUntil || 0);
                     : normalizedDocs.slice();
 
                 if (countEl instanceof HTMLElement) {
-                    countEl.textContent = keyword
-                        ? __tmT("task.foundDocuments", { length: currentMatches.length })
-                        : __tmT("task.thisGroupHasDocuments", { length: normalizedDocs.length });
+                    if (statusText) countEl.textContent = '';
+                    else if (keyword || loadDocs) countEl.textContent = __tmT('task.foundDocuments', { length: currentMatches.length });
+                    else countEl.textContent = __tmT('task.thisGroupHasDocuments', { length: normalizedDocs.length });
                 }
                 if (!(listEl instanceof HTMLElement)) return;
                 listEl.innerHTML = '';
 
                 if (!currentMatches.length) {
-                    listEl.innerHTML = `<div style="padding:12px 4px;color:var(--tm-secondary-text);font-size:13px;">${esc(emptyText)}</div>`;
+                    listEl.innerHTML = `<div style="padding:12px 4px;color:var(--tm-secondary-text);font-size:13px;">${esc(statusText || (loadDocs && !keyword ? __tmT('task.noOtherDestinationDocuments') : emptyText))}</div>`;
                     return;
                 }
 
@@ -5836,7 +5851,8 @@ return Number(state.contextInteractionQuietUntil || 0);
                     row.style.cssText = 'display:flex;align-items:center;gap:8px;width:100%;padding:10px 12px;margin-bottom:6px;text-align:left;justify-content:flex-start;';
                     const metaParts = [];
                     if (doc.alias && doc.alias !== doc.displayName && doc.alias !== doc.name) metaParts.push(__tmT("task.alias", { alias: doc.alias }));
-                    metaParts.push(doc.id);
+                    metaParts.push(loadDocs && doc.location ? doc.location : doc.id);
+                    if (loadDocs && doc.location) row.title = doc.location;
                     row.innerHTML = `
                         ${__tmRenderDocIcon(doc, { size: 14, fallbackHtml: fallbackDocIcon })}
                         <div style="min-width:0;flex:1;">
@@ -5844,7 +5860,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                             <div style="margin-top:3px;font-size:12px;color:var(--tm-secondary-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(metaParts.join(' · '))}</div>
                         </div>
                     `;
-                    row.onclick = () => finish(doc.id);
+                    row.onclick = () => finish(doc);
                     listEl.appendChild(row);
                 });
 
@@ -5856,6 +5872,23 @@ return Number(state.contextInteractionQuietUntil || 0);
                 }
             };
 
+            const loadScope = async () => {
+                const version = ++loadVersion;
+                statusText = __tmT('task.loadingDocuments2');
+                normalizedDocs = [];
+                renderList();
+                try {
+                    const entries = await loadDocs(groupSelect?.value || 'all');
+                    if (!modal.isConnected || version !== loadVersion) return;
+                    normalizedDocs = normalizeDocs(entries);
+                    statusText = '';
+                } catch (e) {
+                    if (!modal.isConnected || version !== loadVersion) return;
+                    statusText = __tmT('task.failedToSearchDocuments');
+                }
+                renderList();
+            };
+            if (groupSelect) groupSelect.onchange = loadScope;
             cancelBtn.onclick = () => finish(null);
             if (input instanceof HTMLInputElement) {
                 input.oninput = () => renderList();
@@ -5868,7 +5901,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     if (e.key === 'Enter' && !e.isComposing) {
                         e.preventDefault();
                         const first = currentMatches[0];
-                        if (first?.id) finish(first.id);
+                        if (first) finish(first);
                     }
                 };
                 try {
@@ -5881,7 +5914,8 @@ return Number(state.contextInteractionQuietUntil || 0);
                 if (e.target === modal) finish(null);
             };
 
-            renderList();
+            if (loadDocs) void loadScope();
+            else renderList();
         });
     }
 
@@ -12988,6 +13022,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         const currentGroupId = String(options?.groupId || SettingsStore.data.currentGroupId || 'all').trim() || 'all';
         const excludeDocId = String(options?.excludeDocId || '').trim();
         const includeCurrent = options?.includeCurrent === true;
+        const strictScope = options.strictScope === true;
         const targetDocs = __tmGetCurrentGroupSourceEntries(currentGroupId);
         const seenDocIds = new Set();
         const docIds = [];
@@ -12999,9 +13034,9 @@ return Number(state.contextInteractionQuietUntil || 0);
         };
 
         if (targetDocs.length > 0) {
-            await Promise.all(targetDocs.map((entry) => __tmExpandSourceEntryDocIds(entry, pushDocId)));
+            await Promise.all(targetDocs.map((entry) => __tmExpandSourceEntryDocIds(entry, pushDocId, { completeScope: options.completeScope === true })));
         }
-        if (!docIds.length) {
+        if (!docIds.length && !strictScope) {
             __tmSortDocEntriesForTabs(state.taskTree || [], currentGroupId).forEach((doc) => pushDocId(doc?.id));
         }
         if (!docIds.length) return [];
@@ -13033,6 +13068,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     created: String(meta?.created || '').trim(),
                     icon: __tmNormalizeDocIconValue(meta?.icon),
                     path: String(meta?.path || '').trim(),
+                    ...(strictScope ? { notebook: String(meta?.notebook || '').trim() } : {}),
                 };
             })
             .filter((doc) => !!doc.id && (includeCurrent || doc.id !== excludeDocId));

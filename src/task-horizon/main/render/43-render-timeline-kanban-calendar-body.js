@@ -31,7 +31,7 @@
                     html += `<td class="tm-task-content-cell" style="${getCellStyle('content')}">${String(opts.contentHtml || '')}</td>`;
                     break;
                 case 'doc':
-                    html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToMoveToAnotherDocumentInThisGroup")}" onclick="tmPickTaskDocInline('${task.id}', this, event)">${esc(task.docName || '')}</td>`;
+                    html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.clickToSwitchDocument")}" onclick="tmPickTaskDocInline('${task.id}', this, event)">${esc(task.docName || '')}</td>`;
                     break;
                 case 'h2':
                     html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" onclick="tmPickHeadingInline('${task.id}', this, event)">${esc(__tmNormalizeHeadingText(task.h2) || __tmT("common.none"))}</td>`;

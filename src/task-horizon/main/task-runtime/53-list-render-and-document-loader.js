@@ -339,7 +339,7 @@
                         break;
                     case 'doc':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToMoveToAnotherDocumentInThisGroup")}" data-tm-click-action="pick-document">${esc(docName || '')}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.clickToSwitchDocument")}" data-tm-click-action="pick-document">${esc(docName || '')}</td>`;
                         break;
                     case 'h2':
                         rowHtml += `
@@ -4601,6 +4601,7 @@ if (ev) {
                 customOrderPlacement: data.customOrderPlacement === true,
                 preserveRenderWindow: data.preserveRenderWindow === true || hooks.preserveRenderWindow === true,
                 preserveTargetCollapse: data.preserveTargetCollapse === true,
+                respectCurrentTaskScope: data.respectCurrentTaskScope === true,
                 crossDoc: String(String(task.docId || task.root_id || '').trim() !== targetDocId ? '1' : ''),
                 showErrorHint: hooks.showErrorHint !== false && typeof hooks.onError !== 'function',
                 suppressHint: hooks.suppressHint === true,
@@ -5116,6 +5117,7 @@ if (ev) {
                 __tmCancelPendingTaskMutationTimers(scheduleCleanupTaskIds);
             }
         } catch (e) {}
+        let alreadyMissing = false;
         try {
             await __tmBackendAdapter.deleteBlock(tid);
         } catch (deleteError) {
@@ -5125,6 +5127,7 @@ if (ev) {
                 missing = !Array.isArray(rows) || rows.length === 0;
             } catch (readError) {}
             if (!missing) throw deleteError;
+            alreadyMissing = true;
         }
         try {
             const docId = String(taskBeforeDelete?.root_id || taskBeforeDelete?.docId || '').trim();
@@ -5139,7 +5142,7 @@ if (ev) {
             skipDeletedTaskBlockWrites: true,
         });
         try { scheduleCleanupTaskIds.forEach((taskId) => __tmPurgeRecurringInstanceTasks(taskId)); } catch (e) {}
-        return true;
+        return { deleted: true, alreadyMissing };
     }
 
     // 删除任务

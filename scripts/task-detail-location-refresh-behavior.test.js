@@ -90,21 +90,28 @@ for (const pendingDoc of ['', 'c', 'native']) {
         else if (pendingDoc) move(pendingDoc);
         const exclusions = [];
         const requests = [];
+        const hints = [];
+        let settle;
         Object.assign(context, {
             __tmTaskStateKernel: { getTask: () => task },
             __tmEnsureEditableTaskLike: () => true,
             __tmGetVisibleDocTabsForCurrentGroup: () => context.state.allDocuments,
-            __tmResolveCurrentGroupAllDocEntries: async ({ excludeDocId }) => {
+            __tmGetDocTaskStateForTabs: () => ({ hasUndone: true }),
+            __tmResolveCurrentGroupAllDocEntries: async ({ excludeDocId, groupId, strictScope, completeScope }) => {
+                assert.equal(groupId, 'all');
+                assert.equal(strictScope && completeScope, true);
                 exclusions.push(excludeDocId);
                 return [{ id: 'b', name: 'B' }];
             },
             showSelectPrompt: async () => '__tm_search__',
-            __tmOpenDocSearchPrompt: async () => 'b',
-            __tmRequireTaskMutation: () => (taskId, payload) => {
+            __tmOpenDocSearchPrompt: async (title, docs, options) => (await options.loadDocs('all'))[0],
+            __tmIsDocInCurrentTaskScope: () => false,
+            __tmRequireTaskMutation: () => (taskId, payload, hooks) => {
                 requests.push(payload);
+                settle = hooks.onSuccess;
                 store.applyMutation({ type: 'moveTask', phase: 'optimistic', opId: 'search-move', taskId, data: payload }, { applyLocal: false });
             },
-            hint() {},
+            hint: (message, type) => hints.push({ message, type }),
         });
         const start = interactions.indexOf('    window.tmPickTaskDocInline = async function(');
         const end = interactions.indexOf('\n    window.tmEditPriority =', start);
@@ -114,6 +121,10 @@ for (const pendingDoc of ['', 'c', 'native']) {
         assert.deepEqual(exclusions, [pendingDoc ? 'c' : 'a'], 'the picker excludes the latest projected owner');
         assert.equal(requests.length, 1);
         assert.equal(requests[0].targetDocName, 'B');
+        assert.equal(requests[0].respectCurrentTaskScope, true);
+        assert.deepEqual(hints, []);
+        settle();
+        assert.equal(hints[0]?.type, 'success');
         for (const resolver of ['__tmGetChecklistDetailTaskById', '__tmGetTaskDetailTaskById']) {
             assert.equal(context[resolver]('task').docName, 'B');
         }
@@ -216,3 +227,25 @@ for (const mode of ['list', 'checklist']) {
         assert.deepEqual(refreshedDocs, ['c'], 'the delayed retry reads the latest location');
     });
 }
+
+
+test('a cross-group move removes the source without inserting a foreign document into the current view', () => {
+    const { context, task } = setup();
+    const sourceDoc = { id: 'a', tasks: [task] };
+    const rebuiltDocs = [];
+    context.state.taskTree = [sourceDoc];
+    context.state.__tmLoadedDocIdsForTasks = ['a'];
+    Object.assign(context, {
+        __tmResolveOptimisticTaskId: (id) => id,
+        __tmRemoveTaskFromLocalState: (id) => { sourceDoc.tasks = sourceDoc.tasks.filter((item) => item.id !== id); },
+        __tmRebuildLocalDocTree: (id) => rebuiltDocs.push(id),
+    });
+    for (const name of ['__tmIsDocInCurrentTaskScope', '__tmApplyMoveOptimisticLocal']) {
+        vm.runInContext(extract(moves, name), context);
+    }
+    assert.equal(context.__tmApplyMoveOptimisticLocal({ taskId: 'task', targetDocId: 'b',
+        snapshot: { task, docId: 'a' }, respectCurrentTaskScope: true }), true);
+    assert.deepEqual(sourceDoc.tasks, []);
+    assert.deepEqual(context.state.taskTree, [sourceDoc]);
+    assert.deepEqual(rebuiltDocs, ['a']);
+});

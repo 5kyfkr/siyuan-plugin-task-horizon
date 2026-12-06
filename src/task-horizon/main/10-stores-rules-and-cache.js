@@ -82,6 +82,8 @@
 
     const PLUGIN_STORAGE_DIR = '/data/storage/petal/siyuan-plugin-task-horizon';
     const META_FILE_PATH = `${PLUGIN_STORAGE_DIR}/task-meta.json`;
+    const __TM_TASK_HISTORY_META_KEY = 'taskHistory';
+    const __TM_TASK_HISTORY_LIMIT = 100;
     const SETTINGS_FILE_PATH = `${PLUGIN_STORAGE_DIR}/task-settings.json`;
     const TASK_TEMPLATES_FILE_PATH = `${PLUGIN_STORAGE_DIR}/task-templates.json`;
     const WHITEBOARD_DATA_FILE_PATH = `${PLUGIN_STORAGE_DIR}/whiteboard-data.json`;
@@ -1391,7 +1393,8 @@
             const form = new FormData();
             form.append('path', targetPath);
             form.append('isDir', 'false');
-            const compactJson = targetPath === TASK_SNAPSHOT_FILE_PATH
+            const compactJson = targetPath === META_FILE_PATH
+                || targetPath === TASK_SNAPSHOT_FILE_PATH
                 || targetPath === TASK_INDEX_FILE_PATH
                 || targetPath === DOC_SCOPE_CACHE_FILE_PATH;
             const jsonText = compactJson ? JSON.stringify(data) : JSON.stringify(data, null, 2);
@@ -7484,6 +7487,32 @@
         return Object.keys(next).length ? next : null;
     }
 
+    function __tmMergeTaskHistoryEntries(...sources) {
+        const entries = new Map();
+        for (const source of sources) {
+            if (!Array.isArray(source)) continue;
+            for (const entry of source) {
+                if (!entry?.id || !entry.taskId || entries.has(entry.id)
+                    || !Number.isFinite(entry.time) || Math.abs(entry.time) > 8.64e15) continue;
+                if (entry.kind ? !['move', 'delete', 'recycle', 'restore'].includes(entry.kind)
+                    : typeof entry.from !== 'string' || typeof entry.to !== 'string') continue;
+                entries.set(entry.id, entry);
+            }
+        }
+        return [...entries.values()].sort((a, b) => b.time - a.time).slice(0, __TM_TASK_HISTORY_LIMIT);
+    }
+
+    function __tmReadPendingTaskHistory() {
+        const workspace = globalThis.window?.siyuan?.config?.system?.workspaceDir || '';
+        const key = `task-horizon:task-history-pending:v1:${workspace}`;
+        try {
+            const raw = globalThis.window?.localStorage?.getItem(key);
+            return { key, raw, entries: __tmMergeTaskHistoryEntries(JSON.parse(raw || '[]')) };
+        } catch (e) {
+            return { key, raw: null, entries: [] };
+        }
+    }
+
     function __tmCompactTaskMetaStoreData(raw) {
         const source = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
         const data = {};
@@ -7491,6 +7520,11 @@
         Object.entries(source).forEach(([id, entry]) => {
             if (id === __TM_CUSTOM_TASK_ORDER_META_KEY) {
                 data[id] = entry;
+                return;
+            }
+            if (id === __TM_TASK_HISTORY_META_KEY) {
+                if (Array.isArray(entry)) data[id] = entry;
+                else changed = true;
                 return;
             }
             const compacted = __tmCompactTaskMetaEntry(entry);
@@ -7523,6 +7557,7 @@
         savePromiseResolve: null,
         mutationRevision: 0,
         lastSerialized: JSON.stringify(__tmInitialMetaCache),
+        metadataSaveDirty: false,
         initialCompactionDirty: __tmInitialMetaCacheState.changed,
         orphanCleanupScheduled: false,
         orphanCleanupRunning: false,
@@ -7555,6 +7590,7 @@
                                 this.initialCompactionDirty = false;
                                 this.loaded = true;
                                 if (compacted.changed) this.scheduleSave();
+                                this.schedulePendingTaskHistorySave();
                                 this.scheduleOrphanCleanup();
                                 return;
                             }
@@ -7575,7 +7611,25 @@
                 this.initialCompactionDirty = false;
                 this.scheduleSave();
             }
+            this.schedulePendingTaskHistorySave();
             this.scheduleOrphanCleanup();
+        },
+
+        schedulePendingTaskHistorySave() {
+            if (__tmReadPendingTaskHistory().entries.length) this.scheduleSave({ historyOnly: true });
+        },
+
+        async readTaskHistory() {
+            const pending = __tmReadPendingTaskHistory();
+            if (pending.entries.length) this.scheduleSave({ historyOnly: true });
+            try {
+                const disk = await __tmReadJsonFile(META_FILE_PATH, { strict: true, timeoutMs: 5000 });
+                return __tmMergeTaskHistoryEntries(__tmReadPendingTaskHistory().entries, pending.entries, disk?.[__TM_TASK_HISTORY_META_KEY]);
+            } catch (error) {
+                const cached = __tmMergeTaskHistoryEntries(__tmReadPendingTaskHistory().entries, pending.entries, this.data?.[__TM_TASK_HISTORY_META_KEY]);
+                if (cached.length) return cached;
+                throw error;
+            }
         },
 
         get(id) {
@@ -7778,7 +7832,7 @@
             const opts = (options && typeof options === 'object') ? options : {};
             const ids = Array.from(new Set((Array.isArray(taskIds) ? taskIds : [taskIds])
                 .map((id) => String(id || '').trim())
-                .filter((id) => id && id !== __TM_CUSTOM_TASK_ORDER_META_KEY)));
+                .filter((id) => id && id !== __TM_CUSTOM_TASK_ORDER_META_KEY && id !== __TM_TASK_HISTORY_META_KEY)));
             let changed = false;
             ids.forEach((id) => {
                 if (!Object.prototype.hasOwnProperty.call(this.data || {}, id)) return;
@@ -7864,9 +7918,10 @@
             return this.savePromise;
         },
 
-        scheduleSave() {
+        scheduleSave(options = {}) {
             if (globalThis.__tmSuppressStorageWrites === true) return;
             this.saveDirty = true;
+            if (!options.historyOnly) this.metadataSaveDirty = true;
             this.mutationRevision += 1;
             this.scheduleOrphanCleanup();
             const pending = this.ensureSavePromise();
@@ -7899,42 +7954,58 @@
             this.saving = true;
             this.saveDirty = false;
             let saveSucceeded = true;
+            let metadataSaveDirty = this.metadataSaveDirty;
+            this.metadataSaveDirty = false;
             try {
-                try {
-                    const remoteMeta = await __tmReadJsonFile(META_FILE_PATH);
+                const remoteMeta = await __tmReadJsonFile(META_FILE_PATH, { strict: true, timeoutMs: 5000 });
+                // Include metadata edits queued while reading. The shared writer owns both types of save.
+                metadataSaveDirty ||= this.metadataSaveDirty;
+                this.metadataSaveDirty = false;
+                const pending = __tmReadPendingTaskHistory();
+                const history = __tmMergeTaskHistoryEntries(pending.entries, remoteMeta?.[__TM_TASK_HISTORY_META_KEY]);
+                const remoteSerialized = JSON.stringify(remoteMeta || {});
+                if (!metadataSaveDirty && remoteMeta && remoteSerialized !== this.lastSerialized
+                    && JSON.stringify(this.data) === this.lastSerialized) {
+                    // Keep the next task metadata edit based on the same version as this history write.
+                    this.data = __tmCompactTaskMetaStoreData(remoteMeta).data;
+                }
+                const payload = { ...(metadataSaveDirty ? this.data : remoteMeta) };
+                if (metadataSaveDirty) {
                     const mergedCustomOrder = __tmMergeCustomTaskOrderStore(
                         this.data?.[__TM_CUSTOM_TASK_ORDER_META_KEY],
                         remoteMeta?.[__TM_CUSTOM_TASK_ORDER_META_KEY]
                     );
                     if (__tmGetSettingsFieldFingerprint(mergedCustomOrder) !== __tmGetSettingsFieldFingerprint(this.data?.[__TM_CUSTOM_TASK_ORDER_META_KEY] || {})) {
-                        if (!this.data || typeof this.data !== 'object') this.data = {};
                         this.data[__TM_CUSTOM_TASK_ORDER_META_KEY] = mergedCustomOrder;
-                        this.mutationRevision += 1;
+                        payload[__TM_CUSTOM_TASK_ORDER_META_KEY] = mergedCustomOrder;
                     }
-                } catch (e) {}
+                }
+                if (history.length) payload[__TM_TASK_HISTORY_META_KEY] = history;
+                else delete payload[__TM_TASK_HISTORY_META_KEY];
 
-                const serialized = JSON.stringify(this.data || {});
+                const serialized = JSON.stringify(payload);
                 const writtenRevision = this.mutationRevision;
-                if (serialized === String(this.lastSerialized || '')) return;
-                Storage.setSerialized('tm_meta_cache', serialized);
-                const formDir = new FormData();
-                formDir.append('path', PLUGIN_STORAGE_DIR);
-                formDir.append('isDir', 'true');
-                globalThis.__tmHost?.appendStorageRequestApp?.(formDir);
-                await fetch('/api/file/putFile', { method: 'POST', body: formDir }).catch(() => null);
-
-                const form = new FormData();
-                form.append('path', META_FILE_PATH);
-                form.append('isDir', 'false');
-                form.append('file', new Blob([serialized], { type: 'application/json' }));
-                globalThis.__tmHost?.appendStorageRequestApp?.(form);
-                const metaPutRes = await fetch('/api/file/putFile', { method: 'POST', body: form });
-                if (!metaPutRes?.ok) throw new Error('meta-save-failed');
+                if (serialized !== remoteSerialized) {
+                    const formDir = new FormData();
+                    formDir.append('path', PLUGIN_STORAGE_DIR);
+                    formDir.append('isDir', 'true');
+                    globalThis.__tmHost?.appendStorageRequestApp?.(formDir);
+                    await fetch('/api/file/putFile', { method: 'POST', body: formDir }).catch(() => null);
+                    if (!await __tmWriteJsonFile(META_FILE_PATH, payload)) throw new Error('meta-save-failed');
+                    try { __tmMarkMobileCloseSyncDirty('meta-save'); } catch (e) {}
+                }
+                if (history.length) this.data[__TM_TASK_HISTORY_META_KEY] = history;
+                else delete this.data[__TM_TASK_HISTORY_META_KEY];
+                if (serialized !== this.lastSerialized) Storage.setSerialized('tm_meta_cache', serialized);
                 this.lastSerialized = serialized;
+                try {
+                    const storage = globalThis.window?.localStorage;
+                    if (pending.entries.length && storage?.getItem(pending.key) === pending.raw) storage.removeItem(pending.key);
+                } catch (e) {}
                 if (this.mutationRevision === writtenRevision) this.saveDirty = false;
-                try { __tmMarkMobileCloseSyncDirty('meta-save'); } catch (e) {}
             } catch (e) {
                 saveSucceeded = false;
+                this.metadataSaveDirty ||= metadataSaveDirty;
                 this.saveDirty = true;
             } finally {
                 this.saving = false;

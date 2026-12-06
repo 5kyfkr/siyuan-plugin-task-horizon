@@ -6,6 +6,20 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.4
+
+**Task history**
+- Open **Task history** from the workspace menu to see the latest 100 entries, grouped by day. Review status changes, moves, deletions, and restores, and jump to the original task when it’s still available.
+
+**Switch document**
+- Search by document name, alias, path, or ID across all document groups, or browse a single group. The full picker includes empty documents and documents with only completed tasks; the quick list shows documents in the current group with unfinished tasks.
+
+**Write reliability**
+- When a task edit fails to save, restore the affected fields without overwriting newer edits. A failed metadata read no longer causes an overwrite.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.3
 
 **Board sets**
@@ -23,9 +37,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Table and checklist settings**
 
 - Give table columns their own settings page and group compact-mode, hierarchy-line, and field options under **Checklist**.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.2
 

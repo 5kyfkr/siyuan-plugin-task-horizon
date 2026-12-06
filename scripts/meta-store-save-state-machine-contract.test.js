@@ -26,6 +26,10 @@ function deferred() {
 function createRuntime(options = {}) {
     const writes = [];
     const localWrites = [];
+    const pendingHistoryKey = 'task-horizon:task-history-pending:v1:/workspace';
+    const localStorage = new Map();
+    if (options.localHistory) localStorage.set(pendingHistoryKey, JSON.stringify(options.localHistory));
+    const disk = options.disk || { data: null };
     const fileUploadGate = options.fileUploadGate || null;
     let firstFileUploadStartedResolve;
     const firstFileUploadStarted = new Promise((resolve) => { firstFileUploadStartedResolve = resolve; });
@@ -51,6 +55,13 @@ function createRuntime(options = {}) {
         Blob: BlobStub,
         META_FILE_PATH: '/meta.json',
         PLUGIN_STORAGE_DIR: '/plugin',
+        __TM_TASK_HISTORY_META_KEY: 'taskHistory',
+        __TM_TASK_HISTORY_LIMIT: 100,
+        window: { siyuan: { config: { system: { workspaceDir: '/workspace' } } }, localStorage: {
+            getItem: (key) => localStorage.get(key) ?? null,
+            setItem: (key, value) => localStorage.set(key, value),
+            removeItem: (key) => localStorage.delete(key),
+        } },
         __TM_CUSTOM_TASK_ORDER_META_KEY: '__tmCustomTaskOrder',
         __TM_META_ORPHAN_CLEANUP_INTERVAL_MS: 10 * 60 * 1000,
         __TM_META_ORPHAN_CLEANUP_MIN_AGE_MS: 24 * 60 * 60 * 1000,
@@ -66,21 +77,27 @@ function createRuntime(options = {}) {
         __tmGetCustomFieldDefMap: () => new Map(),
         __tmNormalizeCustomFieldValue: (_field, value) => value,
         __tmGetTaskBackgroundColor: () => '',
-        __tmReadJsonFile: async () => ({}),
+        __tmReadJsonFile: async () => {
+            if (disk.failRead) throw new Error('meta-read-failed');
+            return disk.data ? structuredClone(disk.data) : null;
+        },
         __tmMergeCustomTaskOrderStore: (local) => local || {},
         __tmGetTaskAttachmentPaths: () => [],
         __tmGetTaskAttachmentMetaMap: () => new Map(),
         __tmMarkMobileCloseSyncDirty: () => {},
-        fetch: async (_url, request) => {
-            const file = request?.body?.get?.('file');
-            if (file) {
-                writes.push(file.parts.join(''));
-                if (writes.length === 1) {
-                    firstFileUploadStartedResolve();
-                    if (fileUploadGate) await fileUploadGate.promise;
-                }
+        fetch: async (url) => url === '/api/file/getFile'
+            ? { ok: disk.data !== null, text: async () => JSON.stringify(disk.data) }
+            : { ok: true },
+        __tmWriteJsonFile: async (_path, value) => {
+            const text = JSON.stringify(value);
+            writes.push(text);
+            if (writes.length === 1) {
+                firstFileUploadStartedResolve();
+                if (fileUploadGate) await fileUploadGate.promise;
             }
-            return { ok: true };
+            if (disk.failWrite) return false;
+            disk.data = JSON.parse(text);
+            return true;
         },
     });
 
@@ -89,7 +106,7 @@ function createRuntime(options = {}) {
         '    function __tmCreateEmptyCustomTaskOrderStore',
     );
     vm.runInContext(`${runtimeSource}\nglobalThis.MetaStoreForTest = MetaStore;`, context);
-    return { store: context.MetaStoreForTest, writes, localWrites, firstFileUploadStarted };
+    return { store: context.MetaStoreForTest, writes, localWrites, firstFileUploadStarted, localStorage, pendingHistoryKey };
 }
 
 (async () => {
@@ -185,6 +202,73 @@ function createRuntime(options = {}) {
         assert.equal(await cleanupPromise, 0, 'cleanup must not delete metadata replaced while its SQL query is in flight');
         assert.equal(runtime.store.get(taskId)?.remark, 'restored-during-query');
         await runtime.store.saveNow();
+    }
+
+    {
+        const history = (id, time) => ({ id, time, taskId: 'deleted-task', kind: 'delete' });
+        const older = Array.from({ length: 100 }, (_item, time) => history(`remote-${time}`, time));
+        const pending = { id: 'pending', time: 101, taskId: 'other-task', from: 'Todo', to: 'Done' };
+        const disk = { data: { 'other-task': { remark: 'Latest remote metadata' }, taskHistory: older } };
+        const runtime = createRuntime({ disk, localHistory: [pending], initialData: { 'other-task': { remark: 'Stale cache' } } });
+        assert.equal((await runtime.store.readTaskHistory())[0].id, pending.id, 'pending history is visible before the save finishes');
+        await runtime.store.saveNow();
+        assert.equal(runtime.localStorage.has(runtime.pendingHistoryKey), false, 'a successful save clears pending history');
+        assert.equal(disk.data['other-task'].remark, 'Latest remote metadata', 'history-only save preserves the latest task metadata');
+        assert.equal(disk.data.taskHistory.length, 100);
+        assert.equal(disk.data.taskHistory[0].id, pending.id);
+        assert.equal(disk.data.taskHistory.at(-1).id, 'remote-1');
+
+        assert.equal(runtime.store.get('other-task').remark, 'Latest remote metadata');
+        runtime.store.set('new-task', { remark: 'Next edit on the same device' });
+        await runtime.store.saveNow();
+        assert.equal(disk.data['other-task'].remark, 'Latest remote metadata', 'a later metadata save must not bring back the stale cache');
+
+        const otherClient = createRuntime({ disk });
+        const oldHistoryKey = 'task-horizon:status-history:v1:/workspace';
+        const oldHistory = JSON.stringify([{ ...pending, id: 'legacy-local-only', time: 103 }]);
+        otherClient.localStorage.set(oldHistoryKey, oldHistory);
+        await otherClient.store.load();
+        assert.equal(otherClient.store.data.taskHistory[0].id, pending.id, 'MetaStore compaction retains history');
+        const next = history('after-sync', 102);
+        disk.data.taskHistory = [next, ...disk.data.taskHistory];
+        assert.equal((await otherClient.store.readTaskHistory())[0].id, next.id, 'opening again reads a newly synced history and ignores the old local key');
+        assert.equal(otherClient.store.saveDirty, false, 'the old local key must not schedule a save');
+        otherClient.store.set('other-task', { remark: 'Edited after sync' });
+        await otherClient.store.saveNow();
+        assert.equal(disk.data.taskHistory[0].id, next.id, 'ordinary metadata saves preserve the newer disk history');
+        assert.equal(otherClient.localStorage.get(oldHistoryKey), oldHistory, 'the old local history is left alone');
+        assert.equal(otherClient.store.deleteTaskIds('taskHistory'), false, 'task removal cannot delete the history field');
+    }
+
+    {
+        const entry = { id: 'pending', time: 1, taskId: 'task', kind: 'delete' };
+        const disk = { data: null, failRead: true };
+        const runtime = createRuntime({ disk, localHistory: [entry] });
+        await runtime.store.load();
+        await runtime.store.saveNow();
+        assert.equal(runtime.writes.length, 0, 'a failed read must not overwrite the existing file');
+        assert.equal((await runtime.store.readTaskHistory())[0].id, entry.id, 'pending history stays available when the file cannot be read');
+        disk.failRead = false;
+        disk.failWrite = true;
+        await runtime.store.saveNow();
+        assert.equal(runtime.store.saveDirty, true);
+        assert.equal(runtime.localStorage.has(runtime.pendingHistoryKey), true, 'failed writes keep staged history for retry');
+        disk.failWrite = false;
+        await runtime.store.readTaskHistory();
+        await runtime.store.saveNow();
+        assert.equal(runtime.localStorage.has(runtime.pendingHistoryKey), false, 'opening history retries a staged write');
+        const uploadGate = deferred();
+        const retryDisk = { data: null };
+        const retry = createRuntime({ disk: retryDisk, localHistory: [entry], fileUploadGate: uploadGate });
+        await retry.store.load();
+        const saving = retry.store.saveNow();
+        await retry.firstFileUploadStarted;
+        retry.localStorage.set(retry.pendingHistoryKey, JSON.stringify([entry, { ...entry, id: 'during-upload', time: 2 }]));
+        retry.store.scheduleSave({ historyOnly: true });
+        uploadGate.resolve();
+        await saving;
+        assert.deepEqual(retryDisk.data.taskHistory.map((item) => item.id), ['during-upload', 'pending']);
+        assert.equal(retry.localStorage.has(retry.pendingHistoryKey), false);
     }
 
     console.log('MetaStore save state machine contract tests passed');

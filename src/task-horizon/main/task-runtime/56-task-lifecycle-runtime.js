@@ -373,6 +373,7 @@
             ok: true,
             action: 'archiveDeleted',
             taskId: tid,
+            historyTask: task,
             originDocId,
             targetDocId,
             changeSet: moveResult?.changeSet,
@@ -533,7 +534,7 @@
         if (restoreCompletion) delete nextMeta.completed;
         await __tmWriteTaskLifecycleMeta(tid, nextMeta);
         payload.targetDocId = targetDocId;
-        return { ok: true, action: 'restoreDeleted', taskId: tid, targetDocId };
+        return { ok: true, action: 'restoreDeleted', taskId: tid, targetDocId, historyTask: resolvedTask.task };
     }
 
     async function __tmExecuteTaskLifecycle(data) {

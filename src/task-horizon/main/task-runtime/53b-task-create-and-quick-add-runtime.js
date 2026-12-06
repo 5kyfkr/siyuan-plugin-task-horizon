@@ -2157,7 +2157,12 @@
         try {
             preservePending = Array.from(taskAliases).some((id) => !!state.pendingInsertedTasks?.[id]);
         } catch (e) {}
+        const projectTarget = payload.respectCurrentTaskScope !== true || __tmIsDocInCurrentTaskScope(targetDocId);
         __tmRemoveTaskFromLocalState(taskId, { recalc: false, filter: false });
+        if (!projectTarget) {
+            __tmRebuildLocalDocTree(String(snap.docId || '').trim());
+            return true;
+        }
         const nextTask = __tmCloneTaskTreeForMove(task);
         __tmApplyMovePayloadToTaskRecursive(nextTask, payload, true);
         const rawMode = String(payload?.mode || '').trim();

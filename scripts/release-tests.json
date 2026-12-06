@@ -147,6 +147,7 @@
     "kanban-appearance-browser.test.js",
     "settings-v2-browser.test.js",
     "settings-relative-date-filter-browser.test.js",
+    "task-move-document-search-browser.test.js",
     "task-move-placement-browser.test.js",
     "task-template-browser.test.js",
     "quick-add-keyboard-browser.test.js",

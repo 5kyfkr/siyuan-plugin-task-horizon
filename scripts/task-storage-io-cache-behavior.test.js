@@ -17,6 +17,7 @@ let now = 100000;
 const context = vm.createContext({
     Map, WeakMap, FormData, Blob, AbortController, setTimeout, clearTimeout,
     Date: class extends Date { static now() { return now; } },
+    META_FILE_PATH: 'meta.json',
     TASK_INDEX_FILE_PATH: 'index.json', TASK_SNAPSHOT_FILE_PATH: 'snapshot.json', DOC_SCOPE_CACHE_FILE_PATH: 'scope.json',
     __tmTimedCachePrunedAt: new WeakMap(),
     __TM_TASK_INDEX_MAX_BYTES: 24 * 1024 * 1024, __TM_TASK_SNAPSHOT_MAX_BYTES: 20 * 1024 * 1024,

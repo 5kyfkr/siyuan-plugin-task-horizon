@@ -6086,9 +6086,12 @@
                 return await globalThis.__tmExecuteTaskCompletion(op);
             }
             if (Object.prototype.hasOwnProperty.call(normalizedPatch, 'customStatus')) {
+                const baseline = await __tmReadTaskMutationBaseline(taskId, { directMarker: true });
+                op.data.baseline = baseline;
                 return await __tmApplyQueuedTaskStatusPatch(taskId, normalizedPatch, {
-                    ...((op?.data && typeof op.data === 'object') ? op.data : {}),
-                    inversePatch: op?.inversePatch,
+                    ...op.data,
+                    ...(baseline ? { statusBefore: { marker: __tmResolveTaskMarker(baseline) } } : {}),
+                    inversePatch: baseline ? __tmTaskPatchFromBaseline(op.inversePatch, baseline) : op.inversePatch,
                 });
             }
             let receipt;
@@ -6198,11 +6201,10 @@
                 }
             } catch (e) {}
             const taskId = String(op?.data?.taskId || '').trim();
-            await __tmDeleteTaskKernel(taskId, {
+            return await __tmDeleteTaskKernel(taskId, {
                 scheduleCleanupTaskIds: payload.scheduleCleanupTaskIds,
                 backgroundScheduleCleanup: payload.backgroundScheduleCleanup === true,
             });
-            return { deleted: true };
         }
         if (type === 'taskLifecycle') {
             const lifecycle = globalThis.__tmTaskLifecycle;
@@ -6714,22 +6716,32 @@
         return payload;
     }
 
-    async function __tmReadTaskMutationBaseline(taskId) {
+    async function __tmReadTaskMutationBaseline(taskId, { directMarker = false } = {}) {
         const tid = String(taskId || '').trim();
         if (!tid) return null;
         try {
             const gateway = await __tmCallTaskHorizonKernelRpc('taskHorizonGetTask', tid);
             if (gateway?.available === true) {
                 const task = __tmNormalizeQueuedKernelTaskSnapshot(gateway.data?.task || gateway.data || null);
-                if (task) return task;
+                if (task) return directMarker ? await applyDirectMarker(task) : task;
             }
         } catch (e) {}
         if (typeof API.getTaskById !== 'function') return null;
         try {
-            const task = await API.getTaskById(tid);
-            return __tmNormalizeQueuedKernelTaskSnapshot(task);
+            const task = __tmNormalizeQueuedKernelTaskSnapshot(await API.getTaskById(tid));
+            return directMarker && task ? await applyDirectMarker(task) : task;
         } catch (e) {
             return null;
+        }
+
+        async function applyDirectMarker(task) {
+            // The DTO's markdown can lag behind the direct block write.
+            const markdown = await API.getBlockKramdown(tid);
+            const marker = __tmResolveTaskMarkdownMarker({ markdown });
+            if (!marker) return null;
+            const done = __tmIsTaskMarkerDone(marker);
+            return { ...task, markdown, done, taskMarker: marker, task_marker: marker,
+                customStatus: __tmResolveTaskStatusId({ ...task, markdown, done, taskMarker: marker }) };
         }
     }
 
@@ -7212,7 +7224,52 @@
         return null;
     }
 
-    function __tmRollbackQueuedOp(op) {
+    function __tmTaskPatchFromBaseline(shape, task, fields = null) {
+        const patch = {};
+        for (const key of Object.keys(shape || {})) {
+            const value = __tmReadQueuedVerificationField(task, key);
+            if (key === 'customFieldValues' && value && typeof value === 'object') {
+                const ids = Object.keys(shape.customFieldValues || {})
+                    .filter(id => !fields || fields.has(`customField:${id}`));
+                if (ids.length) patch[key] = Object.fromEntries(ids.map(id => [id, value[id] ?? '']));
+            } else if ((!fields || fields.has(__tmNormalizeLocalPatchFieldKey(key))) && value !== undefined) {
+                patch[key] = value;
+            }
+        }
+        return patch;
+    }
+
+    async function __tmReconcileFailedTaskPatch(op) {
+        const taskId = __tmGetMutationTaskIdForSettle(op);
+        if (!taskId || !Object.keys(op.inversePatch || {}).length) return;
+        const directMarker = Boolean(op.data?.patch?.customStatus);
+        const task = await __tmReadTaskMutationBaseline(taskId, { directMarker });
+        // Check ownership after the read. A new edit can be projected while it is pending.
+        const aliases = new Set(__tmGetMutationTaskIdAliases(taskId));
+        const claimed = new Set();
+        let afterFailedOp = false;
+        for (const pending of __tmActiveMutations.values()) {
+            if (pending === op) { afterFailedOp = true; continue; }
+            if (!afterFailedOp || pending.optimisticApplied !== true || pending.status === 'failed'
+                || !aliases.has(__tmGetMutationTaskIdForSettle(pending))) continue;
+            for (const field of __tmGetPatchFieldKeysForTaskPatch(__tmGetQueuedTaskPatchForVerification(pending))) {
+                claimed.add(field);
+            }
+        }
+        const fields = new Set(__tmGetPatchFieldKeysForTaskPatch(op.inversePatch).filter(field => !claimed.has(field)));
+        __tmClearLocalTaskPatchWatermarkFields(taskId, [...fields]);
+        if (!task) {
+            __tmScheduleBatchedTaskIncrementalRefreshFromTx(null, {
+                targets: { blockIds: new Set([taskId]), docIds: new Set(op.docId ? [op.docId] : []) },
+                source: 'task-patch-failed',
+            });
+            return;
+        }
+        const inversePatch = __tmTaskPatchFromBaseline(op.inversePatch, task, fields);
+        __tmRollbackQueuedOp({ ...op, inversePatch }, { preserveWatermark: true });
+    }
+
+    function __tmRollbackQueuedOp(op, options = {}) {
         const type = String(op?.type || '').trim();
         if (type === 'taskPatch') {
             const taskId = String(op?.data?.taskId || '').trim();
@@ -7222,10 +7279,12 @@
             __tmTaskStateKernel.rollbackTaskLocal(taskId, inversePatch, {
                 source: String(op?.data?.source || '').trim(),
                 refreshAncestorViews: op?.data?.refreshAncestorViews !== false,
+                previousMarker: inversePatch.taskMarker,
+                previousMarkdown: inversePatch.markdown,
             });
             try {
                 const expectedPatch = __tmGetQueuedTaskPatchForVerification(op);
-                if (__tmDoesMutationStillOwnLocalWatermark(taskId, expectedPatch)) {
+                if (!options.preserveWatermark && __tmDoesMutationStillOwnLocalWatermark(taskId, expectedPatch)) {
                     __tmClearLocalTaskPatchWatermark(taskId, expectedPatch);
                 }
             } catch (e) {}
@@ -8078,6 +8137,7 @@
                     throw new Error(__tmT("task.taskMoveFailedTheKernelDidNotReturnA2"));
                 }
                 op.primaryWriteConfirmed = true;
+                try { __tmRecordTaskHistory(op, result); } catch (e) {}
                 try { __tmCommitQueuedOp(op, result); } catch (e) {}
                 const opType = String(op.type || '').trim();
                 const latestIntentMatch = opType === 'setDone'
@@ -8118,7 +8178,10 @@
                 return result;
             } catch (error) {
                 if (op.optimisticApplied === true) {
-                    try { __tmRollbackQueuedOp(op); } catch (e) {}
+                    try {
+                        if (op.type === 'taskPatch') await __tmReconcileFailedTaskPatch(op);
+                        else __tmRollbackQueuedOp(op);
+                    } catch (e) {}
                 }
                 op.status = 'failed';
                 op.settledAt = Date.now();

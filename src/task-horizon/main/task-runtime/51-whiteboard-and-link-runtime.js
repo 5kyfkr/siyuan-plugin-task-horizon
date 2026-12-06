@@ -10891,37 +10891,57 @@ return false;
         if (!task) return;
         if (!__tmEnsureEditableTaskLike(task, __tmT("task.moveToDocument"))) return;
         const currentDocId = String(task.docId || task.root_id || '').trim();
-        const docs = __tmGetVisibleDocTabsForCurrentGroup()
-            .filter(doc => String(doc.id || '').trim() && String(doc.id || '').trim() !== currentDocId);
-        const allDocs = await __tmResolveCurrentGroupAllDocEntries({ excludeDocId: currentDocId });
-        if (!allDocs.length) {
-            hint(__tmT("task.noOtherDocumentsInTheCurrentGroupToMove"), 'warning');
-            return;
-        }
-
-        const saveDoc = async (nextDocId, close) => {
-            const nextId = String(nextDocId || '').trim();
+        const activeGroupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
+        const groups = (Array.isArray(SettingsStore.data.docGroups) ? SettingsStore.data.docGroups : [])
+            .filter((group) => group?.id && group.id !== 'all')
+            .map((group) => ({ id: String(group.id), name: __tmResolveDocGroupName(group) }));
+        const loadedDocs = new Map((state.taskTree || []).map((doc) => [doc.id, doc]));
+        const docTaskState = new Map();
+        const docs = __tmGetVisibleDocTabsForCurrentGroup().filter((doc) => doc.id && doc.id !== currentDocId
+            && __tmGetDocTaskStateForTabs(loadedDocs.get(doc.id) || doc, docTaskState).hasUndone);
+        const loadDocuments = (groupId) => __tmResolveCurrentGroupAllDocEntries({
+            groupId, excludeDocId: currentDocId, strictScope: true, completeScope: true,
+        });
+        const saveDoc = async (doc, close) => {
+            const nextId = String(doc?.id || '').trim();
             if (!nextId || nextId === currentDocId) {
                 close?.();
                 return;
             }
             try {
                 close?.();
-                const targetDoc = allDocs.find((doc) => String(doc?.id || '').trim() === nextId);
+                const targetDocName = __tmGetDocDisplayName(doc, String(doc.name || '').trim());
+                const group = doc.groupId && doc.groupId !== 'all' ? __tmGetDocGroupById(doc.groupId) : null;
+                const destination = [group ? __tmResolveDocGroupName(group) : '', doc.location || targetDocName]
+                    .filter(Boolean).join(' · ');
                 const payload = {
                     targetDocId: nextId,
-                    targetDocName: targetDoc ? __tmGetDocDisplayName(targetDoc, String(targetDoc.name || '').trim()) : '',
+                    targetDocName,
                     mode: 'docTop',
+                    respectCurrentTaskScope: true,
                 };
                 const moveTask = globalThis.__tmRequireTaskMutation?.('moveTask');
                 if (typeof moveTask !== 'function') throw new Error(__tmT("task.taskWriteQueueIsNotReadyMovetask"));
-                moveTask(tid, payload, {
+                await moveTask(tid, payload, {
                     wait: false,
+                    onSuccess: () => {
+                        hint(__tmT('task.taskMovedToDocumentDestination', { destination }), 'success');
+                        const latest = __tmTaskStateKernel.getTask(tid);
+                        const latestDocId = String(latest?.docId || latest?.root_id || '').trim();
+                        if (latestDocId && latestDocId !== nextId) return;
+                        if (__tmIsDocInCurrentTaskScope(nextId) && __tmIsTaskIdInCurrentDocumentScope(tid)) return;
+                        if (!state.modal?.isConnected) return;
+                        __tmCollectVisibleTaskDetailRoots().forEach((root) => {
+                            if (!__tmAreTaskDetailIdsEquivalent(__tmResolveTaskDetailRootTaskId(root), tid)) return;
+                            if (typeof root.__tmTaskDetailClose === 'function') {
+                                Promise.resolve(root.__tmTaskDetailClose()).catch(() => null);
+                            }
+                        });
+                    },
                     onError: (err) => {
                         hint(__tmT("task.moveFailed2", { value1: err?.message || err || __tmT("plugin.unknownError") }), 'error');
                     },
                 });
-                hint(__tmT("task.taskMovedToTheTopOfTheTargetDocument"), 'success');
             } catch (e) {
                 hint(__tmT("task.moveFailed", { message: e.message }), 'error');
             }
@@ -10929,9 +10949,10 @@ return false;
 
         const openSearchDocPicker = async (close) => {
             close?.();
-            const next = await __tmOpenDocSearchPrompt(__tmT("task.searchDocumentsInTheCurrentGroup"), allDocs, {
-                placeholder: __tmT("task.searchTheCurrentGroupByDocumentNameAliasOr"),
-                emptyText: __tmT("task.noMatchingDocumentsInTheCurrentGroup"),
+            const next = await __tmOpenDocSearchPrompt(__tmT('task.selectTargetDocument'), [], {
+                groups,
+                placeholder: __tmT('calendar.searchDocumentNameAliasPathOrId'),
+                loadDocs: loadDocuments,
             });
             if (!next) return;
             await saveDoc(next, null);
@@ -10943,7 +10964,7 @@ return false;
 
         if (!(anchorEl instanceof Element)) {
             const next = await showSelectPrompt(__tmT("task.selectTargetDocument"), [
-                { value: '__tm_search__', label: __tmT("task.searchDocumentsInTheCurrentGroup2", { length: allDocs.length }) },
+                { value: '__tm_search__', label: __tmT('task.searchDestinationDocuments') },
                 ...docs.map(doc => ({
                     value: doc.id,
                     label: __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument")),
@@ -10954,7 +10975,7 @@ return false;
                 await openSearchDocPicker(null);
                 return;
             }
-            await saveDoc(next, null);
+            await saveDoc(docs.find((doc) => doc.id === next), null);
             return;
         }
 
@@ -10962,12 +10983,20 @@ return false;
             const maxLen = docs.reduce((m, doc) => Math.max(m, __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument")).length), 6);
             const w = Math.min(320, Math.max(160, maxLen * 12 + 36));
             editor.style.minWidth = '0';
-            editor.style.width = `${w}px`;
+            editor.style.width = `min(${w}px, calc(100vw - 32px))`;
             editor.style.padding = '8px';
             const wrap = document.createElement('div');
             wrap.style.display = 'flex';
             wrap.style.flexDirection = 'column';
             wrap.style.gap = '4px';
+            const groupSelect = document.createElement('select');
+            if (groups.length) {
+                groupSelect.setAttribute('aria-label', __tmT('task.documentGroups'));
+                groupSelect.appendChild(new Option(__tmT('settings.allGroups'), 'all'));
+                groups.forEach(({ id, name }) => groupSelect.appendChild(new Option(name, id)));
+                groupSelect.value = groups.some((group) => group.id === activeGroupId) ? activeGroupId : 'all';
+                wrap.appendChild(groupSelect);
+            }
             const searchBtn = document.createElement('button');
             searchBtn.className = 'tm-btn tm-btn-primary';
             searchBtn.style.padding = '7px 8px';
@@ -10976,42 +11005,78 @@ return false;
             searchBtn.style.justifyContent = 'flex-start';
             searchBtn.style.display = 'block';
             searchBtn.style.width = '100%';
-            searchBtn.textContent = __tmT("task.searchDocumentsInTheCurrentGroup2", { length: allDocs.length });
+            searchBtn.textContent = __tmT('task.searchDestinationDocuments');
             searchBtn.onclick = async () => {
                 await openSearchDocPicker(close);
             };
             wrap.appendChild(searchBtn);
-            if (docs.length) {
-                const tip = document.createElement('div');
-                tip.style.cssText = 'padding:2px 2px 4px;font-size:11px;color:var(--tm-secondary-text);';
-                tip.textContent = __tmT("task.orMoveDirectlyToADocumentInTheCurrent");
-                wrap.appendChild(tip);
-            } else {
-                const tip = document.createElement('div');
-                tip.style.cssText = 'padding:2px 2px 4px;font-size:11px;color:var(--tm-secondary-text);';
-                tip.textContent = __tmT("task.noOtherDocumentsWithTasksInTheCurrentGroup");
-                wrap.appendChild(tip);
-            }
+            const tip = document.createElement('div');
+            tip.style.cssText = 'padding:2px 2px 4px;font-size:11px;color:var(--tm-secondary-text);';
+            tip.setAttribute('aria-live', 'polite');
+            wrap.appendChild(tip);
+            const list = document.createElement('div');
+            list.style.cssText = 'display:flex;flex-direction:column;gap:4px;overflow:auto;max-height:min(40vh,320px);';
+            wrap.appendChild(list);
             const fallbackDocIcon = __tmRenderLucideIcon('file-text');
-            docs.forEach((doc) => {
-                const btn = document.createElement('button');
-                btn.className = 'tm-btn tm-btn-secondary';
-                btn.style.padding = '6px 8px';
-                btn.style.fontSize = '12px';
-                btn.style.textAlign = 'left';
-                btn.style.justifyContent = 'flex-start';
-                btn.style.display = 'flex';
-                btn.style.alignItems = 'center';
-                btn.style.gap = '6px';
-                btn.style.width = '100%';
-                const docName = __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument"));
-                btn.innerHTML = `${__tmRenderDocIcon(doc, { size: 14, fallbackHtml: fallbackDocIcon })}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(docName)}</span>`;
-                btn.title = docName;
-                btn.onclick = async () => {
-                    await saveDoc(String(doc?.id || '').trim(), close);
-                };
-                wrap.appendChild(btn);
-            });
+            const renderDocuments = (entries, groupId, message = '') => {
+                tip.textContent = message || (entries.length
+                    ? __tmT('task.selectTargetDocument')
+                    : __tmT('task.noOtherQuickDestinationDocuments'));
+                list.replaceChildren();
+                entries.forEach((doc) => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'tm-btn tm-btn-secondary';
+                    btn.style.cssText = 'padding:6px 8px;font-size:12px;justify-content:flex-start;gap:6px;width:100%;flex-shrink:0;';
+                    const docName = __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT('kernel.untitledDocument'));
+                    btn.innerHTML = `${__tmRenderDocIcon(doc, { size: 14, fallbackHtml: fallbackDocIcon })}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(docName)}</span>`;
+                    btn.title = docName;
+                    btn.onclick = () => saveDoc({ ...doc, groupId }, close);
+                    list.appendChild(btn);
+                });
+                if (editor.style.top) {
+                    const bottomOverlap = editor.getBoundingClientRect().bottom - (window.innerHeight - 8);
+                    if (bottomOverlap > 0) editor.style.top = `${Math.max(8, editor.offsetTop - bottomOverlap)}px`;
+                }
+            };
+            let loadVersion = 0;
+            groupSelect.onchange = async () => {
+                const version = ++loadVersion;
+                const isCurrent = () => editor.isConnected && version === loadVersion;
+                const groupId = groupSelect.value;
+                if (groupId === activeGroupId) {
+                    renderDocuments(docs, groupId);
+                    return;
+                }
+                renderDocuments([], groupId, __tmT('task.loadingDocuments2'));
+                try {
+                    const candidates = await loadDocuments(groupId);
+                    if (!isCurrent()) return;
+                    const unloadedIds = candidates.filter((doc) => !__tmIsDocInCurrentTaskScope(doc.id)).map((doc) => doc.id);
+                    const tasksByDoc = new Map();
+                    if (unloadedIds.length) {
+                        const result = await API.getTasksByDocuments(unloadedIds, __TM_TASK_INDEX_QUERY_LIMIT, {
+                            ignoreExcludeCompleted: true, customFieldIds: [], isCurrent,
+                        });
+                        if (!isCurrent() || result.stale) return;
+                        result.tasks.forEach((task) => {
+                            const docId = String(task.root_id || task.docId || '').trim();
+                            if (!tasksByDoc.has(docId)) tasksByDoc.set(docId, []);
+                            tasksByDoc.get(docId).push(task);
+                        });
+                    }
+                    const loadedDocs = new Map((state.taskTree || []).map((doc) => [doc.id, doc]));
+                    const taskState = new Map();
+                    const destinations = candidates.filter((doc) => {
+                        const entry = loadedDocs.get(doc.id) || { id: doc.id, tasks: tasksByDoc.get(doc.id) };
+                        return __tmGetDocTaskStateForTabs(entry, taskState).hasUndone;
+                    });
+                    renderDocuments(destinations, groupId);
+                } catch (e) {
+                    if (isCurrent()) renderDocuments([], groupId, __tmT('task.failedToSearchDocuments'));
+                }
+            };
+            renderDocuments(docs, activeGroupId);
             editor.appendChild(wrap);
         });
     };

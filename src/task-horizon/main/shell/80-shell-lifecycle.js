@@ -1793,6 +1793,7 @@ if (shouldMarkDirty) {
         } catch (e) {}
         try { __tmCloseInlineEditor(); } catch (e) {}
         try { __tmCloseCellEditor(false); } catch (e) {}
+        document.querySelector('dialog.tm-task-history')?.close();
         try { globalThis.__tmCalendar?.cleanup?.(); } catch (e) {}
         state.checklistExpandedRemarks?.clear();
         try { delete globalThis.__tmCalendar; } catch (e) {}

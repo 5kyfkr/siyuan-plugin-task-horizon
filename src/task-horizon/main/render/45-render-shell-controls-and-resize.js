@@ -53,6 +53,13 @@
                 'menu-search': closeMenuAfter(() => window.tmShowSearchModal()),
                 settings: closeMenuAfter(() => window.showSettings()),
                 summary: closeMenuAfter(() => window.tmShowSummaryModal()),
+                'task-history': (_event, element) => {
+                    const mobile = Boolean(element.closest('#tmMobileMenu'));
+                    const origin = state.modal?.querySelector(mobile ? '.tm-mobile-menu-btn button' : '.tm-desktop-menu-btn');
+                    if (mobile) window.tmHideMobileMenu();
+                    else window.tmCloseDesktopMenu();
+                    void __tmShowTaskHistory(origin);
+                },
                 attachments: closeMenuAfter(() => window.tmToggleAttachmentLibrary()),
                 'menu-ai': closeMenuAfter(() => window.tmToggleAiSidebar()),
                 'export-excel': closeMenuAfter(() => window.tmExportCurrentTableExcel()),
@@ -565,6 +572,7 @@
                     ${renderCommand(keyword ? __tmT("task.search3", { keyword: keyword }) : __tmT("task.search"), 'search', 'menu-search')}
                     ${renderCommand(__tmT("common.settings"), 'settings', 'settings')}
                     ${renderCommand(__tmT("ai.summary3"), 'file-text', 'summary')}
+                    ${renderCommand(__tmT("task.history"), 'clock-counter-clockwise', 'task-history')}
                     ${renderCommand(state.attachmentLibraryOpen ? __tmT("task.backToWorkspace") : __tmT("task.attachmentLibrary"), 'paperclip', 'attachments')}
                     ${__tmIsAiFeatureEnabled() ? renderCommand(__tmT("ai.aiWorkbench"), 'bot', 'menu-ai', aiWorkbenchOpen ? 'is-active' : '', aiWorkbenchOpen) : ''}
                     ${viewMode === 'list' ? renderCommand(__tmT("task.exportExcel"), 'chart-column', 'export-excel') : ''}

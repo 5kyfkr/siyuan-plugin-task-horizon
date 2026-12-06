@@ -31,6 +31,14 @@
             }
         } catch (e) {}
         try { target.saveDirty = false; } catch (e) {}
+        if (target === MetaStore) {
+            target.metadataSaveDirty = false;
+            if (!target.saving) {
+                target.savePromiseResolve?.();
+                target.savePromise = null;
+                target.savePromiseResolve = null;
+            }
+        }
     }
 
     function __tmSafeCloneJson(value, fallback) {
@@ -1023,6 +1031,7 @@
         try {
             if (state.settingsModal && document.body.contains(state.settingsModal)) showSettings();
         } catch (e) {}
+        if (suppressStorageWrites) MetaStore.schedulePendingTaskHistorySave();
         try {
             window.dispatchEvent(new CustomEvent('tm:task-horizon-data-changed', {
                 detail: { reason, refreshedView: refreshedView === true },

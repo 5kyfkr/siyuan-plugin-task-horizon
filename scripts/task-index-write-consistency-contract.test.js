@@ -52,6 +52,7 @@ const createWindow = (host, withLocks = true) => {
     const context = vm.createContext({
         console, Date, Map, Set, WeakMap, TextEncoder, FormData, Blob, AbortController, setTimeout, clearTimeout,
         navigator: withLocks ? { locks: host.locks } : {}, fetch: host.fetch,
+        META_FILE_PATH: 'meta.json',
         TASK_INDEX_FILE_PATH: 'index.json', TASK_SNAPSHOT_FILE_PATH: 'snapshot.json', DOC_SCOPE_CACHE_FILE_PATH: 'scope.json',
         __TM_TASK_INDEX_VERSION: 6, __TM_TASK_INDEX_MAX_DOCS: 1200,
         __TM_TASK_INDEX_MAX_BYTES: 24 * 1024 * 1024, __TM_TASK_INDEX_MAX_SINGLE_DOC_BYTES: 10 * 1024 * 1024,

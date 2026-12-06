@@ -24,6 +24,7 @@
     "main/37-project-visibility-service.js",
     "main/38-task-count-badge-service.js",
     "main/38-date-filter.js",
+    "main/38-task-history.js",
     "main/38-shortcut-core.js",
     "main/38-shortcut-sidebar.js",
     "main/render/40-render-list-context-helpers.js",
