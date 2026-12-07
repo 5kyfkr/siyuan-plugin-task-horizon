@@ -3164,6 +3164,8 @@
         }
         try { root.__tmTaskDetailFocusAbortController?.abort?.(); } catch (e) {}
         try { root.__tmTaskDetailAbortController?.abort?.(); } catch (e) {}
+        root.__tmTaskDetailUnstack?.();
+        delete root.__tmTaskDetailUnstack;
         __tmTaskDetailFocusRoots.delete(root);
         try { delete root.__tmTaskDetailAbortController; } catch (e) {}
         try { delete root.__tmTaskDetailFocusAbortController; } catch (e) {}

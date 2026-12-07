@@ -100,14 +100,21 @@
         const localTime = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
         body.innerHTML = listMessage('task.loading');
         dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
-        document.body.append(dialog);
-        dialog.showModal();
-        const unstack = __tmModalStackBind(() => dialog.close());
+        const manager = state.modal;
+        let unstack;
+        const show = () => {
+            dialog.returnValue = '';
+            document.body.append(dialog);
+            dialog.showModal();
+            unstack = __tmModalStackBind(() => dialog.close());
+        };
         dialog.addEventListener('close', () => {
+            if (dialog.open) return;
             unstack();
             dialog.remove();
-            if (dialog.returnValue !== 'located' && origin?.isConnected) origin.focus({ preventScroll: true });
-        }, { once: true });
+            if (!dialog.returnValue && origin?.isConnected) origin.focus({ preventScroll: true });
+        });
+        show();
 
         let entries;
         try {
@@ -131,37 +138,70 @@
                 const name = entry.title || __tmT('task.historyUntitled');
                 const time = new Date(entry.time).toISOString();
                 const summary = __tmTaskHistorySummary(entry);
-                const locate = entry.kind === 'delete' ? '' : `<button type="button" class="b3-button b3-button--text"
-                    data-task-history-index="${index}" title="${__tmEscAttr(__tmT('task.historyLocate'))}"
-                    aria-label="${__tmEscAttr(__tmT('task.historyLocateTask', { name }))}">${__tmRenderLucideIcon('arrow-up-right')}</button>`;
-                return `<li><time datetime="${time}">${esc(localTime.format(entry.time))}</time>
-                    <div class="tm-task-history__entry"><strong title="${__tmEscAttr(name)}">${esc(name)}</strong>
-                    <div class="tm-task-history__summary" title="${__tmEscAttr(summary)}">${esc(summary)}</div>
-                    <div class="tm-task-history__feedback" role="status" hidden></div></div>${locate}</li>`;
+                const record = `<time datetime="${time}">${esc(localTime.format(entry.time))}</time>
+                    <span class="tm-task-history__entry"><strong title="${__tmEscAttr(name)}">${esc(name)}</strong>
+                    <span class="tm-task-history__summary" title="${__tmEscAttr(summary)}">${esc(summary)}</span></span>`;
+                const canOpen = entry.kind !== 'delete';
+                const details = canOpen ? `<button type="button" class="tm-task-history__record tm-task-history__details"
+                    data-task-history-action="detail" aria-haspopup="dialog"
+                    aria-label="${__tmEscAttr(__tmT('task.historyOpenDetails', { name }))}">${record}</button>`
+                    : `<div class="tm-task-history__record">${record}</div>`;
+                const locate = canOpen ? `<button type="button" class="b3-button b3-button--text tm-task-history__locate"
+                    data-task-history-action="locate" title="${__tmEscAttr(__tmT('task.historyLocate'))}"
+                    aria-label="${__tmEscAttr(__tmT('task.historyLocateTask', { name }))}">${__tmRenderLucideIcon('arrow-up-right')}</button>` : '';
+                return `<li data-task-history-index="${index}"${canOpen ? ' class="tm-task-history__row--interactive"' : ''}>
+                    ${details}${locate}${canOpen ? '<div class="tm-task-history__feedback" role="status" hidden></div>' : ''}</li>`;
             }).join('')}</ol></section>`);
         }
+        let openingTask = false;
         body.addEventListener('click', async event => {
-            const button = event.target.closest?.('[data-task-history-index]');
-            if (!button || button.getAttribute('aria-disabled') === 'true') return;
-            const entry = entries[Number(button.dataset.taskHistoryIndex)];
+            const button = event.target.closest?.('[data-task-history-action]');
+            if (!button || openingTask) return;
+            const row = button.closest('[data-task-history-index]');
+            const entry = entries[Number(row.dataset.taskHistoryIndex)];
             if (!entry) return;
-            const feedback = button.closest('li').querySelector('.tm-task-history__feedback');
+            const openDetail = button.dataset.taskHistoryAction === 'detail';
+            const feedback = row.querySelector('.tm-task-history__feedback');
+            openingTask = true;
             button.setAttribute('aria-disabled', 'true');
             feedback.hidden = true;
-            let unavailable = false;
+            let errorKey = openDetail ? 'task.historyOpenDetailsFailed' : 'task.historyLocateFailed';
             try {
                 const taskId = __tmResolveOptimisticTaskId(entry.taskId) || entry.taskId;
                 const info = await API.call('/api/block/getBlockInfo', { id: taskId });
                 if (!dialog.open) return;
                 if (info?.code === 0 && info.data?.rootID) {
-                    if (await window.tmJumpToTask(taskId)) { dialog.close('located'); return; }
-                } else {
-                    unavailable = info?.code === 0 || info?.code === -1;
+                    let scrollTop = 0;
+                    const opened = openDetail
+                        ? await window.tmOpenTaskDetail(taskId, event, {
+                            forceStandalone: true,
+                            source: 'task-history',
+                            canShowStandalone: () => dialog.open,
+                            onStandaloneClosed: () => {
+                                if ((manager && !state.modal?.isConnected) || document.querySelector('dialog.tm-task-history[open]')) return;
+                                show();
+                                body.scrollTop = scrollTop;
+                                button.focus({ preventScroll: true });
+                            },
+                        })
+                        : await window.tmJumpToTask(taskId);
+                    if (opened && dialog.open) {
+                        scrollTop = body.scrollTop;
+                        dialog.close(openDetail ? 'details' : 'located');
+                        unstack();
+                        if (openDetail) document.querySelector('#tm-task-detail-overlay [data-tm-detail="close"]')?.focus({ preventScroll: true });
+                        return;
+                    }
+                } else if (info?.code === 0 || info?.code === -1) {
+                    errorKey = 'task.historyTaskUnavailable';
                 }
-            } catch (e) {}
+            } catch (e) {
+            } finally {
+                openingTask = false;
+                button.removeAttribute('aria-disabled');
+            }
             if (!dialog.open) return;
             feedback.hidden = false;
-            feedback.textContent = __tmT(unavailable ? 'task.historyTaskUnavailable' : 'task.historyLocateFailed');
-            button.removeAttribute('aria-disabled');
+            feedback.textContent = __tmT(errorKey);
         });
     }

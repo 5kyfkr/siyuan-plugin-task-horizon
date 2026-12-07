@@ -6,6 +6,14 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.5
+
+**Task history**
+- Select a task history entry to open its task details. Close the details to return to the same place in the history list.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.4
 
 **Task history**
@@ -16,9 +24,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 **Write reliability**
 - When a task edit fails to save, restore the affected fields without overwriting newer edits. A failed metadata read no longer causes an overwrite.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.3
 

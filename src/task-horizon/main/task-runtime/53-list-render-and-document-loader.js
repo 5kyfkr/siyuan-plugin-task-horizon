@@ -4375,6 +4375,7 @@ if (ev) {
             return true;
         }
 
+        if (detailOpenOptions.canShowStandalone?.() === false) return false;
         try { globalThis.__tmDisposeTaskDetailRoot?.(document.getElementById('tm-task-detail-overlay')); } catch (e) {}
         __tmRemoveElementsById('tm-task-detail-overlay');
 
@@ -4397,8 +4398,10 @@ if (ev) {
         const close = async () => {
             return await __tmRunTaskDetailClose(overlay, async () => {
                 try { globalThis.__tmRuntimeEvents?.off?.(document, 'keydown', onKeydown, true); } catch (e) {}
+                const wasConnected = overlay.isConnected;
                 try { globalThis.__tmDisposeTaskDetailRoot?.(overlay); } catch (e) {}
-                try { overlay.remove(); } catch (e) {}
+                overlay.remove();
+                if (wasConnected) detailOpenOptions.onStandaloneClosed?.();
             }, { holdMs: 900 });
         };
         let overlayPointerStartedOnBackdrop = false;
@@ -4415,7 +4418,14 @@ if (ev) {
         __tmApplyPopupOpenAnimation(overlay, overlay.querySelector('.tm-task-detail'), {
             mode: window.matchMedia?.('(max-width: 640px)')?.matches ? 'sheet' : 'center'
         });
-        try { globalThis.__tmRuntimeEvents?.on?.(document, 'keydown', onKeydown, true); } catch (e) {}
+        if (typeof detailOpenOptions.onStandaloneClosed === 'function') {
+            overlay.__tmTaskDetailUnstack = __tmModalStackBind(() => {
+                close().catch(() => null);
+                return false;
+            });
+        } else {
+            try { globalThis.__tmRuntimeEvents?.on?.(document, 'keydown', onKeydown, true); } catch (e) {}
+        }
         return true;
     };
 

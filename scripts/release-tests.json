@@ -154,6 +154,7 @@
     "task-title-mobile-keyboard-browser.test.js",
     "calendar-schedule-editor-device-browser.test.js",
     "duration-picker-browser.test.js",
-    "remark-undo-history-browser.test.js"
+    "remark-undo-history-browser.test.js",
+    "task-history-detail-browser.test.js"
   ]
 }

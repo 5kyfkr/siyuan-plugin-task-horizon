@@ -8,6 +8,8 @@
   "task.historyReadFailed": "Could not load task history. Reopen it to try again.",
   "task.historyYesterday": "Yesterday",
   "task.historyUntitled": "Untitled task",
+  "task.historyOpenDetails": "Open task details for {name}",
+  "task.historyOpenDetailsFailed": "Could not open task details. Try again.",
   "task.historyLocate": "Go to source",
   "task.historyLocateTask": "Go to source for {name}",
   "task.historyTaskUnavailable": "The original task was deleted or is unavailable.",

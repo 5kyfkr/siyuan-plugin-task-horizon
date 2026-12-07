@@ -8,6 +8,8 @@
   "task.historyReadFailed": "读取任务历史失败，重新打开可重试。",
   "task.historyYesterday": "昨天",
   "task.historyUntitled": "未命名任务",
+  "task.historyOpenDetails": "打开「{name}」的任务详情",
+  "task.historyOpenDetailsFailed": "无法打开任务详情，请重试。",
   "task.historyLocate": "定位原文",
   "task.historyLocateTask": "定位「{name}」的原文",
   "task.historyTaskUnavailable": "原任务已删除或无法访问。",
