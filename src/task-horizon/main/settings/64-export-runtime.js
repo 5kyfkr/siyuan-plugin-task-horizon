@@ -163,6 +163,7 @@
         'calendarHideScheduledTaskDatesInAllDay',
         'calendarShowCompletedAllDaySchedules',
         'calendarShowOtherBlockCheckbox',
+        'calendarShowStandaloneScheduleCheckbox',
         'calendarTaskDateColorMode',
         'calendarScheduleDatesFollowSchedule',
         'calendarScheduleFollowDocColor',

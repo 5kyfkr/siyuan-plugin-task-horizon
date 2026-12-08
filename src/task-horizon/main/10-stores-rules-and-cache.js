@@ -9186,6 +9186,7 @@
             calendarHideScheduledTaskDatesInAllDay: false,
             calendarShowCompletedAllDaySchedules: true,
             calendarShowOtherBlockCheckbox: true,
+            calendarShowStandaloneScheduleCheckbox: false,
             calendarTaskDateColorMode: 'group',
             calendarScheduleDatesFollowSchedule: true,
             calendarScheduleFollowDocColor: false,
@@ -9945,6 +9946,7 @@
                                 if (typeof cloudData.calendarHideScheduledTaskDatesInAllDay === 'boolean') this.data.calendarHideScheduledTaskDatesInAllDay = cloudData.calendarHideScheduledTaskDatesInAllDay;
                                 if (typeof cloudData.calendarShowCompletedAllDaySchedules === 'boolean') this.data.calendarShowCompletedAllDaySchedules = cloudData.calendarShowCompletedAllDaySchedules;
                                 if (typeof cloudData.calendarShowOtherBlockCheckbox === 'boolean') this.data.calendarShowOtherBlockCheckbox = cloudData.calendarShowOtherBlockCheckbox;
+                                if (typeof cloudData.calendarShowStandaloneScheduleCheckbox === 'boolean') this.data.calendarShowStandaloneScheduleCheckbox = cloudData.calendarShowStandaloneScheduleCheckbox;
                                 if (typeof cloudData.calendarTaskDateColorMode === 'string') this.data.calendarTaskDateColorMode = cloudData.calendarTaskDateColorMode;
                                 if (typeof cloudData.calendarScheduleDatesFollowSchedule === 'boolean') this.data.calendarScheduleDatesFollowSchedule = cloudData.calendarScheduleDatesFollowSchedule;
                                 if (typeof cloudData.calendarScheduleFollowDocColor === 'boolean') this.data.calendarScheduleFollowDocColor = cloudData.calendarScheduleFollowDocColor;
@@ -10564,6 +10566,7 @@
             this.data.calendarHideScheduledTaskDatesInAllDay = !!Storage.get('tm_calendar_hide_scheduled_task_dates_in_all_day', this.data.calendarHideScheduledTaskDatesInAllDay);
             this.data.calendarShowCompletedAllDaySchedules = !!Storage.get('tm_calendar_show_completed_all_day_schedules', this.data.calendarShowCompletedAllDaySchedules);
             this.data.calendarShowOtherBlockCheckbox = Storage.get('tm_calendar_show_other_block_checkbox', this.data.calendarShowOtherBlockCheckbox);
+            this.data.calendarShowStandaloneScheduleCheckbox = Storage.get('tm_calendar_show_standalone_schedule_checkbox', this.data.calendarShowStandaloneScheduleCheckbox);
             this.data.calendarTaskDateColorMode = Storage.get('tm_calendar_task_date_color_mode', this.data.calendarTaskDateColorMode);
             this.data.calendarScheduleDatesFollowSchedule = !!Storage.get('tm_calendar_schedule_dates_follow_schedule', this.data.calendarScheduleDatesFollowSchedule);
             this.data.calendarScheduleFollowDocColor = !!Storage.get('tm_calendar_schedule_follow_doc_color', this.data.calendarScheduleFollowDocColor);
@@ -11189,6 +11192,7 @@
             Storage.set('tm_calendar_hide_scheduled_task_dates_in_all_day', !!this.data.calendarHideScheduledTaskDatesInAllDay);
             Storage.set('tm_calendar_show_completed_all_day_schedules', !!this.data.calendarShowCompletedAllDaySchedules);
             Storage.set('tm_calendar_show_other_block_checkbox', !!this.data.calendarShowOtherBlockCheckbox);
+            Storage.set('tm_calendar_show_standalone_schedule_checkbox', !!this.data.calendarShowStandaloneScheduleCheckbox);
             Storage.set('tm_calendar_task_date_color_mode', String(this.data.calendarTaskDateColorMode || 'group').trim() || 'group');
             Storage.set('tm_calendar_schedule_dates_follow_schedule', !!this.data.calendarScheduleDatesFollowSchedule);
             Storage.set('tm_calendar_schedule_follow_doc_color', !!this.data.calendarScheduleFollowDocColor);

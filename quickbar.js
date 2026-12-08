@@ -1744,11 +1744,16 @@
         return block;
     }
 
+    function isInlineReadonlyTextAnchor(el) {
+        return !!el?.matches?.('.p > div[contenteditable="false"][spellcheck]')
+            && el.closest?.('.protyle-wysiwyg')?.dataset.readonly === 'true';
+    }
+
     function shouldRejectInlineTextParent(parent, textRoot = null) {
         if (!(parent instanceof Element)) return false;
         if (parent.closest?.('.sy-custom-props-inline-host,.protyle-attr,.protyle-custom')) return true;
         const falseHost = parent.closest?.('[contenteditable="false"]');
-        if (!falseHost) return false;
+        if (!falseHost || (falseHost === textRoot && isInlineReadonlyTextAnchor(textRoot))) return false;
         if (textRoot instanceof Element && falseHost.contains(textRoot) && !textRoot.contains(falseHost)) {
             return false;
         }
@@ -7941,10 +7946,12 @@
             if (!blockEl) return null;
             const paragraph = blockEl.querySelector?.(':scope > .p') || blockEl.querySelector?.('.p') || null;
             if (!paragraph) return null;
-            // 只把真正可编辑的正文区当作定位锚点，避免把其他插件插入的 contenteditable=false 信息区算进正文尾部。
-            return paragraph.querySelector?.(':scope > [contenteditable="true"]')
-                || paragraph.querySelector?.('[contenteditable="true"]')
-                || paragraph;
+            const editable = paragraph.querySelector?.(':scope > [contenteditable="true"]')
+                || paragraph.querySelector?.('[contenteditable="true"]');
+            if (editable) return editable;
+            // SiYuan preserves spellcheck on the paragraph body when locking it.
+            const readonlyBody = paragraph.querySelector?.(':scope > div[contenteditable="false"][spellcheck]');
+            return isInlineReadonlyTextAnchor(readonlyBody) ? readonlyBody : paragraph;
         }
 
         function rectsOverlap(a, b, gap = 4) {
@@ -8065,7 +8072,9 @@
         }
 
         function getInlineTextFastSignature(textAnchor) {
-            return getInlinePlainText(textAnchor);
+            const text = getInlinePlainText(textAnchor);
+            // The same text can have different geometry after a lock/unlock.
+            return isInlineReadonlyTextAnchor(textAnchor) ? `\u0000readonly:${text}` : text;
         }
 
         function isInlineMetaEditingBlock(blockEl) {
@@ -9546,6 +9555,7 @@
                     const target = m.target;
                     if (target instanceof Element) {
                         if (isInlineMetaOwnNode(target)) return false;
+                        if (m.attributeName === 'data-readonly') return target.matches('.protyle-wysiwyg');
                     } else if (target?.parentElement?.closest('.sy-custom-props-inline-layer')) {
                         return false;
                     }
@@ -9711,7 +9721,7 @@
             const roots = getInlineMetaObserveRoots();
             inlineMetaObservedRoots = roots;
             roots.forEach((root) => {
-                try { inlineMetaObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-editing', 'custom-sy-list-mindmap', 'data-list-mindmap-rendered'] }); } catch (e) {}
+                try { inlineMetaObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-editing', 'custom-sy-list-mindmap', 'data-list-mindmap-rendered', 'data-readonly'] }); } catch (e) {}
             });
             rebindInlineMetaResizeObserver(roots);
             // Watch every .protyle for hidden→visible transitions so a tab

@@ -27,7 +27,7 @@ const common = [
     slice('    function withScheduleCompletionMutation(', '    function showScheduleRecurringEditScopeDialog('),
     slice('    function isRecurringScheduleEventExt(', '    async function setCalendarReminderOccurrenceDone('),
     slice('    function shouldHideCompletedAllDayCalendarEvent(', '    function getCalendarCompactEventLeadingLayoutVars('),
-    fn('buildEventsFromSchedule'), fn('dedupeMonthScheduleEvents'),
+    fn('buildEventsFromSchedule'), fn('dedupeMonthScheduleEvents'), fn('__tmApplyScheduleExtendedPropsInPlace'),
     fn('getScheduleLinkedTaskId'), fn('getScheduleLinkedBlockId'), fn('isVirtualRecurringTaskScheduleItem'),
     fn('saveScheduleAll'), fn('applyTaskDoneVisual'),
     fn('addTaskScheduleCore'), fn('createScheduleFromTaskDateDrop'), fn('createScheduleFromProtectedTaskDateDrop'),
@@ -190,6 +190,54 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     assert.equal(context.shouldShowCalendarEventCheckbox(eventExt('plain'),{viewType:'timeGridDay'}),false);
     const unlinked=api.events().find(e=>e.extendedProps.__tmScheduleId==='unlinked-repeat');
     assert.equal(context.resolveCalendarEventDoneState(unlinked.extendedProps),true,'unlinked recurring completion stays intact');
+    const standalone = () => api.events().find(event => event.id === 'plain');
+    const standaloneMarkup = (mode, viewType = 'timeGridDay', compactMonth = false) =>
+        context.buildSharedPrototypeEventMarkup(standalone(), mode, false, '', api.settings, { viewType, compactMonth });
+    const standaloneCheckbox = /<input[^>]*data-tm-proto-check="plain"/;
+    const standaloneRecord = async () => (await api.loadScheduleAll()).find(item => item.id === 'plain');
+    assert.doesNotMatch(standaloneMarkup('list', 'listWeek'), standaloneCheckbox);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('plain')), false, 'existing schedules without a completion flag start unchecked');
+    assert.equal(context.shouldShowCalendarEventCheckbox(unlinked.extendedProps), true, 'recurring standalone schedules already have checkboxes');
+    assert.equal(context.isStandaloneSingleScheduleItem({ ...base, taskId: '', block_id: 'paragraph' }), false);
+    assert.equal(context.isStandaloneSingleScheduleItem({ ...base, taskId: '', detachedScheduleOccurrence: true }), false);
+
+    api.settings.showStandaloneScheduleCheckbox = true;
+    for (const mode of ['chip', 'block', 'allday', 'list']) {
+        assert.match(standaloneMarkup(mode, mode === 'list' ? 'listWeek' : 'timeGridDay'), standaloneCheckbox);
+    }
+    assert.doesNotMatch(standaloneMarkup('chip', 'dayGridMonth', true), standaloneCheckbox);
+    check.checked = true;
+    assert.equal(await context.handleCalendarEventCheckboxToggle(check, null, null, eventExt('plain'), ''), true);
+    assert.equal(api.counters.taskWrites, 0, 'standalone completion must never write a task');
+    assert.equal((await standaloneRecord()).scheduleDone, true);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('plain')), true, 'rebuilding events reads the persisted status');
+    assert.equal(context.shouldHideCompletedAllDayCalendarEvent({ allDay: true, extendedProps: eventExt('plain') }, { showCompletedAllDaySchedules: false }), true);
+    assert.equal(context.isScheduleOccurrenceDone(await standaloneRecord(), stamp), true, 'export filtering must read the persisted status');
+
+    api.settings.showStandaloneScheduleCheckbox = false;
+    assert.doesNotMatch(standaloneMarkup('list', 'listWeek'), standaloneCheckbox);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('plain')), true, 'hiding the checkbox retains completion');
+    api.settings.showStandaloneScheduleCheckbox = true;
+    assert.match(standaloneMarkup('list', 'listWeek'), /data-tm-proto-check="plain" checked/);
+    check.checked = false;
+    api.fail();
+    await assert.rejects(context.handleCalendarEventCheckboxToggle(check, null, null, eventExt('plain'), ''), /disk failed/);
+    assert.equal(check.checked, true, 'a failed write restores the checkbox');
+    assert.equal((await standaloneRecord()).scheduleDone, true);
+    check.checked = false;
+    assert.equal(await context.handleCalendarEventCheckboxToggle(check, null, null, eventExt('plain'), ''), true);
+    assert.equal((await standaloneRecord()).scheduleDone, false);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('plain')), false);
+    assert.equal(context.isScheduleOccurrenceDone(await standaloneRecord(), stamp), false);
+    assert.equal(api.counters.taskWrites, 0);
+    assert.equal(api.counters.historyWrites, 0);
+    const patchedExt = { ...eventExt('plain') };
+    const eventApi = { setExtendedProp(key, value) { patchedExt[key] = value; } };
+    context.__tmApplyScheduleExtendedPropsInPlace(eventApi, api.events().find(event => event.id === 'detached'));
+    assert.equal(patchedExt.__tmStandaloneSingleSchedule, false, 'an in-place update must clear the old standalone classification');
+    context.__tmApplyScheduleExtendedPropsInPlace(eventApi, standalone());
+    assert.equal(patchedExt.__tmStandaloneSingleSchedule, true, 'an in-place update must also restore the standalone classification');
+    api.settings.showStandaloneScheduleCheckbox = false;
     assert.equal(context.isScheduleCompletionIndependent({...base,taskDateRecurringException:true}),false);
     assert.equal(context.isScheduleCompletionIndependent({...base,virtualTask:true}),false);
     await context.setCalendarTaskCompletionMode('task',true);

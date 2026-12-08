@@ -6,13 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.6
+
+**Calendar**
+- New setting: **Show checkboxes on standalone schedules** (off by default). Enable it in Calendar settings to mark one-off schedules as complete or incomplete without linking them to a task or block.
+
+**Switch document**
+- The search icon now sits next to the document group dropdown and still searches across groups.
+
+**Quickbar**
+- In read-only documents, always-visible labels now sit directly after the task text and reposition when you lock or unlock the document.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.5
 
 **Task history**
 - Select a task history entry to open its task details. Close the details to return to the same place in the history list.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.4
 

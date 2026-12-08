@@ -71,7 +71,7 @@ function harness() {
         showPrototypeScheduleEditorCard: (event) => { preview = event; return true; },
     });
     vm.runInContext([
-        extract('    function getCalendarTaskCompletionMode(', '    async function setCalendarTaskCompletionMode('),
+        extract('    function getCalendarTaskCompletionMode(', '    function setCalendarTaskCompletionMode('),
         extract('    function hashColor(', '    function isCalendarDocEnabled('),
         extract('    async function addTaskScheduleCore(', '    async function upsertTaskScheduleTime('),
         extract('    function buildEventsFromSchedule(', '    function isMonthScheduleEventRange('),

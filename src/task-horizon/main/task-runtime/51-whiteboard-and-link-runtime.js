@@ -10964,7 +10964,7 @@ return false;
 
         if (!(anchorEl instanceof Element)) {
             const next = await showSelectPrompt(__tmT("task.selectTargetDocument"), [
-                { value: '__tm_search__', label: __tmT('task.searchDestinationDocuments') },
+                { value: '__tm_search__', label: __tmT('task.searchDocuments') },
                 ...docs.map(doc => ({
                     value: doc.id,
                     label: __tmGetDocDisplayName(doc, String(doc?.name || '').trim() || __tmT("kernel.untitledDocument")),
@@ -10989,27 +10989,35 @@ return false;
             wrap.style.display = 'flex';
             wrap.style.flexDirection = 'column';
             wrap.style.gap = '4px';
+            const pickerControls = document.createElement('div');
+            pickerControls.className = 'tm-task-doc-picker__controls';
             const groupSelect = document.createElement('select');
             if (groups.length) {
                 groupSelect.setAttribute('aria-label', __tmT('task.documentGroups'));
                 groupSelect.appendChild(new Option(__tmT('settings.allGroups'), 'all'));
                 groups.forEach(({ id, name }) => groupSelect.appendChild(new Option(name, id)));
                 groupSelect.value = groups.some((group) => group.id === activeGroupId) ? activeGroupId : 'all';
-                wrap.appendChild(groupSelect);
+                const groupControl = document.createElement('div');
+                groupControl.className = 'tm-task-doc-picker__group';
+                const chevron = document.createElement('span');
+                chevron.className = 'tm-task-doc-picker__chevron';
+                chevron.setAttribute('aria-hidden', 'true');
+                chevron.innerHTML = __tmLucideIconSvg('caret-down', { size: 14, className: 'tm-inline-icon__svg' });
+                groupControl.append(groupSelect, chevron);
+                pickerControls.appendChild(groupControl);
             }
             const searchBtn = document.createElement('button');
-            searchBtn.className = 'tm-btn tm-btn-primary';
-            searchBtn.style.padding = '7px 8px';
-            searchBtn.style.fontSize = '12px';
-            searchBtn.style.textAlign = 'left';
-            searchBtn.style.justifyContent = 'flex-start';
-            searchBtn.style.display = 'block';
-            searchBtn.style.width = '100%';
-            searchBtn.textContent = __tmT('task.searchDestinationDocuments');
+            const searchLabel = __tmT('task.searchDocuments');
+            searchBtn.type = 'button';
+            searchBtn.className = 'tm-btn tm-btn-primary tm-task-doc-picker__search';
+            searchBtn.title = searchLabel;
+            searchBtn.setAttribute('aria-label', searchLabel);
+            searchBtn.innerHTML = `<span aria-hidden="true">${__tmRenderLucideIcon('search')}</span>`;
             searchBtn.onclick = async () => {
                 await openSearchDocPicker(close);
             };
-            wrap.appendChild(searchBtn);
+            pickerControls.appendChild(searchBtn);
+            wrap.appendChild(pickerControls);
             const tip = document.createElement('div');
             tip.style.cssText = 'padding:2px 2px 4px;font-size:11px;color:var(--tm-secondary-text);';
             tip.setAttribute('aria-live', 'polite');

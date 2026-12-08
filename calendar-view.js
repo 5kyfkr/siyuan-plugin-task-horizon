@@ -5642,12 +5642,13 @@
         if (typeof options.bindTaskLikeContextMenu === 'function') options.bindTaskLikeContextMenu(wrapEl, taskLikeId);
 
         let leadingEl = null;
-        if (taskLikeId && shouldShowCalendarEventCheckbox(ext, {
+        if ((taskLikeId || ext.__tmStandaloneSingleSchedule === true) && shouldShowCalendarEventCheckbox(ext, {
             viewType: String(arg?.view?.type || '').trim(),
         })) {
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.className = 'tm-task-checkbox tm-cal-task-event-check';
+            if (ext.__tmStandaloneSingleSchedule === true) cb.setAttribute('aria-label', __tmT("calendar.completeSchedule"));
             applyCalendarEventCheckboxAppearance(cb);
             cb.checked = resolveCalendarEventDoneState(ext);
             if (shouldDisableCalendarEventCheckbox(ext)) {
@@ -5702,7 +5703,7 @@
         applyTaskTitleOpacityFromTask(titleText, getTaskLikeForTitleOpacity(taskLikeId, null));
         wrapEl.appendChild(title);
         applyCalendarListScheduleContentLayout(wrapEl);
-        if (taskLikeId) applyTaskDoneVisual(wrapEl, titleText, resolveCalendarEventDoneState(ext));
+        if (taskLikeId || ext.__tmStandaloneSingleSchedule === true) applyTaskDoneVisual(wrapEl, titleText, resolveCalendarEventDoneState(ext));
         return wrapEl;
     }
 
@@ -5888,8 +5889,12 @@
             return { domNodes: [wrapEl] };
         }
 
-        if (source === 'taskdate' || (source === 'schedule' && (String(ext.__tmTaskId || '').trim() || String(ext.__tmBlockId || '').trim()))) {
-            const tid = String(ext.__tmTaskId || ext.__tmBlockId || '').trim();
+        const standaloneSingle = ext.__tmStandaloneSingleSchedule === true;
+        const showStandaloneCheckbox = standaloneSingle && shouldShowCalendarEventCheckbox(ext, { viewType });
+        const renderStandaloneCompletion = showStandaloneCheckbox || (standaloneSingle && ext.__tmScheduleOccurrenceDone === true);
+        const taskLikeId = String(ext.__tmTaskId || ext.__tmBlockId || '').trim();
+        if (source === 'taskdate' || (source === 'schedule' && (taskLikeId || renderStandaloneCompletion))) {
+            const tid = taskLikeId;
             const done = resolveCalendarEventDoneState(ext);
             const isAllDay = arg?.event?.allDay === true;
             const useAllDayLayout = shouldUseAllDayEventContentLayout(arg);
@@ -5923,12 +5928,13 @@
             applyTaskTitleOpacityFromTask(titleText, getTaskLikeForTitleOpacity(tid, null));
             let cb = null;
             let leadingEl = null;
-            if (shouldShowCalendarEventCheckbox(ext, { viewType })) {
+            if (standaloneSingle ? showStandaloneCheckbox : shouldShowCalendarEventCheckbox(ext, { viewType })) {
                 cb = document.createElement('input');
                 cb.type = 'checkbox';
                 cb.className = isCalendarListViewType(viewType)
                     ? 'tm-task-checkbox tm-cal-task-event-check'
                     : 'tm-cal-task-event-check';
+                if (standaloneSingle) cb.setAttribute('aria-label', __tmT("calendar.completeSchedule"));
                 applyCalendarEventCheckboxAppearance(cb);
                 cb.checked = done;
                 if (shouldDisableCalendarEventCheckbox(ext)) {
@@ -5964,7 +5970,7 @@
                 leadingEl = buildCalendarEventLeadingNode(cb ? '' : 'marker');
                 if (cb) leadingEl.appendChild(cb);
             }
-            titleText.onclick = titleClick(tid);
+            if (!standaloneSingle) titleText.onclick = titleClick(tid);
             if (leadingEl) wrapEl.appendChild(leadingEl);
             else if (cb) wrapEl.appendChild(cb);
             if (listTimeText) wrapEl.appendChild(buildCalendarListTimeNode(listTimeText));
@@ -6752,6 +6758,7 @@
             source.eventFields?.includes('status') ? source.checkboxUndoneStatusId : '',
             normalizeCalendarWeekAllDayVisibleRows(source.weekAllDayVisibleRows),
             source.showOtherBlockCheckbox === true ? 1 : 0,
+            source.showStandaloneScheduleCheckbox === true ? 1 : 0,
             source.taskCheckboxCircleStyleEnabled === true ? 1 : 0,
             source.tomatoDisplayMode === 'card' ? 'card' : 'rail',
         ].join('|');
@@ -7102,7 +7109,7 @@
         const reminderTitle = ext.__tmMergedReminderLabel ? ` title="${esc(__tmT("calendar.reminder2", { value1: eventApi.title || '', tmMergedReminderLabel: ext.__tmMergedReminderLabel }))}"` : '';
         const fields = settings?.eventFields?.length && mode !== 'list' ? calendarEventFieldMarkup(eventApi, settings.eventFields, mode) : '';
         const check = showCheck
-            ? `<span class="tm-proto-event-check-wrap"><input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}"><span class="tm-proto-event-checkmark" aria-hidden="true"></span></span>`
+            ? `<span class="tm-proto-event-check-wrap"><input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) || ext.__tmStandaloneSingleSchedule === true ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}"><span class="tm-proto-event-checkmark" aria-hidden="true"></span></span>`
             : '';
         if (mode === 'block') {
             return `<div class="${classes}" data-tm-proto-event="${esc(id)}" style="--tm-proto-event-color:${color}"><span class="tm-proto-event-copy"><span class="tm-proto-event-title-row">${check}<span class="tm-proto-event-title"${titleVisualStyle ? ` style="${titleVisualStyle}"` : ''}>${title}</span>${recurringIcon}</span>${time ? `<span class="tm-proto-event-time">${esc(time)}</span>` : ''}${fields || (meta ? `<span class="tm-proto-event-meta">${esc(meta)}</span>` : '')}</span>${handles}</div>`;
@@ -7681,7 +7688,7 @@
         return `<div class="${classes}" data-tm-proto-event="${esc(id)}"${reminderTitle} style="${layoutStyle}--tm-proto-event-color:${color}">`
             + `${canResizeRange && segmentStart ? '<span class="tm-proto-resize-handle tm-proto-resize-handle--calendar-edge tm-proto-resize-handle--start" data-tm-proto-resize="start" aria-hidden="true"></span>' : ''}`
             + `${continuesBefore ? '<span class="tm-proto-span-continuation-marker tm-proto-span-continuation-marker--start" aria-hidden="true">&lt;</span>' : ''}`
-            + `${showCheck ? `<input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}">` : ''}`
+            + `${showCheck ? `<input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) || ext.__tmStandaloneSingleSchedule === true ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}">` : ''}`
             // The day panel has one card for the selected day, not the
             // repeated month/week segments. Keep the task name visible even
             // when the event continues in from the previous day.
@@ -9927,6 +9934,7 @@
             tomatoColorMode: normalizeCalendarTomatoColorMode(readStoredJsonString('tm_calendar_tomato_color_mode', s.calendarTomatoColorMode)),
             tomatoDisplayMode: s.calendarTomatoDisplayMode === 'card' ? 'card' : 'rail',
             showOtherBlockCheckbox: readStoredBool('tm_calendar_show_other_block_checkbox', typeof s.calendarShowOtherBlockCheckbox === 'boolean' ? !!s.calendarShowOtherBlockCheckbox : undefined),
+            showStandaloneScheduleCheckbox: readStoredBool('tm_calendar_show_standalone_schedule_checkbox', s.calendarShowStandaloneScheduleCheckbox === true),
             taskCheckboxCircleStyleEnabled: state.settingsStore?.data?.taskCheckboxCircleStyleEnabled === true,
             colorFocus: String(s.calendarColorFocus || 'var(--tm-primary-color)'),
             colorBreak: String(s.calendarColorBreak || 'var(--tm-success-color)'),
@@ -14324,6 +14332,15 @@
         if (getScheduleCompletionTaskId(item)) item.completionMode = getSettings().newScheduleCompletionMode;
     }
 
+    function isStandaloneSingleScheduleItem(item, repeatType = getScheduleRepeatType(item)) {
+        return repeatType === 'none'
+            && !getScheduleLinkedTaskId(item)
+            && !getScheduleLinkedBlockId(item)
+            && !isVirtualRecurringTaskScheduleItem(item)
+            && !isTaskDateRecurringExceptionScheduleItem(item)
+            && !isDetachedScheduleOccurrenceItem(item);
+    }
+
     function getScheduleSingleCompletionDone(item) {
         // An explicit uncheck must beat older detached-instance aliases.
         return typeof item?.scheduleDone === 'boolean'
@@ -18039,8 +18056,8 @@
         if (idx < 0) throw new Error(__tmT("kernel.scheduleNotFound"));
         const prevItem = (list[idx] && typeof list[idx] === 'object') ? list[idx] : {};
         const opt = (options && typeof options === 'object') ? options : {};
-        const completionIndependent = isScheduleCompletionIndependent(prevItem);
-        if (normalizeScheduleRepeatType(getScheduleRepeatType(prevItem)) === 'none' && completionIndependent) {
+        const repeatType = getScheduleRepeatType(prevItem);
+        if (repeatType === 'none' && (isScheduleCompletionIndependent(prevItem) || isStandaloneSingleScheduleItem(prevItem, repeatType))) {
             const nextDone = done === true;
             if (getScheduleSingleCompletionDone(prevItem) === nextDone) return true;
             const nextItem = {
@@ -18072,7 +18089,7 @@
             }
             return true;
         }
-        if (normalizeScheduleRepeatType(getScheduleRepeatType(prevItem)) === 'none') {
+        if (repeatType === 'none') {
             const taskId = String(prevItem.taskId || prevItem.task_id || prevItem.linkedTaskId || prevItem.linked_task_id || '').trim();
             const linkedRecurringTask = taskId ? await isLinkedTaskRecurringTask(taskId) : false;
             const isDetachedTaskOccurrence = isTaskDateRecurringExceptionScheduleItem(prevItem) || opt.detachedTaskOccurrence === true;
@@ -19517,7 +19534,7 @@
         if (source === 'schedule' && ext?.__tmVirtualTaskSchedule === true) return true;
         if (source === 'schedule' && isRecurringScheduleEventExt(ext)) return ext?.__tmScheduleOccurrenceDone === true;
         if (isDetachedTaskOccurrenceEventExt(ext) || (isDetachedScheduleOccurrenceEventExt(ext) && !isTaskLinkedScheduleEventExt(ext))) return ext?.__tmScheduleOccurrenceDone === true;
-        if (isIndependentScheduleEventExt(ext)) return ext?.__tmScheduleOccurrenceDone === true;
+        if (isIndependentScheduleEventExt(ext) || ext?.__tmStandaloneSingleSchedule === true) return ext?.__tmScheduleOccurrenceDone === true;
         // A one-off schedule of a recurring task represents one completion.
         // The recurrence transaction reassigns only the clicked schedule to
         // its history instance. Never spread the source task's intermediate
@@ -19660,7 +19677,7 @@
                 applied = true;
                 return true;
             }
-            if (source === 'schedule' && (isIndependentScheduleEventExt(ext) || (!isTaskLinkedScheduleEventExt(ext) && (isRecurringScheduleEventExt(ext) || isDetachedTaskOccurrenceEventExt(ext) || isDetachedScheduleOccurrenceEventExt(ext))))) {
+            if (source === 'schedule' && (ext?.__tmStandaloneSingleSchedule === true || isIndependentScheduleEventExt(ext) || (!isTaskLinkedScheduleEventExt(ext) && (isRecurringScheduleEventExt(ext) || isDetachedTaskOccurrenceEventExt(ext) || isDetachedScheduleOccurrenceEventExt(ext))))) {
                 const scheduleId = String(ext?.__tmScheduleId || '').trim();
                 const occurrenceStartMs = Number(ext?.__tmOccurrenceStartMs);
                 const setter = globalThis.__tmCalendar?.setScheduleOccurrenceDone;
@@ -19767,6 +19784,7 @@
         if (isIndependentScheduleEventExt(ext)) return true;
         if (isRecurringScheduleEventExt(ext) || isDetachedTaskOccurrenceEventExt(ext) || isDetachedScheduleOccurrenceEventExt(ext)) return true;
         if (typeof isTaskLinkedScheduleEventExt === 'function' && isTaskLinkedScheduleEventExt(ext)) return true;
+        if (ext?.__tmStandaloneSingleSchedule === true) return getSettings().showStandaloneScheduleCheckbox === true;
         if (isCalendarBuiltinScheduleEvent(ext)) return false;
         if (ext?.__tmTaskDateReadOnly === true) return resolveCalendarEventDoneState(ext) === true;
         if (!isOtherBlockCalendarEvent(ext)) return true;
@@ -23681,6 +23699,7 @@
             const isDetachedScheduleOccurrence = isDetachedScheduleOccurrenceItem(it);
             const detachedOccurrenceDone = isTaskDateRecurringExceptionDone(it);
             const completionIndependent = !!taskLikeId && isScheduleCompletionIndependent(it);
+            const standaloneSingle = isStandaloneSingleScheduleItem(it, repeatType);
             const isLinkedAllDayTaskSchedule = !!taskId && repeatType === 'none' && allDayBase;
             const allDayBottom = isScheduleAllDayBottom(it);
             const occurrences = collectScheduleOccurrencesInRange(it, rangeStart, rangeEnd, {
@@ -23691,8 +23710,10 @@
                 const occEnd = occurrence?.end instanceof Date ? occurrence.end : end;
                 const allDay = allDayBase || isAllDayRange(occStart, occEnd);
                 const occStartMs = Number(occurrence?.startMs || occStart.getTime());
-                const completionRef = it.completionRefs?.[String(Math.trunc(occStartMs))] || (repeatType === 'none' && it.completionId ? it : null);
-                const occurrenceDone = !!completionRef || (completionIndependent && repeatType === 'none'
+                const completionRef = standaloneSingle ? null : (
+                    it.completionRefs?.[String(Math.trunc(occStartMs))] || (repeatType === 'none' && it.completionId ? it : null)
+                );
+                const occurrenceDone = !!completionRef || (repeatType === 'none' && (standaloneSingle || completionIndependent)
                     ? getScheduleSingleCompletionDone(it)
                     : (isDetachedTaskOccurrence || isDetachedScheduleOccurrence)
                         ? detachedOccurrenceDone
@@ -23749,6 +23770,7 @@
                         __tmOccurrenceOrdinal: Number(occurrence?.ordinal) || 1,
                         __tmScheduleOccurrenceDone: occurrenceDone,
                         __tmScheduleCompletionIndependent: completionIndependent,
+                        __tmStandaloneSingleSchedule: standaloneSingle,
                         __tmScheduleCheckinDate: repeatType === 'none' && !isDetachedScheduleOccurrence ? String(it?.taskCheckinDate || '').trim() : '',
                         __tmDetachedTaskOccurrence: isDetachedTaskOccurrence,
                         __tmDetachedScheduleOccurrence: isDetachedScheduleOccurrence,
@@ -23880,6 +23902,7 @@
             '__tmOccurrenceStartMs',
             '__tmScheduleOccurrenceDone',
             '__tmScheduleCompletionIndependent',
+            '__tmStandaloneSingleSchedule',
             '__tmScheduleCheckinDate',
             '__tmDetachedTaskOccurrence',
             '__tmDetachedScheduleOccurrence',
@@ -34243,7 +34266,7 @@
             return `<div class="${classes}" data-tm-proto-event="${esc(id)}"${reminderTitle} style="${layoutStyle}--tm-proto-event-color:${protoEventColor(eventApi)}">`
                 + `${canResizeRange && !continuation ? '<span class="tm-proto-resize-handle tm-proto-resize-handle--calendar-edge tm-proto-resize-handle--start" data-tm-proto-resize="start" aria-hidden="true"></span>' : ''}`
                 + `${continuesBefore ? '<span class="tm-proto-span-continuation-marker tm-proto-span-continuation-marker--start" aria-hidden="true">&lt;</span>' : ''}`
-                + `${showCheck ? `<span class="tm-proto-event-check-wrap"><input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}"><span class="tm-proto-event-checkmark" aria-hidden="true"></span></span>` : ''}`
+                + `${showCheck ? `<span class="tm-proto-event-check-wrap"><input class="tm-proto-event-check" type="checkbox" data-tm-proto-check="${esc(id)}" ${done ? 'checked' : ''} aria-label="${isIndependentScheduleEventExt(ext) || ext.__tmStandaloneSingleSchedule === true ? __tmT("calendar.completeSchedule") : __tmT("calendar.complete")}"><span class="tm-proto-event-checkmark" aria-hidden="true"></span></span>` : ''}`
                 + `<span class="tm-proto-span-title"${titleVisualStyle ? ` style="${titleVisualStyle}"` : ''}>${title}</span>${recurringIcon}${buildCalendarMergedReminderMarkup(ext)}`
                 + `${continuesAfter ? '<span class="tm-proto-span-continuation-marker tm-proto-span-continuation-marker--end" aria-hidden="true">&gt;</span>' : ''}`
                 + `${canResizeRange && isEventEnd ? '<span class="tm-proto-resize-handle tm-proto-resize-handle--calendar-edge tm-proto-resize-handle--end" data-tm-proto-resize="end" aria-hidden="true"></span>' : ''}</div>`;
@@ -43802,6 +43825,11 @@
                         <input class="b3-switch fn__flex-center" type="checkbox" data-tm-cal-setting="calendarShowOtherBlockCheckbox" ${s.showOtherBlockCheckbox ? 'checked' : ''}>
                     </div>
                     <div class="tm-calendar-settings-row">
+                        <div class="tm-calendar-settings-label">${__tmT("calendar.showCheckboxesOnStandaloneSchedules")}<div class="tm-calendar-settings-label-desc">${__tmT("calendar.showCompletionCheckboxesOnOneOffStandaloneSchedules")}</div>
+                        </div>
+                        <input class="b3-switch fn__flex-center" type="checkbox" data-tm-cal-setting="calendarShowStandaloneScheduleCheckbox" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.showCheckboxesOnStandaloneSchedules")}" ${s.showStandaloneScheduleCheckbox ? 'checked' : ''}>
+                    </div>
+                    <div class="tm-calendar-settings-row">
                         <div class="tm-calendar-settings-label">${__tmT("calendar.multiDayTaskColors")}<div class="tm-calendar-settings-label-desc">${__tmT("calendar.makeTaskDateEventsFollowDocumentGroupColorsOr")}</div>
                         </div>
                         <select class="tm-calendar-settings-select" data-tm-cal-setting="calendarTaskDateColorMode">
@@ -44227,7 +44255,7 @@
                 } else if (key === 'calendarTomatoColorMode') {
                     if (state.wrapEl) renderSidebar(state.wrapEl, getSettings());
                     if (state.calendar) __tmRefetchCalendarSource(state.calendar, EVENT_SOURCE_IDS.mainAux);
-                } else if (key === 'calendarShowOtherBlockCheckbox' || key === 'calendarHideScheduledTaskDatesInAllDay' || key === 'calendarTaskDateColorMode' || key === 'calendarScheduleFollowDocColor') {
+                } else if (key === 'calendarShowOtherBlockCheckbox' || key === 'calendarShowStandaloneScheduleCheckbox' || key === 'calendarHideScheduledTaskDatesInAllDay' || key === 'calendarTaskDateColorMode' || key === 'calendarScheduleFollowDocColor') {
                     try {
                         const root = state.wrapEl;
                         if (root) renderSidebar(root, getSettings());

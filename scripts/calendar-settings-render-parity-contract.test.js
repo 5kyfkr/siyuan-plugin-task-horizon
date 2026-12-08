@@ -23,8 +23,9 @@ function readFunction(sourceText, name, context = {}) {
 }
 
 let showOtherBlockCheckbox = false;
+let showStandaloneScheduleCheckbox = false;
 const checkboxContext = {
-    getSettings: () => ({ showOtherBlockCheckbox }),
+    getSettings: () => ({ showOtherBlockCheckbox, showStandaloneScheduleCheckbox }),
     resolveCalendarEventDoneState: (ext) => ext?.done === true,
     normalizeScheduleRepeatType: (value) => value || 'none',
     normalizeScheduleCompletedOccurrenceKey: (value) => String(value || ''),
@@ -42,7 +43,13 @@ assert.equal(shouldShowCheckbox({ __tmTaskId: 'task', __tmBlockId: 'child' }), t
 assert.equal(shouldShowCheckbox({ __tmTaskId: 'same', __tmBlockId: 'same' }), false, 'other blocks must follow the disabled setting');
 showOtherBlockCheckbox = true;
 assert.equal(shouldShowCheckbox({ __tmTaskId: 'same', __tmBlockId: 'same' }), true, 'other blocks must follow the enabled setting');
+assert.equal(shouldShowCheckbox({ __tmSource: 'schedule', __tmStandaloneSingleSchedule: true }), false, 'the other-block setting cannot enable standalone checkboxes');
 showOtherBlockCheckbox = false;
+showStandaloneScheduleCheckbox = true;
+assert.equal(shouldShowCheckbox({ __tmSource: 'schedule', __tmStandaloneSingleSchedule: true }), true);
+assert.equal(shouldShowCheckbox({ __tmTaskId: 'same', __tmBlockId: 'same' }), false, 'the standalone setting cannot enable other-block checkboxes');
+assert.equal(shouldShowCheckbox({ __tmSource: 'cnHoliday' }), false);
+assert.match(source, /data-tm-cal-setting="calendarShowStandaloneScheduleCheckbox"[^>]*s\.showStandaloneScheduleCheckbox/);
 assert.equal(shouldShowCheckbox({ __tmTaskDateReadOnly: true, done: false }), false, 'unfinished read-only task dates must not expose a checkbox');
 assert.equal(shouldShowCheckbox({ __tmTaskDateReadOnly: true, done: true }), true, 'completed read-only task dates must retain their completion indicator');
 
@@ -76,6 +83,7 @@ for (const [field, value] of [
     ['monthMinVisibleEvents', 5],
     ['weekAllDayVisibleRows', 15],
     ['showOtherBlockCheckbox', true],
+    ['showStandaloneScheduleCheckbox', true],
     ['taskCheckboxCircleStyleEnabled', true],
 ]) {
     assert.notEqual(buildRenderSettingsKey({ ...baseSettings, [field]: value }), baseKey, `${field} must invalidate the prototype render cache`);

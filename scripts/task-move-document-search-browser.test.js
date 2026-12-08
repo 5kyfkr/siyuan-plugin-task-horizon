@@ -96,11 +96,17 @@ test('the inline menu switches groups and only offers documents with unfinished 
     try {
         const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
         await page.goto('about:blank');
+        await page.addStyleTag({ path: path.join(__dirname, '../task-horizon.css') });
         const picker = fs.readFileSync(path.join(__dirname, '../src/task-horizon/main/task-runtime/51-whiteboard-and-link-runtime.js'), 'utf8');
         const start = picker.indexOf('    window.tmPickTaskDocInline =');
         const end = picker.indexOf('    window.tmEditPriority =', start);
         assert.ok(start >= 0 && end > start);
-        await page.addScriptTag({ content: section('    function __tmGetDocTaskStateForTabs(', '    function __tmDocHasUndoneTasks(') + picker.slice(start, end) });
+        await page.addScriptTag({ content: [
+            section('    function __tmGetDocTaskStateForTabs(', '    function __tmDocHasUndoneTasks('),
+            section('    function __tmNormalizeLucideIconName(', '    function __tmRenderInlineIcon('),
+            section('    function __tmOpenDocSearchPrompt(', '    function showChoiceButtonsPrompt('),
+            picker.slice(start, end),
+        ].join('\n') });
         await page.evaluate(() => {
             const groups = [{ id: 'A', name: '甲组' }, { id: 'B', name: '乙组' }, { id: 'empty', name: '空组' }];
             const currentDoc = { id: 'source', name: '来源文档', tasks: [{ id: 'task', done: false }] };
@@ -121,12 +127,15 @@ test('the inline menu switches groups and only offers documents with unfinished 
                 __tmOpenInlineEditor: (anchor, build) => {
                     const editor = document.createElement('div');
                     editor.id = 'editor';
+                    editor.className = 'tm-inline-editor';
                     document.body.append(editor);
                     build({ editor, close: () => editor.remove() });
                 },
-                __tmRenderLucideIcon: () => '',
                 __tmRenderDocIcon: () => '',
+                __tmModalStackBind: () => () => {},
+                __tmApplyPopupOpenAnimation: () => {},
                 esc: String,
+                __tmEscAttr: String,
                 __TM_TASK_INDEX_QUERY_LIMIT: 10,
                 API: { getTasksByDocuments: async () => ({ tasks: [
                     { id: 'b1', root_id: 'todo-b', done: false },
@@ -139,12 +148,36 @@ test('the inline menu switches groups and only offers documents with unfinished 
         });
         const editor = page.locator('#editor');
         const group = editor.getByRole('combobox', { name: '文档分组' });
+        const search = editor.getByRole('button', { name: '搜索文档', exact: true });
+        assert.equal(await search.count(), 1);
+        assert.equal(await search.textContent(), '');
+        const groupBounds = await group.boundingBox();
+        const searchBounds = await search.boundingBox();
+        assert.ok(groupBounds && searchBounds);
+        assert.equal(searchBounds.y, groupBounds.y);
+        assert.equal(groupBounds.height, 32);
+        assert.equal(searchBounds.height, 32);
+        assert.ok(searchBounds.x >= groupBounds.x + groupBounds.width, 'search button sits to the right of the group selector');
+        const icon = search.locator(':scope > [aria-hidden="true"]:first-child [data-tm-lucide="search"] svg');
+        await icon.waitFor();
+        const chevron = editor.locator('.tm-task-doc-picker__chevron');
+        await chevron.locator('svg.tm-inline-icon__svg path').waitFor();
+        assert.equal(await chevron.evaluate((element) => getComputedStyle(element).transition), 'transform 0.12s');
+        const waitForChevron = (open, transform) => page.waitForFunction(({ open, transform }) => {
+            const select = document.querySelector('#editor select');
+            return select.matches(':open') === open && getComputedStyle(select.nextElementSibling).transform === transform;
+        }, { open, transform });
+        await waitForChevron(false, 'none');
+        await group.click();
+        await waitForChevron(true, 'matrix(-1, 0, 0, -1, 0, 0)');
+        await page.keyboard.press('Escape');
+        await waitForChevron(false, 'none');
         assert.equal(await group.inputValue(), 'A');
         assert.equal(await editor.getByRole('button', { name: '甲组待办' }).count(), 1);
         assert.equal(await editor.getByRole('button', { name: '甲组已完成' }).count(), 0);
         await group.selectOption('empty');
         await editor.getByText('当前分组暂无其他含未完成任务的文档').waitFor();
-        await editor.getByRole('button', { name: '搜索文档（全部分组）' }).waitFor();
+        await search.waitFor();
         await group.selectOption('B');
         const target = editor.getByRole('button', { name: '乙组待办' });
         await target.waitFor();
@@ -153,6 +186,11 @@ test('the inline menu switches groups and only offers documents with unfinished 
         await target.click();
         assert.equal(await page.evaluate(() => window.movePayload.targetDocId), 'todo-b');
         assert.equal(await page.evaluate(() => SettingsStore.data.currentGroupId), 'A');
+        await page.evaluate(() => { void tmPickTaskDocInline('task', document.body); });
+        await group.selectOption('B');
+        await search.click();
+        assert.equal(await editor.count(), 0);
+        assert.equal(await page.locator('[data-tm-doc-search-group]').inputValue(), 'all');
     } finally {
         await browser.close();
     }
