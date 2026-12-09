@@ -9364,3 +9364,14 @@ button[data-tm-focus-task-clear]{appearance:none;border:0;box-shadow:none;backgr
 .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="blue"], .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="blue"]:hover,
 .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="purple"], .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="purple"]:hover { background: var(--tm-task-background-fill, var(--card, var(--tm-cal-panel))) !important; }
 .tm-proto-list-subtasks .tm-kanban-subtask-row[data-tm-task-background]:not([data-tm-task-background=""]):not(.tm-task-row--multi-selected):hover { background: var(--tm-task-background-fill, var(--card, var(--tm-cal-panel))) !important; }
+
+/* The external task drop preview follows the pointer. It must never become the
+   native drag hit target: every target change makes the browser drop the
+   accepted transfer state, which flickers the drop cursor between allowed and
+   forbidden and can reject a release that happens right after a preview move. */
+.tm-calendar-surface [data-tm-proto-event="__tm-cal-drag-preview-main__"],
+.tm-proto-side-surface [data-tm-proto-event="__tm-cal-drag-preview-main__"],
+.tm-legacy-calendar-event.tm-cal-drag-preview,
+.tm-cal-side-drag-ghost {
+    pointer-events: none !important;
+}

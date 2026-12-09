@@ -6,6 +6,19 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.7
+
+**Calendar**
+
+- Fix task drops being rejected when the calendar sidebar redraws the drag preview.
+
+**Quickbar**
+
+- Restore always-visible task labels after reloading SiYuan or the plugin.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.6
 
 **Calendar**
@@ -16,9 +29,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 **Quickbar**
 - In read-only documents, always-visible labels now sit directly after the task text and reposition when you lock or unlock the document.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.5
 

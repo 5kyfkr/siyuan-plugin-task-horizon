@@ -21102,26 +21102,26 @@
             });
         };
 
-        document.addEventListener('dragover', (e) => {
+        const acceptSideDayExternalDrag = (e) => {
             const types = Array.from(e.dataTransfer?.types || []);
             const isWhiteboardLink = types.includes('application/x-tm-task-link');
-            if (isWhiteboardLink) return;
+            if (isWhiteboardLink) return false;
             const x = Number(e.clientX);
             const y = Number(e.clientY);
             if (!Number.isFinite(x) || !Number.isFinite(y)) {
                 clearDropPreview();
-                return;
+                return false;
             }
             const r = rootEl.getBoundingClientRect();
             const inside = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
             if (!inside) {
                 clearDropPreview();
-                return;
+                return false;
             }
             const target = resolveDropLaneTarget(e, x, y);
             if (!target) {
                 clearDropPreview();
-                return;
+                return false;
             }
             const incomingPayload = parseTaskDropPayload(e, null, resolveTask) || buildDraggingTaskPayload(resolveTask);
             if (incomingPayload?.taskId
@@ -21131,12 +21131,20 @@
             const payload = activeDragPayload;
             if (!payload?.taskId) {
                 clearDropPreview();
-                return;
+                return false;
             }
             e.preventDefault();
             rememberLiveDrag(payload, x, y);
             schedulePreviewRefresh();
-        }, { signal: abort.signal, capture: true });
+            return true;
+        };
+        document.addEventListener('dragover', acceptSideDayExternalDrag, { signal: abort.signal, capture: true });
+        // Moving the drop preview repaints the prototype surface, which replaces
+        // the node under the pointer and makes the browser forget the accepted
+        // drop state. Chromium then re-enters the fresh node with dragenter;
+        // accepting that event keeps the drop valid without an extra pointer
+        // move, so releasing right after a preview repaint still commits.
+        document.addEventListener('dragenter', acceptSideDayExternalDrag, { signal: abort.signal, capture: true });
         document.addEventListener('dragstart', (e) => {
             const types = Array.from(e?.dataTransfer?.types || []);
             if (!types.some((type) => /^application\/x-tm-task(?:-|$)/.test(type))) return;

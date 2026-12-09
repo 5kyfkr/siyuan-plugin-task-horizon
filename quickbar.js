@@ -980,112 +980,6 @@
         if (options?.resetCursor === true) inlineMetaRenderCursor = 0;
     }
 
-    function scheduleInlineMetaResizeLayoutRefresh() {
-        if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
-        bumpInlineMetaLayoutRevision();
-        if (inlineMetaResizeTimer) return;
-        const now = Date.now();
-        const delay = Math.max(0, 80 - (now - Number(inlineMetaResizeLastRenderAt || 0)));
-        inlineMetaResizeTimer = setTimeout(() => {
-            inlineMetaResizeTimer = 0;
-            inlineMetaResizeLastRenderAt = Date.now();
-            try { requestInlineMetaRender(false); } catch (e) {}
-        }, delay);
-    }
-
-    function scheduleInlineMetaWake(forceRefresh = true, options = {}) {
-        const delayMs = Math.max(0, Number(options.delayMs) || 0);
-        inlineMetaWakeForceRefresh = inlineMetaWakeForceRefresh || !!forceRefresh;
-        inlineMetaWakeBootstrap = inlineMetaWakeBootstrap || options.includeBootstrap !== false;
-        inlineMetaWakeClearLayout = inlineMetaWakeClearLayout || options.clearLayout !== false;
-        if (inlineMetaWakeTimer) {
-            try { clearTimeout(inlineMetaWakeTimer); } catch (e) {}
-        }
-        inlineMetaWakeTimer = setTimeout(() => {
-            const nextForceRefresh = !!inlineMetaWakeForceRefresh;
-            const nextBootstrap = !!inlineMetaWakeBootstrap;
-            const nextClearLayout = !!inlineMetaWakeClearLayout;
-            clearInlineMetaWakeTimer();
-            if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
-            if (nextClearLayout) inlineMetaLayoutCache.clear();
-            inlineMetaNeedSyncBlocks = true;
-            try { requestInlineMetaRender(nextForceRefresh); } catch (e) {}
-            if (nextBootstrap) {
-                try { scheduleInlineMetaBootstrapRenders(nextForceRefresh); } catch (e) {}
-            }
-        }, delayMs);
-    }
-
-    function queryInlineMetaHostsInObservedRoots(selector) {
-        const query = String(selector || '').trim();
-        if (!query) return [];
-        const roots = inlineMetaObservedRoots.length ? inlineMetaObservedRoots : getInlineMetaObserveRoots();
-        const scopedRoots = roots.filter((root) => root instanceof Element && root.isConnected);
-        const seen = new WeakSet();
-        const hosts = [];
-        const addHost = (host) => {
-            if (!(host instanceof Element) || seen.has(host)) return;
-            seen.add(host);
-            hosts.push(host);
-        };
-        try {
-            if (scopedRoots.length) {
-                scopedRoots.forEach((root) => root.querySelectorAll?.(query).forEach(addHost));
-                return hosts;
-            }
-            document.querySelectorAll(query).forEach(addHost);
-        } catch (e) {}
-        return hosts;
-    }
-
-    function hasInlineMetaReadyHosts() {
-        try {
-            return queryInlineMetaHostsInObservedRoots('.sy-custom-props-inline-host.is-ready').length > 0;
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function hasInlineMetaPendingHosts() {
-        // A host exists in the DOM but lacks the `is-ready` class when its
-        // last `layoutInlineMetaHost` call returned false (transient 0×0
-        // rect, missing text anchor, viewport-collision, etc). The bootstrap
-        // retry plan needs to keep firing while any such host is pending,
-        // otherwise blocks that failed once get stranded as soon as a single
-        // peer block has rendered successfully (hasInlineMetaReadyHosts
-        // alone returns true and short-circuits the retry).
-        try {
-            return queryInlineMetaHostsInObservedRoots('.sy-custom-props-inline-host:not(.is-ready)').length > 0;
-        } catch (e) {
-            return false;
-        }
-    }
-
-    function scheduleInlineMetaBootstrapRenders(forceRefresh = false) {
-        clearInlineMetaBootstrapTimers();
-        // Plan extended past 760 ms so embed blocks (which SiYuan renders
-        // asynchronously after `loaded-protyle-static` fires) still get
-        // chips even if their first paint lands past the original window.
-        const plan = [0, 48, 160, 360, 760, 1400, 2400];
-        plan.forEach((delay, index) => {
-            if (delay === 0) {
-                try { scheduleInlineMetaRender(!!forceRefresh, true); } catch (e) {}
-                return;
-            }
-            const timer = setTimeout(() => {
-                inlineMetaBootstrapTimers = inlineMetaBootstrapTimers.filter((item) => item !== timer);
-                if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
-                const needRetry = inlineMetaObservedRoots.length === 0
-                    || inlineMetaObservedTaskBlocks.size === 0
-                    || !hasInlineMetaReadyHosts()
-                    || hasInlineMetaPendingHosts();
-                if (!forceRefresh && !needRetry) return;
-                try { requestInlineMetaRender(forceRefresh || index >= plan.length - 2); } catch (e) {}
-            }, delay);
-            inlineMetaBootstrapTimers.push(timer);
-        });
-    }
-
     function getStatusOptionsSnapshot() {
         try {
             const savedOptions = localStorage.getItem('tm_custom_status_options');
@@ -9035,6 +8929,112 @@
             }, quietDelay);
         }
 
+        function scheduleInlineMetaResizeLayoutRefresh() {
+            if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
+            bumpInlineMetaLayoutRevision();
+            if (inlineMetaResizeTimer) return;
+            const now = Date.now();
+            const delay = Math.max(0, 80 - (now - Number(inlineMetaResizeLastRenderAt || 0)));
+            inlineMetaResizeTimer = setTimeout(() => {
+                inlineMetaResizeTimer = 0;
+                inlineMetaResizeLastRenderAt = Date.now();
+                try { requestInlineMetaRender(false); } catch (e) {}
+            }, delay);
+        }
+
+        function scheduleInlineMetaWake(forceRefresh = true, options = {}) {
+            const delayMs = Math.max(0, Number(options.delayMs) || 0);
+            inlineMetaWakeForceRefresh = inlineMetaWakeForceRefresh || !!forceRefresh;
+            inlineMetaWakeBootstrap = inlineMetaWakeBootstrap || options.includeBootstrap !== false;
+            inlineMetaWakeClearLayout = inlineMetaWakeClearLayout || options.clearLayout !== false;
+            if (inlineMetaWakeTimer) {
+                try { clearTimeout(inlineMetaWakeTimer); } catch (e) {}
+            }
+            inlineMetaWakeTimer = setTimeout(() => {
+                const nextForceRefresh = !!inlineMetaWakeForceRefresh;
+                const nextBootstrap = !!inlineMetaWakeBootstrap;
+                const nextClearLayout = !!inlineMetaWakeClearLayout;
+                clearInlineMetaWakeTimer();
+                if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
+                if (nextClearLayout) inlineMetaLayoutCache.clear();
+                inlineMetaNeedSyncBlocks = true;
+                try { requestInlineMetaRender(nextForceRefresh); } catch (e) {}
+                if (nextBootstrap) {
+                    try { scheduleInlineMetaBootstrapRenders(nextForceRefresh); } catch (e) {}
+                }
+            }, delayMs);
+        }
+
+        function queryInlineMetaHostsInObservedRoots(selector) {
+            const query = String(selector || '').trim();
+            if (!query) return [];
+            const roots = inlineMetaObservedRoots.length ? inlineMetaObservedRoots : getInlineMetaObserveRoots();
+            const scopedRoots = roots.filter((root) => root instanceof Element && root.isConnected);
+            const seen = new WeakSet();
+            const hosts = [];
+            const addHost = (host) => {
+                if (!(host instanceof Element) || seen.has(host)) return;
+                seen.add(host);
+                hosts.push(host);
+            };
+            try {
+                if (scopedRoots.length) {
+                    scopedRoots.forEach((root) => root.querySelectorAll?.(query).forEach(addHost));
+                    return hosts;
+                }
+                document.querySelectorAll(query).forEach(addHost);
+            } catch (e) {}
+            return hosts;
+        }
+
+        function hasInlineMetaReadyHosts() {
+            try {
+                return queryInlineMetaHostsInObservedRoots('.sy-custom-props-inline-host.is-ready').length > 0;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function hasInlineMetaPendingHosts() {
+            // A host exists in the DOM but lacks the `is-ready` class when its
+            // last `layoutInlineMetaHost` call returned false (transient 0×0
+            // rect, missing text anchor, viewport-collision, etc). The bootstrap
+            // retry plan needs to keep firing while any such host is pending,
+            // otherwise blocks that failed once get stranded as soon as a single
+            // peer block has rendered successfully (hasInlineMetaReadyHosts
+            // alone returns true and short-circuits the retry).
+            try {
+                return queryInlineMetaHostsInObservedRoots('.sy-custom-props-inline-host:not(.is-ready)').length > 0;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function scheduleInlineMetaBootstrapRenders(forceRefresh = false) {
+            clearInlineMetaBootstrapTimers();
+            // Plan extended past 760 ms so embed blocks (which SiYuan renders
+            // asynchronously after `loaded-protyle-static` fires) still get
+            // chips even if their first paint lands past the original window.
+            const plan = [0, 48, 160, 360, 760, 1400, 2400];
+            plan.forEach((delay, index) => {
+                if (delay === 0) {
+                    try { scheduleInlineMetaRender(!!forceRefresh, true); } catch (e) {}
+                    return;
+                }
+                const timer = setTimeout(() => {
+                    inlineMetaBootstrapTimers = inlineMetaBootstrapTimers.filter((item) => item !== timer);
+                    if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
+                    const needRetry = inlineMetaObservedRoots.length === 0
+                        || inlineMetaObservedTaskBlocks.size === 0
+                        || !hasInlineMetaReadyHosts()
+                        || hasInlineMetaPendingHosts();
+                    if (!forceRefresh && !needRetry) return;
+                    try { requestInlineMetaRender(forceRefresh || index >= plan.length - 2); } catch (e) {}
+                }, delay);
+                inlineMetaBootstrapTimers.push(timer);
+            });
+        }
+
         function requestInlineMetaRender(forceRefresh = false) {
             if (!forceRefresh && isInlineMetaStructuralSettling()) return;
             if (forceRefresh) inlineMetaPendingForceRefresh = true;
@@ -11207,6 +11207,10 @@
             quickbarDisposed = true;
             try { stopQuickbar(); } catch (e) {}
             try { stopInlineMeta(); } catch (e) {}
+            floatBar.remove();
+            selectMenu.remove();
+            inputEditor.remove();
+            style.remove();
             try { unbindQuickbarSubtaskInheritanceEvents(); } catch (e) {}
             try { stopQuickbarSubtaskInheritanceObserver(); } catch (e) {}
             try { stopTaskIconPatch(); } catch (e) {}

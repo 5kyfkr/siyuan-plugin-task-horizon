@@ -18554,6 +18554,9 @@ if (opts.refresh === false) return;
         if (!force && __tmSettingsEnsurePromise) return await __tmSettingsEnsurePromise;
         const task = Promise.resolve().then(async () => {
             await SettingsStore.load();
+            if (SettingsStore.loaded && globalThis[__tmNsKey] === __tmNs) {
+                try { globalThis.__taskHorizonQuickbarRefreshInline?.(); } catch (e) {}
+            }
             return SettingsStore.data;
         }).finally(() => {
             __tmSettingsEnsurePromise = null;

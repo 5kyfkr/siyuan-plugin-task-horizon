@@ -10,6 +10,8 @@ const start = source.indexOf('    function bindSideDayNativeDrop(');
 const end = source.indexOf('    function bindSideDayExternalDraggable(', start);
 assert.ok(start >= 0 && end > start, 'native side calendar drop binding must exist');
 const bindingSource = source.slice(start, end);
+assert.match(bindingSource, /document\.addEventListener\('dragover', acceptSideDayExternalDrag/, 'the sidebar must accept dragover through the shared transfer gate');
+assert.match(bindingSource, /document\.addEventListener\('dragenter', acceptSideDayExternalDrag/, 'the sidebar must accept dragenter through the same gate: the prototype repaint under the pointer restarts the native drag with a fresh dragenter');
 
 class FakeElement {
     constructor(className = '') { this.listeners = new Map(); this.className = className; this.tagName = 'DIV'; }
@@ -175,6 +177,35 @@ async function main() {
     await invalidLane.document.emit('dragover', resizerDrag);
     assert.equal(resizerDrag.defaultPrevented, false, 'the dock resizer must not be accepted as a calendar drop lane');
     assert.equal(invalidLane.counts.payloadReads, 0, 'invalid drop lanes must be rejected before resolving task metadata');
+
+    // The side prototype surface is repainted for every preview position, which
+    // removes the node under the pointer. Chromium restarts the native drag on
+    // the fresh node with dragenter; without accepting it the drop cursor flips
+    // to forbidden and a release right after the repaint is rejected.
+    const dragEnter = createHarness();
+    const dragEnterAccepted = dragEvent(700, 260);
+    await dragEnter.document.emit('dragenter', dragEnterAccepted);
+    assert.equal(dragEnterAccepted.defaultPrevented, true, 'dragenter on a valid sidebar lane must accept the transfer');
+    assert.equal(dragEnter.counts.payloadReads, 1, 'dragenter must resolve the drag payload once');
+    assert.equal(dragEnter.counts.hitTests, 0, 'dragenter must reuse the deferred preview path');
+    assert.equal(dragEnter.frames.size, 1, 'dragenter must schedule exactly one preview frame');
+    assert.equal(dragEnter.counts.globalClears, 0, 'dragenter must not clear unrelated drag indicators');
+    dragEnter.state.allowTaskPayload = false;
+    const dragEnterAfterRepaint = dragEvent(700, 261, []);
+    await dragEnter.document.emit('dragenter', dragEnterAfterRepaint);
+    assert.equal(dragEnterAfterRepaint.defaultPrevented, true, 'dragenter after a repaint must keep the accepted drag payload');
+
+    const dragEnterOutside = createHarness();
+    const dragEnterOutsideEvent = dragEvent(200, 260);
+    await dragEnterOutside.document.emit('dragenter', dragEnterOutsideEvent);
+    assert.equal(dragEnterOutsideEvent.defaultPrevented, false, 'dragenter outside the sidebar must stay untouched');
+    assert.equal(dragEnterOutside.counts.payloadReads, 0, 'dragenter outside the sidebar must not resolve task metadata');
+    assert.equal(dragEnterOutside.counts.globalClears, 0, 'dragenter outside the sidebar must not clear task-row or calendar indicators');
+
+    const dragEnterResizer = createHarness();
+    const dragEnterResizerEvent = dragEvent(700, 250, ['application/x-tm-task'], 'tm-calendar-side-dock-resizer');
+    await dragEnterResizer.document.emit('dragenter', dragEnterResizerEvent);
+    assert.equal(dragEnterResizerEvent.defaultPrevented, false, 'the dock resizer must not accept dragenter');
 
     await inside.root.emit('scroll', {});
     await inside.root.emit('scroll', {});
