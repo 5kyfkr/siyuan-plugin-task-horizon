@@ -52,6 +52,12 @@ assert.match(loaderSource, /const shouldReconcileDetailOpen = detailOpenOptions\
     'deferred detail opens must reconcile in the background without blocking the initial render');
 assert.match(loaderSource, /function __tmScheduleTaskDetailDocumentReconcile[\s\S]*requestIdleCallback[\s\S]*__tmProjectVisibleTaskDetailSubtasks[\s\S]*__tmRefreshVisibleTaskDetailForTask/,
     'explicit background reconciliation must patch the mounted projection without blocking or rebuilding the initial render');
+const reconcileSource = loaderSource.slice(
+    loaderSource.indexOf('function __tmScheduleTaskDetailDocumentReconcile('),
+    loaderSource.indexOf('window.tmOpenTaskDetail = async function'),
+);
+assert.match(reconcileSource, /patch: \{[^}]*repeatRule: true,[^}]*repeatState: true,/,
+    'document reconciliation must refresh the mounted recurrence fields');
 
 const detailControllerStart = coordinatorSource.indexOf('        detail: {', coordinatorSource.indexOf('const __tmViewControllers = {'));
 const detailControllerEnd = coordinatorSource.indexOf('        timeline: {', detailControllerStart);

@@ -41,6 +41,7 @@ async function setup(page) {
         window.__tmResolveOptimisticTaskForLocalUse = () => ({ task: {} });
         window.__tmBuildSubtaskInheritedPatch = () => ({});
         window.__tmRenderLucideIcon = () => '';
+        window.__tmLucideIconSvg = () => '';
         window.__tmRenderPriorityJira = () => '<span>Priority</span>';
         for (const name of ['__tmApplyAppearanceThemeVars', '__tmApplyPopupOpenAnimation',
             '__tmSaveQuickAddDraft', 'showSettings', 'tmQuickAddOpenDocPicker',

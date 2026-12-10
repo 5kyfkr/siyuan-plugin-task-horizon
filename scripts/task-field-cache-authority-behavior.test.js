@@ -184,6 +184,32 @@ test('task attribute-host reads leave custom fields to the dedicated field reade
     assert.ok(!keys.includes('custom-tag'), 'custom fields must not be fetched twice');
 });
 
+test('full block attribute reads load the saved recurrence when SQL omits recurrence', async () => {
+    const { context } = createContext({ repeatRule: { enabled: false } });
+    const taskId = '20261115000000-task001';
+    const storedAttrs = {
+        'custom-repeat-rule': '{"enabled":true,"type":"yearly","calendar":"lunar"}',
+        'custom-repeat-state': '{"occurrenceCount":3}',
+        'custom-repeat-history': '[]',
+        'custom-project': 'duplicate',
+    };
+    context.__tmGetPerfTuningOptions = () => ({ readRepeatAttrsInline: false });
+    context.__TM_TASK_ATTR_HOST_UPDATED_AT_ATTR = 'custom-task-attr-host-updated-at';
+    context.__TM_TASK_ATTR_HOST_OWNER_ATTR = 'custom-task-attr-host-owner';
+    context.__TM_TASK_ATTACHMENT_ATTR_PREFIX = 'custom-data-assets-th-';
+    context.API = { batchGetBlockAttrs: async () => ({ [taskId]: storedAttrs }) };
+    for (const name of ['__tmGetTaskMetaAttrStorageKeys', '__tmQueryTaskMetaAttrRowsByBlockIds']) {
+        vm.runInContext(extract(stores, name), context);
+    }
+    assert.equal(context.__tmGetTaskInlineAttrSpecs().find(spec => spec.taskMetaField === 'repeatRule').enabled, false);
+    const rows = await context.__tmQueryTaskMetaAttrRowsByBlockIds([taskId]);
+    assert.deepEqual(Object.fromEntries(Array.from(rows, row => [row.name, row.value])), {
+        'custom-repeat-rule': storedAttrs['custom-repeat-rule'],
+        'custom-repeat-state': storedAttrs['custom-repeat-state'],
+        'custom-repeat-history': storedAttrs['custom-repeat-history'],
+    });
+});
+
 test('normal SQL loads keep only attachment slots in the secondary host attribute read', async () => {
     const { context } = createContext({});
     const taskId = '20261115000000-task001';

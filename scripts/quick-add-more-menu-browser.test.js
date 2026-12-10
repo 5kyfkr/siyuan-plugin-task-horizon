@@ -76,7 +76,8 @@ const production = [
     section(runtime, '    window.tmQuickAddClose =', '    window.tmQuickAddOpenForDoc ='),
     section(runtime, '    function __tmBuildHeadingGroupCreateBtnHtml(', '    async function __tmAppendBlockOnce('),
     section(runtime, '    window.tmQuickAddOpenForDoc =', '    window.tmQuickAddOpenForPreset ='),
-    section(runtime, '    window.tmQuickAddRenderMeta =', '    window.tmQuickAddOpenDocPicker ='),
+    section(runtime, '    window.tmQuickAddRenderMeta =', '    function __tmGetDailyNoteTargetHeadingText('),
+    fn(read('30-dialogs-and-ui-foundation.js'), '__tmGetTaskHeadingLevelLabel'),
     section(runtime, '    window.tmQuickAddSubmit =', '    window.tmAdd ='),
     fn(runtime, '__tmNewTaskBlockId'),
     read('task-runtime/53d-task-template-runtime.js'),
@@ -92,6 +93,7 @@ const productionTimeHub = [
 async function setup(page, theme = 'dark') {
     await page.goto('about:blank');
     await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><main aria-label="任务列表"></main>');
+    await page.addStyleTag({ path: path.join(root, 'src/basecoat/basecoat.css') });
     await page.addStyleTag({ content: fs.readFileSync(path.join(root, 'task-horizon.css'), 'utf8') });
     await page.addStyleTag({ content: `:root{--tm-text-color:${theme === 'dark' ? '#e0e0e0' : '#252525'};--tm-secondary-text:${theme === 'dark' ? '#aaa' : '#666'};--tm-card-bg:${theme === 'dark' ? '#202224' : '#fff'};--tm-primary-color:#528aa2;--tm-border-color:${theme === 'dark' ? '#444' : '#ddd'};--tm-hover-bg:${theme === 'dark' ? '#ffffff12' : '#00000008'};--tm-modal-overlay:#0008;--tm-input-bg:var(--tm-card-bg);--b3-theme-background:var(--tm-card-bg);--b3-theme-primary:#528aa2}body{margin:0;font:14px system-ui;background:${theme === 'dark' ? '#141619' : '#f6f6f6'}}.tm-prompt-box{background:var(--tm-card-bg);color:var(--tm-text-color)}.b3-switch{appearance:none;width:28px;height:16px;border-radius:10px;background:#888;position:relative;cursor:pointer}.b3-switch:checked{background:#528aa2}.b3-switch:after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:white}.b3-switch:checked:after{left:14px}.tm-btn-primary{background:#528aa2;color:white}.tm-inline-editor{position:fixed;background:var(--tm-card-bg);border:1px solid var(--tm-border-color)}*{animation:none!important}` });
     await page.evaluate(() => {
@@ -111,7 +113,12 @@ async function setup(page, theme = 'dark') {
         window.writes = []; window.uploads = []; window.notices = []; window.failUpload = false; window.failWrite = false;
         window.__tmEnsureSettingsLoaded = async () => {};
         window.__tmResolveQuickAddInitialLocation = async () => ({ mode: 'doc', docId: 'doc-a' });
-        window.__tmResolveQuickAddDocName = () => '任务管理器';
+        window.__tmResolveQuickAddDocName = id => id === 'doc-b' ? '另一个文档' : '任务管理器';
+        window.__tmGetQuickAddRecentDocs = () => [{ id: 'doc-b', name: '另一个文档' }];
+        window.__tmGetQuickAddLastLocation = () => null;
+        window.__tmRememberQuickAddLocation = () => {};
+        window.__tmGetDocDefaultTaskHeadingConfig = id => SettingsStore.data.docDefaultTaskHeadingByDocId?.[id];
+        window.__tmWarmKanbanDocHeadings = async () => {};
         window.__tmGetDefaultUndoneStatusId = () => 'todo';
         window.__tmResolveQuickAddDefaultCompletionTime = () => '';
         window.__tmNormalizeTaskRepeatRule = () => ({});
@@ -140,7 +147,12 @@ async function setup(page, theme = 'dark') {
         window.__tmRenderPriorityJira = () => '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
         window.__tmBuildAttrPayloadFromPatch = patch => Object.fromEntries(Object.entries(patch).map(([key, value]) => [`custom-${key}`, value]));
         window.__tmNormalizeTaskAttachmentPaths = paths => [...new Set(paths)];
-        window.__tmResolveDefaultNewTaskInsertOptions = async () => (window.reverseInsert ? { insertAfterId: 'heading' } : {});
+        window.__tmResolveDefaultNewTaskInsertOptions = async (docId, mode, options) => {
+            if (options?.headingId && window.deletedHeading === options.headingId) throw new Error('目标标题已不存在');
+            const headingId = options?.headingId || window.__tmGetDocDefaultTaskHeadingConfig(docId)?.headingId;
+            if (headingId && headingId !== '__none__') return { targetHeadingId: headingId };
+            return window.reverseInsert ? { insertAfterId: 'heading' } : {};
+        };
         window.savedDrafts = new Map();
         window.__tmSaveQuickAddDraft = (value, extra = {}) => {
             const scope = String(extra.scope || '');
@@ -228,7 +240,7 @@ async function run() {
         await page.waitForFunction(() => state.quickAdd?.initializing === false);
         const pinButton = page.locator('#tmQuickAddPinBtn');
         assert.equal(await pinButton.getAttribute('aria-pressed'), 'true', 'the default pin setting checks the new-task pin option');
-        assert.equal(await pinButton.evaluate(button => button.nextElementSibling?.classList.contains('tm-quick-add-doc')), true, 'pin option appears before document selection');
+        assert.equal(await pinButton.evaluate(button => button.nextElementSibling?.classList.contains('tm-quick-add-doc-field')), true, 'pin option appears before document selection');
         const documentButton = page.locator('.tm-quick-add-doc');
         assert.equal(await documentButton.locator('#tmQuickAddDocIcon').textContent(), '📋');
         const documentBackground = await backgroundRgb(documentButton);
@@ -639,6 +651,101 @@ async function run() {
         assert.equal(await page.locator('.tm-task-time-hub__external-close').count(), 0, 'the external close is mobile only');
         await page.keyboard.press('Escape');
         console.log('PASS real date popover external close at 390/320px preserves task/remark focus, caret and keyboard viewport');
+        const longHeading = '年度设备检修、生产工艺调整和下一阶段工作安排'.repeat(5);
+        await page.evaluate(title => {
+            SettingsStore.data.docDefaultTaskHeadingByDocId = { 'doc-a': { headingId: 'heading-default', headingText: '待跟进' } };
+            state.kanbanDocHeadingsByDocId = { 'doc-a': [
+                { id: 'heading-default', content: '待跟进' },
+                ...Array.from({ length: 24 }, (_, index) => ({ id: `heading-${index}`, content: `标题 ${index + 1}` })),
+                { id: 'heading-long', content: title },
+            ] };
+            writes.length = 0;
+            return tmQuickAddOpenForDoc('doc-a');
+        }, longHeading);
+        const location = page.locator('.tm-quick-add-doc');
+        const headingButton = page.locator('#tmQuickAddHeadingBtn');
+        const caret = headingButton.locator('.bc-select-trigger__chevron');
+        assert.equal(await caret.locator('svg path').isVisible(), true, 'the heading trigger shows the top bar caret');
+        assert.equal(await caret.locator('svg circle').count(), 0, 'the icon renderer does not use the fallback circle');
+        const headingChoice = page.locator('[data-heading-id="heading-long"]');
+        const headingPopup = page.locator('.tm-quick-add-heading-picker');
+        await page.setViewportSize({ width: 320, height: 660 });
+        await page.evaluate(() => { window.longHeadingOption = state.kanbanDocHeadingsByDocId['doc-a'].pop(); });
+        await headingButton.click();
+        await page.locator('[data-heading-id="heading-default"]').waitFor();
+        const shortWidth = (await headingPopup.boundingBox()).width;
+        assert.ok(shortWidth < 180, `short headings should produce a compact menu, got ${shortWidth}px`);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('#tmQuickAddHeadingBtn .bc-select-trigger__chevron')).transform === 'matrix(-1, 0, 0, -1, 0, 0)');
+        await headingButton.click();
+        assert.equal(await headingPopup.count(), 0);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('#tmQuickAddHeadingBtn .bc-select-trigger__chevron')).transform === 'none');
+        await page.evaluate(() => { state.kanbanDocHeadingsByDocId['doc-a'].push(window.longHeadingOption); });
+        for (const width of [320, 390]) {
+            await page.setViewportSize({ width, height: 660 });
+            await page.evaluate(() => { state.quickAdd.headingId = '__none__'; tmQuickAddRenderMeta(); });
+            const locationWidth = (await location.boundingBox()).width;
+            await page.evaluate(() => { state.quickAdd.headingId = ''; tmQuickAddRenderMeta(); });
+            assert.equal(await location.locator('#tmQuickAddDocName').innerText(), '任务管理器');
+            assert.match(await headingButton.getAttribute('aria-label'), /待跟进/);
+            const baseline = await page.locator('#tmQuickAddSubmitBtn').boundingBox();
+            const dropdown = await headingButton.boundingBox();
+            const documentRect = await location.boundingBox();
+            assert.equal(dropdown.y, documentRect.y);
+            assert.equal(dropdown.x, documentRect.x + documentRect.width);
+            await headingButton.click();
+            const options = page.locator('.tm-quick-add-heading-options');
+            await headingChoice.waitFor({ state: 'attached' });
+            assert.equal(await page.locator('.tm-quick-add-modal--doc-picker').count(), 0);
+            assert.ok(await options.evaluate(el => el.clientHeight <= 220 && el.scrollHeight > el.clientHeight));
+            const menuRect = await headingPopup.boundingBox();
+            assert.ok(menuRect.width > shortWidth && menuRect.width <= 280, `long headings expand the menu within its limit, got ${menuRect.width}px`);
+            assert.ok(menuRect.x >= 0 && menuRect.x + menuRect.width <= width && menuRect.y >= 0 && menuRect.y + menuRect.height <= 660);
+            assert.equal(await page.locator('[data-heading-id="heading-default"]').getAttribute('aria-current'), 'true');
+            assert.equal(await headingChoice.innerText(), longHeading);
+            await headingChoice.click();
+            assert.equal((await location.boundingBox()).width, locationWidth, `heading reuses the document width at ${width}px`);
+            assert.deepEqual(await page.locator('#tmQuickAddSubmitBtn').boundingBox(), baseline);
+            assert.ok((await headingButton.getAttribute('title')).includes(longHeading));
+            assert.equal(await headingButton.getAttribute('aria-expanded'), 'false');
+        }
+        await headingButton.focus();
+        await page.keyboard.press('Enter');
+        const defaultOption = page.locator('[data-heading-id=""]');
+        await page.waitForFunction(() => document.activeElement?.matches('[data-heading-id=""]'));
+        await page.keyboard.press('Escape');
+        assert.ok(await headingButton.evaluate(el => el === document.activeElement));
+        await headingButton.click();
+        await defaultOption.click();
+        assert.match(await headingButton.getAttribute('aria-label'), /待跟进/);
+        await headingButton.click();
+        await headingChoice.click();
+        await page.locator('#tmQuickAddInput').fill('目标失效后保留草稿');
+        await page.evaluate(() => { window.deletedHeading = 'heading-long'; });
+        await page.locator('#tmQuickAddSubmitBtn').click();
+        await page.waitForFunction(() => notices.at(-1) === '目标标题已不存在');
+        assert.equal(await page.locator('#tmQuickAddInput').inputValue(), '目标失效后保留草稿');
+        assert.deepEqual(await page.evaluate(() => writes), []);
+        await page.evaluate(() => { window.deletedHeading = ''; });
+        await page.locator('#tmQuickAddInput').fill('第一条\n第二条');
+        await page.locator('#tmQuickAddSubmitBtn').click();
+        await page.waitForFunction(() => writes.length === 2);
+        assert.deepEqual(await page.evaluate(() => writes.map(write => write.payload.targetHeadingId)), ['heading-long', 'heading-long']);
+        await page.evaluate(() => tmQuickAddOpenForDoc('doc-a'));
+        assert.match(await headingButton.getAttribute('aria-label'), /待跟进/, 'the explicit heading applies only to the submitted batch');
+        await headingButton.click();
+        await headingChoice.click();
+        await location.click();
+        assert.equal(await page.locator('[data-heading-id]').count(), 0, 'the document picker stays compact');
+        await page.locator('[data-doc-id="doc-b"]').click();
+        assert.match(await location.getAttribute('aria-label'), /另一个文档/);
+        assert.equal(await page.evaluate(() => state.quickAdd.headingId), '');
+        await page.evaluate(() => { SettingsStore.data.quickAddMobileFieldVisibility.doc = false; tmQuickAddRenderMeta(); });
+        assert.equal(await headingButton.isVisible(), false);
+        await more(page);
+        await page.locator('[data-quick-add-action="heading"]').click();
+        assert.match(await page.locator('.tm-quick-add-heading-picker').innerText(), /没有可选/);
+        await page.keyboard.press('Escape');
+        console.log('PASS compact heading dropdown, scrolling at 320/390px, keyboard, default, draft, batch and document switch');
         assert.deepEqual(errors, [], 'no browser errors');
         console.log('PASS light theme and browser error check');
     } finally { await browser.close(); }

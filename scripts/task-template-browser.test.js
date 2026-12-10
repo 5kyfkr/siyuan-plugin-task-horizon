@@ -72,7 +72,7 @@ async function run() {
         assert.equal(await page.locator('#tmQuickAddInput').isVisible(), false);
         assert.equal(await page.locator('#tmQuickAddRemark').isVisible(), false, 'template mode hides the remark input');
         assert.equal(await page.locator('#tmQuickAddBatchHint').isVisible(), false, 'template mode hides the first-task remark hint');
-        assert.equal(await page.locator('.tm-quick-add-tools button:visible').count(), 1, 'template mode exposes only the existing document-location control');
+        assert.equal(await page.locator('.tm-quick-add-tools > :not([hidden]):visible').count(), 1, 'template mode exposes only the document-location field');
         assert.equal(await page.locator('.tm-quick-add-doc').isVisible(), true, 'template mode retains document-location selection');
         assert.equal(await page.locator('#tmQuickAddMoreBtn').isVisible(), false, 'template mode does not expose other field settings through More');
         await page.evaluate(() => { SettingsStore.data.quickAddFieldVisibility.doc = false; tmQuickAddRenderMeta(); });
@@ -335,7 +335,7 @@ async function run() {
         for (const width of [390, 320]) {
             await page.setViewportSize({ width, height: 760 });
             await page.evaluate(() => tmQuickAddRenderMeta());
-            assert.equal(await page.locator('.tm-quick-add-tools button:visible').count(), 1, `template mode keeps only the document-location control at ${width}px`);
+            assert.equal(await page.locator('.tm-quick-add-tools > :not([hidden]):visible').count(), 1, `template mode keeps only the document-location field at ${width}px`);
             assert.equal(await page.locator('#tmQuickAddMoreBtn').isVisible(), false);
             assert.equal(await page.locator('#tmQuickAddRemark').isVisible(), false, `template mode hides the remark at ${width}px`);
             assert.equal(await page.locator('#tmQuickAddBatchHint').isVisible(), false);

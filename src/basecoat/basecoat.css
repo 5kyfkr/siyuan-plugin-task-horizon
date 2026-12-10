@@ -259,7 +259,8 @@
     flex: 0 0 auto;
 }
 
-.tm-topbar-select[data-open="true"] .bc-select-trigger__chevron {
+.tm-topbar-select[data-open="true"] .bc-select-trigger__chevron,
+.tm-quick-add-heading[aria-expanded="true"] .bc-select-trigger__chevron {
     transform: rotate(180deg);
 }
 

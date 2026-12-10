@@ -7536,7 +7536,13 @@
                 }
                 return '';
             };
+            const getRepeatSignature = () => {
+                const task = getBoundTask();
+                return JSON.stringify([task?.repeatRule || task?.repeat_rule, task?.repeatState || task?.repeat_state]);
+            };
+            let renderedRepeatSignature;
             const render = () => {
+                renderedRepeatSignature = getRepeatSignature();
                 popover.innerHTML = `
                     <div class="tm-task-time-hub__top">
                     <div class="tm-task-time-hub__tabs" role="tablist" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.timeHub")}">
@@ -8108,6 +8114,13 @@
                 if (/^\d{4}$/.test(raw)) return;
                 input.value = String(getHubMonthDate().getFullYear());
             });
+            popover.__tmRefreshTaskTimeHubRepeat = () => {
+                if (!popover.isConnected || hubState.tab !== 'date' || hubState.editor
+                    || hubState.rangeDrag || inlinePopoverCommitting
+                    || renderedRepeatSignature === getRepeatSignature()) return false;
+                render();
+                return true;
+            };
             popover.__tmDateModeUnsubscribe = __tmBindTaskDateModeUpdates(popover, getBoundTask, updated => {
                 root.__tmTaskDetailTask = updated;
                 ['startDate', 'completionTime'].forEach(field => setHiddenInputValue(field, updated[field] || ''));
@@ -10917,13 +10930,15 @@ return true;
         if (!__tmIsTaskDetailRootUsable(panel, { taskId: tid })) return false;
         const currentId = String(panel.dataset?.tmDetailTaskId || panel.__tmTaskDetailTaskId || panel.__tmTaskDetailTask?.id || '').trim();
         if (currentId && !__tmAreTaskDetailIdsEquivalent(currentId, tid)) return false;
-        if (Object.prototype.hasOwnProperty.call(nextPatch, 'location')) {
+        const hasLocationPatch = Object.prototype.hasOwnProperty.call(nextPatch, 'location');
+        let locationChanged = false;
+        if (hasLocationPatch) {
             // Location chips can update while an active editor defers the
             // structural rebuild needed for the parent line and heading layout.
             __tmSyncTaskDetailLocationInPlace(panel, task);
             const previousLocationSignature = String(panel.__tmTaskDetailLocationSignature || '').trim();
             const nextLocationSignature = __tmBuildTaskDetailLocationSignature(task);
-            if (nextLocationSignature && (!previousLocationSignature || previousLocationSignature !== nextLocationSignature)) return false;
+            locationChanged = !!nextLocationSignature && previousLocationSignature !== nextLocationSignature;
         }
         let touched = false;
 
@@ -11066,6 +11081,11 @@ return true;
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'startDate')
             || Object.prototype.hasOwnProperty.call(nextPatch, 'completionTime')
             || Object.prototype.hasOwnProperty.call(nextPatch, 'repeatRule')) syncTimeHubChip();
+        if (Object.prototype.hasOwnProperty.call(nextPatch, 'repeatRule')
+            || Object.prototype.hasOwnProperty.call(nextPatch, 'repeatState')) {
+            const hubRefreshed = panel.__tmTaskDetailActiveInlinePopover?.__tmRefreshTaskTimeHubRepeat?.();
+            touched = hubRefreshed === true || touched;
+        }
 
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'pinned')) {
             const pinnedValue = !!(task?.pinned === true || task?.pinned === '1' || task?.pinned === 1 || String(task?.custom_pinned || '').trim() === '1');
@@ -11134,7 +11154,8 @@ return true;
             });
         }
 
-        if (Object.prototype.hasOwnProperty.call(nextPatch, 'location')) {
+        if (locationChanged) return false;
+        if (hasLocationPatch) {
             try { __tmRememberTaskDetailLocationSignature(panel, task); } catch (e) {}
         }
         return touched;

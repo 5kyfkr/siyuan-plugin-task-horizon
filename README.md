@@ -6,6 +6,23 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.8
+
+**Quick add**
+
+- Use the arrow next to the target document to create tasks under a heading in that document (H2 by default).
+
+**Task details**
+
+- Refresh repeat rules and upcoming dates in the date panel as task details load, and let long previews wrap.
+
+**Daily notes**
+
+- Fix moving tasks and other list items into today’s note, including newly created notes. Preserve single-item lists when the item is already in place.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.7
 
 **Calendar**
@@ -15,9 +32,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Quickbar**
 
 - Restore always-visible task labels after reloading SiYuan or the plugin.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.6
 

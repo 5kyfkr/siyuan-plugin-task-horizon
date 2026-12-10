@@ -15080,7 +15080,9 @@
         return Array.from(new Set(__tmGetTaskInlineAttrSpecs()
             .filter((spec) => spec && spec.enabled)
             .flatMap((spec) => Array.isArray(spec.names) ? spec.names : [spec.name])
-            .concat([__TM_TASK_ATTR_HOST_UPDATED_AT_ATTR, __TM_TASK_ATTR_HOST_OWNER_ATTR])
+            // Full attribute reads still need recurrence when bulk SQL omits it.
+            .concat([__TM_TASK_REPEAT_RULE_ATTR, __TM_TASK_REPEAT_STATE_ATTR, __TM_TASK_REPEAT_HISTORY_ATTR,
+                __TM_TASK_ATTR_HOST_UPDATED_AT_ATTR, __TM_TASK_ATTR_HOST_OWNER_ATTR])
             .map((name) => String(name || '').trim())
             .filter(Boolean)));
     }

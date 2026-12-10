@@ -3443,7 +3443,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         if (!qa) return [];
         return [
             { id: 'pin', name: __tmT('kernel.pin'), icon: 'pin', target: '.tm-quick-add-pin' },
-            ...(!qa.relation ? [{ id: 'doc', name: __tmT('task.document'), icon: 'file-text', target: '.tm-quick-add-doc' }] : []),
+            ...(!qa.relation ? [{ id: 'doc', name: __tmT('task.document'), icon: 'file-text', target: '.tm-quick-add-doc-field' }] : []),
             { id: 'date', name: __tmT('calendar.date'), icon: 'calendar-check', target: '.tm-quick-add-date-wrap' },
             { id: 'priority', name: __tmT('kernel.importance'), icon: 'flag', target: '#tmQuickAddPriorityBtn' },
             { id: 'status', name: __tmT('kernel.status'), icon: 'check-circle-2', target: '#tmQuickAddStatusBtn' },
@@ -3470,10 +3470,22 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         return visibility[key] !== false;
     }
 
+    function __tmGetQuickAddHeadingLabel(qa) {
+        if (qa.docMode !== 'doc' || qa.relation || !qa.docId || qa.headingId === '__none__') return '';
+        const defaultHeading = qa.headingId ? null : __tmGetDocDefaultTaskHeadingConfig(qa.docId);
+        const headingId = qa.headingId || defaultHeading?.headingId;
+        if (!headingId) return '';
+        const heading = state.kanbanDocHeadingsByDocId?.[qa.docId]?.find(item => item.id === headingId);
+        return heading?.content || defaultHeading?.headingText || (heading ? __tmT('task.untitledHeading') : '');
+    }
+
     function __tmGetQuickAddFieldValueLabel(entry) {
         const qa = state.quickAdd || {};
         if (entry.id === 'pin') return qa.pinned ? __tmT('task.pinned') : __tmT('common.notSet');
-        if (entry.id === 'doc') return qa.docMode === 'dailyNote' ? __tmT("settings.todaySDailyNote") : __tmResolveQuickAddDocName(qa.docId);
+        if (entry.id === 'doc') {
+            if (qa.docMode === 'dailyNote') return __tmT('settings.todaySDailyNote');
+            return [__tmResolveQuickAddDocName(qa.docId), __tmGetQuickAddHeadingLabel(qa)].filter(Boolean).join(' › ');
+        }
         if (entry.id === 'date') return document.getElementById('tmQuickAddDateLabel')?.parentElement?.title || __tmT("common.notSet");
         if (entry.id === 'priority') return { high: __tmT("common.high"), medium: __tmT("common.medium"), low: __tmT("common.low") }[qa.priority] || __tmT("common.none");
         if (entry.id === 'status') {
@@ -3523,7 +3535,10 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             ${hiddenFields.length ? `<div class="tm-quick-add-menu-fields">${hiddenFields.map(entry => `
                 <button type="button" class="tm-quick-add-menu-row" role="menuitem" data-quick-add-field="${esc(entry.id)}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.settings", { name: entry.name, value2: __tmGetQuickAddFieldValueLabel(entry) })}">
                     ${__tmRenderLucideIcon(entry.icon)}<span>${esc(entry.name)}</span><span class="tm-quick-add-menu-value">${esc(__tmGetQuickAddFieldValueLabel(entry))}</span>
-                </button>`).join('')}</div>` : ''}
+                </button>`).join('')}
+                ${state.quickAdd.docMode === 'doc' && hiddenFields.some(entry => entry.id === 'doc') ? `
+                    <button type="button" class="tm-quick-add-menu-row" role="menuitem" data-quick-add-action="heading">${__tmRenderLucideIcon('caret-down')}<span>${__tmT('task.selectTaskHeading')}</span></button>` : ''}
+            </div>` : ''}
             <button type="button" class="tm-quick-add-menu-row" role="menuitem" data-quick-add-action="fields">${__tmRenderLucideIcon('settings')}<span>${__tmT("task.fieldSettings")}</span></button>`;
     }
 
@@ -3594,6 +3609,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                 else if (button.dataset.quickAddAction === 'template-manage') window.tmOpenTaskTemplateManager();
                 else if (button.dataset.quickAddAction === 'image') document.getElementById('tmQuickAddImageInput')?.click();
                 else if (button.dataset.quickAddAction === 'fields') window.tmQuickAddOpenFieldSettings();
+                else if (button.dataset.quickAddAction === 'heading') window.tmQuickAddOpenHeadingPicker(anchor);
                 else if (id === 'doc') window.tmQuickAddOpenDocPicker();
                 else if (id === 'pin') window.tmQuickAddTogglePinned?.();
                 else if (id === 'date') window.tmQuickAddOpenDatePicker(anchor);
@@ -4136,9 +4152,14 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     <div class="tm-quick-add-tools" inert aria-busy="true">
                         <button type="button" id="tmQuickAddPinBtn" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-pin" onclick="tmQuickAddTogglePinned()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("kernel.pin")}" title="${globalThis.__taskHorizonHostBridge.i18n.html(qa.pinned ? "ai.unpin" : "kernel.pin")}" aria-pressed="${qa.pinned ? 'true' : 'false'}">
                             ${__tmRenderLucideIcon('pin')}
-                        </button>${relation ? '' : `<button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-doc" onclick="tmQuickAddOpenDocPicker()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.selectDocument")}">
-                            <span id="tmQuickAddDocIcon" class="tm-doc-icon" aria-hidden="true">${__tmRenderLucideIcon('file-text')}</span><span id="tmQuickAddDocName">${__tmT("kernel.documents")}</span>
-                        </button>`}
+                        </button>${relation ? '' : `<div class="tm-quick-add-doc-field">
+                            <button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-doc" onclick="tmQuickAddOpenDocPicker()" aria-haspopup="dialog" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.selectDocument")}">
+                                <span id="tmQuickAddDocIcon" class="tm-doc-icon" aria-hidden="true">${__tmRenderLucideIcon('file-text')}</span><span id="tmQuickAddDocName">${__tmT("kernel.documents")}</span>
+                            </button>
+                            <button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-heading" id="tmQuickAddHeadingBtn" onclick="tmQuickAddOpenHeadingPicker(this)" aria-haspopup="dialog" aria-expanded="false" hidden>
+                                <span class="bc-select-trigger__chevron" aria-hidden="true">${__tmLucideIconSvg('caret-down', { size: 14, className: 'tm-inline-icon__svg' })}</span>
+                            </button>
+                        </div>`}
                         <div class="tm-quick-add-date-wrap">
                             <button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-date" onclick="tmQuickAddOpenDatePicker()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.setDate2")}" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.datesRepeatsAndReminders")}">
                                 ${__tmRenderLucideIcon('calendar-check')}<span id="tmQuickAddDateLabel">${__tmT("calendar.date")}</span>
@@ -4366,8 +4387,16 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             }
             if (docBtn) {
                 docBtn.textContent = docName;
-                docBtn.parentElement.title = __tmT("task.addTo", { docName: docName });
-                docBtn.parentElement.setAttribute('aria-label', __tmT("task.addTo", { docName: docName }));
+                const locationButton = docBtn.closest('button');
+                locationButton.title = __tmT('task.addTo', { docName });
+                locationButton.setAttribute('aria-label', locationButton.title);
+                const headingButton = document.getElementById('tmQuickAddHeadingBtn');
+                const headingName = __tmGetQuickAddHeadingLabel(qa);
+                const headingAction = __tmT('task.selectTaskHeading');
+                headingButton.hidden = isDailyNote || !qa.docId;
+                headingButton.classList.toggle('has-heading', !!headingName);
+                headingButton.title = headingName ? `${headingAction} · ${headingName}` : headingAction;
+                headingButton.setAttribute('aria-label', headingButton.title);
             }
 
             // 更新优先级按钮样式（Jira 风格）
@@ -4656,6 +4685,66 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         qa.completionTime = String(v || '').trim();
         qa.inheritedDateFields = (qa.inheritedDateFields || []).filter(field => field !== 'completionTime');
         window.tmQuickAddRenderMeta?.();
+    };
+
+    window.tmQuickAddOpenHeadingPicker = function(anchor) {
+        const qa = state.quickAdd;
+        if (!qa?.docId || qa.docMode !== 'doc' || qa.relation || state.quickAddSubmitting || !anchor) return;
+        if (anchor.getAttribute('aria-expanded') === 'true') {
+            __tmCloseInlineEditor('toggle');
+            return;
+        }
+
+        const docId = qa.docId;
+        const level = __tmGetTaskHeadingLevelLabel(SettingsStore.data.taskHeadingLevel);
+        const focusOptions = document.activeElement === anchor;
+        const popup = __tmOpenInlineEditor(anchor, ({ editor, close, onCleanup }) => {
+            editor.classList.add('tm-quick-add-heading-picker');
+            editor.setAttribute('role', 'dialog');
+            editor.setAttribute('aria-label', __tmT('task.quickAddDocumentHeadings', { level }));
+            anchor.setAttribute('aria-expanded', 'true');
+            onCleanup(() => {
+                anchor.setAttribute('aria-expanded', 'false');
+                if (anchor.isConnected && editor.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+            });
+
+            const list = editor.appendChild(document.createElement('div'));
+            list.className = 'tm-quick-add-heading-options';
+            const showStatus = message => {
+                list.innerHTML = `<div class="tm-quick-add-picker__status" role="status">${esc(message)}</div>`;
+            };
+            showStatus(__tmT('task.loading'));
+            editor.addEventListener('click', event => {
+                const button = event.target.closest('button[data-heading-id]');
+                if (!button || state.quickAdd !== qa || qa.docId !== docId) return;
+                qa.headingId = button.dataset.headingId;
+                close();
+                window.tmQuickAddRenderMeta();
+            });
+
+            __tmWarmKanbanDocHeadings([docId], { force: true }).then(() => {
+                if (!editor.isConnected || state.quickAdd !== qa || qa.docId !== docId) return;
+                const headings = state.kanbanDocHeadingsByDocId?.[docId] || [];
+                const currentId = qa.headingId || __tmGetDocDefaultTaskHeadingConfig(docId)?.headingId || '';
+                const renderOption = (id, name, selected) => `
+                    <button type="button" class="tm-quick-add-menu-row${selected ? ' is-selected' : ''}" data-heading-id="${esc(id)}"${selected ? ' aria-current="true"' : ''}>
+                        <span>${esc(name)}</span>
+                        ${selected ? '<span class="tm-selection-check" aria-hidden="true"></span>' : ''}
+                    </button>`;
+                if (headings.length || qa.headingId) {
+                    list.innerHTML = renderOption('', __tmT('task.useDefaultTaskLocation'), !currentId)
+                        + headings.map(item => renderOption(item.id, item.content || __tmT('task.untitledHeading'), item.id === currentId)).join('');
+                } else {
+                    showStatus(__tmT('task.noSelectable', { value1: level }));
+                }
+                popup.reposition();
+                if (focusOptions && document.activeElement === anchor) editor.querySelector('button')?.focus({ preventScroll: true });
+            }).catch(() => {
+                if (!editor.isConnected) return;
+                showStatus(__tmT('task.couldNotLocateTheTargetHeadingTryAgain'));
+                popup.reposition();
+            });
+        }, { fitAnchorSpace: true });
     };
 
     window.tmQuickAddOpenDocPicker = function() {
@@ -5252,6 +5341,35 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                 }
             }
         }
+        let headingInsertOptions = null;
+        const targetHeadingId = !qa.relation && qa.docMode === 'doc'
+            ? qa.headingId || __tmGetDocDefaultTaskHeadingConfig(qa.docId)?.headingId
+            : '';
+        if (targetHeadingId) {
+            const composer = state.quickAddModal?.querySelector('.tm-quick-add-compose-view');
+            state.quickAddSubmitting = true;
+            if (composer) composer.inert = true;
+            try {
+                headingInsertOptions = await __tmResolveDefaultNewTaskInsertOptions(qa.docId, qa.docMode, {
+                    contentCount: taskLines.length, headingId: qa.headingId,
+                });
+                if (targetHeadingId !== '__none__' && headingInsertOptions?.targetHeadingId !== targetHeadingId) {
+                    throw new Error(__tmT('task.couldNotLocateTheTargetHeadingTryAgain'));
+                }
+            } catch (e) {
+                if (state.quickAdd === qa) {
+                    window.tmQuickAddRenderMeta?.();
+                    hint(e.message, 'error');
+                }
+                return false;
+            } finally {
+                if (state.quickAdd === qa) {
+                    state.quickAddSubmitting = false;
+                    if (composer) composer.inert = false;
+                }
+            }
+            if (state.quickAdd !== qa) return;
+        }
         const hasReminderDraft = !!qa.reminderDraft && taskLines.length === 1;
         const reminderBridge = globalThis.__tomatoReminder;
         const canPersistReminder = hasReminderDraft
@@ -5321,7 +5439,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     contentCount: payload.contents.length,
                     headingId: payload.headingId,
                 });
-                const insertOptions = payload.relation ? null : payload.headingId ? await resolveInsertOptions() : await Promise.race([
+                const insertOptions = payload.relation ? null : headingInsertOptions || await Promise.race([
                     Promise.resolve()
                         .then(resolveInsertOptions)
                         .catch(() => null),

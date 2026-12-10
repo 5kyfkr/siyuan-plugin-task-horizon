@@ -10226,35 +10226,43 @@ return false;
 
         } catch (e) {}
 
-        const customRect = opts.anchorRect && typeof opts.anchorRect === 'object' ? opts.anchorRect : null;
-        const rect = customRect || anchorEl.getBoundingClientRect();
-        const viewport = quickAddInput ? window.visualViewport : null;
-        const leftEdge = Number(viewport?.offsetLeft) || 0;
-        const topEdge = Number(viewport?.offsetTop) || 0;
-        const vw = leftEdge + (Number(viewport?.width) || window.innerWidth || document.documentElement.clientWidth || 0);
-        const vh = topEdge + (Number(viewport?.height) || window.innerHeight || document.documentElement.clientHeight || 0);
-        if (quickAddInput) {
-            editor.style.boxSizing = 'border-box';
-            editor.style.maxHeight = `${Math.max(44, vh - topEdge - 16)}px`;
-            editor.style.overflowY = 'auto';
-        }
+        api.reposition = () => {
+            const customRect = opts.anchorRect && typeof opts.anchorRect === 'object' ? opts.anchorRect : null;
+            const rect = customRect || anchorEl.getBoundingClientRect();
+            const fitAnchorSpace = opts.fitAnchorSpace === true;
+            const viewport = quickAddInput || fitAnchorSpace ? window.visualViewport : null;
+            const leftEdge = Number(viewport?.offsetLeft) || 0;
+            const topEdge = Number(viewport?.offsetTop) || 0;
+            const vw = leftEdge + (Number(viewport?.width) || window.innerWidth || document.documentElement.clientWidth || 0);
+            const vh = topEdge + (Number(viewport?.height) || window.innerHeight || document.documentElement.clientHeight || 0);
+            const gap = 6;
+            const edgePadding = 8;
+            if (quickAddInput) {
+                editor.style.boxSizing = 'border-box';
+                editor.style.maxHeight = `${Math.max(44, vh - topEdge - edgePadding * 2)}px`;
+                editor.style.overflowY = 'auto';
+            }
+            if (fitAnchorSpace) {
+                const availableHeight = Math.max(rect.top - topEdge, vh - rect.bottom) - gap - edgePadding;
+                editor.style.maxHeight = `${Math.max(0, Math.floor(availableHeight))}px`;
+            }
 
-        const ew = editor.offsetWidth || 240;
-        const eh = editor.offsetHeight || 120;
-        const gap = 6;
+            const ew = editor.offsetWidth || 240;
+            const eh = editor.offsetHeight || 120;
+            let left = rect.left;
+            let top = rect.bottom + gap;
+            if (left + ew + edgePadding > vw) left = Math.max(leftEdge + edgePadding, vw - ew - edgePadding);
+            if (top + eh + edgePadding > vh) {
+                const up = rect.top - eh - gap;
+                if (up >= topEdge + edgePadding) top = up;
+                else top = Math.max(topEdge + edgePadding, vh - eh - edgePadding);
+            }
+            left = Math.max(leftEdge + edgePadding, left);
 
-        let left = rect.left;
-        let top = rect.bottom + gap;
-        if (left + ew + 8 > vw) left = Math.max(leftEdge + 8, vw - ew - 8);
-        if (top + eh + 8 > vh) {
-            const up = rect.top - eh - gap;
-            if (up >= topEdge + 8) top = up;
-            else top = Math.max(topEdge + 8, vh - eh - 8);
-        }
-        left = Math.max(leftEdge + 8, left);
-
-        editor.style.left = `${Math.round(left)}px`;
-        editor.style.top = `${Math.round(top)}px`;
+            editor.style.left = `${Math.round(left)}px`;
+            editor.style.top = `${Math.round(top)}px`;
+        };
+        api.reposition();
 
         const onDocPointerDown = (e) => {
             const t = e.target;

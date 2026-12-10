@@ -16723,8 +16723,8 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 
 .tm-task-time-hub__preview {
-    display: grid;
-    grid-template-columns: auto 1fr;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     align-items: center;
     min-height: 30px;
@@ -16740,15 +16740,16 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 
 .tm-task-time-hub__preview > div {
+    flex: 1 1 12ch;
     min-width: 0;
     display: flex;
-    gap: 6px;
-    justify-content: flex-end;
-    overflow: hidden;
+    flex-wrap: wrap;
+    gap: 4px 6px;
 }
 
 .tm-task-time-hub__preview > div span {
     flex: 0 0 auto;
+    white-space: nowrap;
     color: var(--tm-text-color);
     font-weight: 700;
 }
@@ -23164,10 +23165,12 @@ th[data-col] {
     scrollbar-width: thin;
 }
 .tm-quick-add-tools > button,
+.tm-quick-add-tools > .tm-quick-add-doc-field,
 .tm-quick-add-tools > .tm-quick-add-date-wrap,
 .tm-quick-add-custom-fields > button { position: relative; }
 /* Place dividers in the gap; the tools container clips them at each row's start. */
 .tm-quick-add-tools > button::before,
+.tm-quick-add-tools > .tm-quick-add-doc-field::before,
 .tm-quick-add-tools > .tm-quick-add-date-wrap::before,
 .tm-quick-add-custom-fields > button::before {
     content: '';
@@ -23218,6 +23221,11 @@ th[data-col] {
 }
 .tm-quick-add-date.has-extra::after { content: '·'; }
 #tmQuickAddDocIcon { width: 14px; height: 14px; }
+.tm-quick-add-doc-field { display: flex; align-items: center; flex-shrink: 0; }
+.tm-quick-add-box .tm-quick-add-doc:has(+ .tm-quick-add-heading:not([hidden])) { padding-inline-end: 2px; }
+.tm-quick-add-box .tm-quick-add-heading { min-width: 24px; padding: 0; }
+.tm-quick-add-box .tm-quick-add-heading.has-heading { color: var(--tm-primary-color); }
+.tm-quick-add-box .tm-quick-add-heading[aria-expanded="true"] { background: var(--tm-hover-bg); }
 #tmQuickAddDateLabel, #tmQuickAddDocName {
     max-width: 110px;
     overflow: hidden;
@@ -23255,6 +23263,8 @@ th[data-col] {
     .tm-quick-add-tool > svg { width: 19px; height: 19px; }
     .tm-quick-add-keyboard-hint { display: none; }
     #tmQuickAddDocName { max-width: 100px; }
+    .tm-quick-add-doc:has(+ .tm-quick-add-heading:not([hidden])) #tmQuickAddDocName { max-width: 76px; }
+    .tm-quick-add-box .tm-quick-add-heading { min-width: 32px; }
     #tmQuickAddDateLabel { max-width: 76px; }
     .tm-quick-add-close { top: 6px; right: 6px; width: 40px; height: 40px; }
     .tm-task-time-hub-popover--quick-add,
@@ -23319,6 +23329,30 @@ th[data-col] {
 .tm-quick-add-more .tm-lucide-emoji__svg { width: 20px; height: 20px; }
 .tm-quick-add-settings-back .tm-lucide-emoji__svg { width: 18px; height: 18px; }
 .tm-quick-add-menu-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-inline-editor.tm-quick-add-heading-picker {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: max-content;
+    max-width: min(280px, calc(100vw - 16px));
+    min-width: 0;
+    padding: 4px;
+}
+.tm-quick-add-heading-options {
+    min-height: 0;
+    max-height: min(220px, 42dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.tm-quick-add-heading-options .tm-quick-add-menu-row.is-selected {
+    color: var(--tm-primary-color);
+    background: var(--tm-hover-bg);
+}
+.tm-quick-add-heading-options .tm-quick-add-menu-row > span:first-child {
+    flex: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 .tm-quick-add-template-submenu-trigger > span:nth-of-type(2) { flex: 1 1 auto; }
 .tm-quick-add-template-submenu-arrow { flex: 0 0 18px !important; margin-left: auto; color: var(--tm-secondary-text) !important; }
 .tm-quick-add-template-submenu-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

@@ -189,6 +189,46 @@ for (const resolver of ['__tmGetChecklistDetailTaskById', '__tmGetTaskDetailTask
     });
 }
 
+test('a background recurrence patch refreshes the open date popover after subtasks rebind the detail task', () => {
+    const { context, panel, task } = setup();
+    const repeatRule = { enabled: true, type: 'yearly', calendar: 'lunar' };
+    const repeatState = { occurrenceCount: 2 };
+    const freshTask = { ...task, repeatRule, repeatState };
+    context.__tmTaskStore.acceptAuthoritative([freshTask]);
+    const start = detail.indexOf('            const getRepeatSignature = () => {');
+    const end = detail.indexOf('            const render = () => {', start);
+    const refreshStart = detail.indexOf('            popover.__tmRefreshTaskTimeHubRepeat = () => {', end);
+    const refreshEnd = detail.indexOf('            popover.__tmDateModeUnsubscribe', refreshStart);
+    assert.ok(start >= 0 && end > start && refreshStart > end && refreshEnd > refreshStart);
+    const hubState = { tab: 'date', editor: '' };
+    const popover = { isConnected: true };
+    let renders = 0;
+    const hub = vm.createContext({ getBoundTask: () => panel.__tmTaskDetailTask,
+        hubState, popover, inlinePopoverCommitting: false, onRender: () => { renders += 1; } });
+    vm.runInContext(detail.slice(start, end) + `
+        renderedRepeatSignature = getRepeatSignature();
+        const render = () => { renderedRepeatSignature = getRepeatSignature(); onRender(); };
+    ` + detail.slice(refreshStart, refreshEnd), hub);
+    panel.__tmTaskDetailTask = freshTask;
+    panel.__tmTaskDetailActiveInlinePopover = popover;
+
+    hubState.editor = 'repeat';
+    assert.equal(context.__tmPatchTaskDetailPanelInPlace(panel, task.id, { repeatRule: true, repeatState: true }), false);
+    assert.equal(renders, 0, 'a live repeat editor keeps its current controls');
+    hubState.editor = '';
+    assert.equal(context.__tmPatchTaskDetailPanelInPlace(panel, task.id, { repeatRule: true, repeatState: true }), true);
+    assert.equal(renders, 1, 'the refreshed recurrence repaints the already open date popover');
+    assert.equal(context.__tmPatchTaskDetailPanelInPlace(panel, task.id, { repeatRule: true, repeatState: true }), false);
+    assert.equal(renders, 1, 'the same recurrence does not repaint the popover again');
+
+    const clearedTask = { ...freshTask, repeatRule: { enabled: false } };
+    context.__tmTaskStore.acceptAuthoritative([clearedTask]);
+    context.__tmRememberTaskDetailLocationSignature(panel, { ...task, root_id: 'old-doc' });
+    assert.equal(context.__tmPatchTaskDetailPanelInPlace(panel, task.id, { repeatRule: true, location: true }), false,
+        'a structural change still requests a rebuild');
+    assert.equal(renders, 2, 'the popover refreshes while the structural rebuild is pending');
+});
+
 for (const mode of ['list', 'checklist']) {
     test(`${mode}: a location patch updates the chip immediately while leaving structural rebuild pending`, () => {
         const { context, panel, chip, move } = setup();

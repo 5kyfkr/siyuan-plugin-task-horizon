@@ -1611,6 +1611,9 @@ return finish(false, 'noop');
             start_date: startDateValue,
             completionTime: completionTimeValue,
             completion_time: completionTimeValue,
+            repeat_rule: attrs[__TM_TASK_REPEAT_RULE_ATTR],
+            repeat_state: attrs[__TM_TASK_REPEAT_STATE_ATTR],
+            repeat_history: attrs[__TM_TASK_REPEAT_HISTORY_ATTR],
             taskCompleteAt: taskCompleteAtValue,
             task_complete_at: taskCompleteAtValue,
             customStatus: customStatusValue,
@@ -4162,8 +4165,11 @@ if (ev) {
             Promise.resolve(__tmRefreshTaskDocForFreshDetail(tid, fallbackTask, {
                 source,
                 forceFresh: true,
-            })).then(() => {
+            })).then(async (freshTask) => {
                 try {
+                    if (freshTask && !__tmShouldReadRepeatAttrsInline()) {
+                        try { await __tmEnsureTaskDetailFieldAttrs(freshTask, { taskId: tid, source, force: true }); } catch (e) {}
+                    }
                     globalThis.__tmProjectVisibleTaskDetailSubtasks?.([tid]);
                     __tmRefreshVisibleTaskDetailForTask(tid, {
                         patch: {
@@ -4173,6 +4179,8 @@ if (ev) {
                             priority: true,
                             startDate: true,
                             completionTime: true,
+                            repeatRule: true,
+                            repeatState: true,
                             taskCompleteAt: true,
                             duration: true,
                             tomatoEstimateCount: true,
@@ -4325,10 +4333,6 @@ if (ev) {
                     tid = String(task.id || tid).trim() || tid;
                 }
             } catch (e) {}
-        } else if (shouldReconcileDetailOpen) {
-            __tmScheduleTaskDetailDocumentReconcile(tid, task, {
-                source: `${String(detailOpenOptions.source || 'task-detail-open').trim() || 'task-detail-open'}-background`,
-            });
         }
         if (useTaskDetailSheetMode) {
             await __tmOpenTaskDetailSheetInPlace(tid, {
@@ -4339,15 +4343,21 @@ if (ev) {
             if (docId) {
                 try { Promise.resolve(__tmWarmKanbanDocHeadings([docId], { force: true })).catch(() => null); } catch (e) {}
             }
-            return true;
+        } else {
+            try {
+                task = await __tmEnsureTaskDetailFieldAttrs(task, {
+                    taskId: tid,
+                    source: shouldFreshenDetailOpen ? 'fresh-detail-open' : 'task-detail-open',
+                    force: true,
+                }) || task;
+            } catch (e) {}
         }
-        try {
-            task = await __tmEnsureTaskDetailFieldAttrs(task, {
-                taskId: tid,
-                source: shouldFreshenDetailOpen ? 'fresh-detail-open' : 'task-detail-open',
-                force: true,
-            }) || task;
-        } catch (e) {}
+        if (!shouldFreshenDetailOpen && shouldReconcileDetailOpen) {
+            __tmScheduleTaskDetailDocumentReconcile(tid, task, {
+                source: `${String(detailOpenOptions.source || 'task-detail-open').trim() || 'task-detail-open'}-background`,
+            });
+        }
+        if (useTaskDetailSheetMode) return true;
         try {
             task = __tmCacheTaskInState(task, {
                 docNameFallback: task.doc_name || task.docName || __tmT("kernel.untitledDocument")
