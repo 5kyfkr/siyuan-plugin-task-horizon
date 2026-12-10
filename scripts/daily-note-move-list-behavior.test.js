@@ -202,6 +202,21 @@ function makeScenario({ bottom = false, existingLists = [], failMove = false, fa
             ? [`old-${subtype}`, 'item-1', 'item-2']
             : ['item-1', 'item-2', `old-${subtype}`], 'moving items already in today’s note keeps their order');
     }
+    for (const subtype of ['u', 'o', 't']) for (const bottom of [false, true]) {
+        const s = makeScenario({ bottom, existingLists: [subtype] });
+        const listId = `existing-${subtype}`;
+        const itemId = `old-${subtype}`;
+        const documentOrder = [...s.children.get('daily')];
+        await s.moveToDaily([itemId]);
+        assert.deepEqual(s.commands, [], 'never move the only item back into its own list');
+        assert.deepEqual(s.children.get(listId), [itemId]);
+        assert.deepEqual(s.children.get('daily'), documentOrder);
+
+        s.sourceItem('item-follow', subtype);
+        await s.moveToDaily([itemId, 'item-follow']);
+        assert.deepEqual(s.children.get(listId), [itemId, 'item-follow'], 'the skipped item still anchors subsequent moves');
+        assert.equal(s.commands.length, 1);
+    }
     {
         const s = makeScenario({ failMove: true });
         s.sourceItem('item-fail', 'u');

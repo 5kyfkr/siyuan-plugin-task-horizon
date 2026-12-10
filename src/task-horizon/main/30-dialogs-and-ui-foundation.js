@@ -6256,26 +6256,36 @@ return Number(state.contextInteractionQuietUntil || 0);
         for (const row of movableRows) {
             if (rowType(row) === 'i') {
                 const entry = await getOrCreateList(rowSubtype(row));
+                const itemId = String(row.id || '').trim();
+                if (!entry.anchors.previousID && String(row.parent_id || '').trim() === entry.listId) {
+                    const siblings = await API.getChildBlocks(entry.listId);
+                    if (!siblings.length) throw new Error(__tmT("task.failedToMoveTheBlock"));
+                    // SiYuan removes the source list when moving its only item, even into the same list.
+                    if (siblings.length === 1 && String(siblings[0]?.id || '').trim() === itemId) {
+                        entry.anchors.previousID = itemId;
+                        placedAny = true;
+                        continue;
+                    }
+                }
                 // 写入失败可能只是响应丢失，不能删除整个容器：移动可能已经完成或仍在执行。
                 if (rowSubtype(row) === 't') {
-                    const taskId = String(row.id || '').trim();
                     const placement = entry.anchors.previousID
                         ? { previousID: entry.anchors.previousID }
                         : { parentID: entry.listId };
                     // 任务内核负责移动及属性迁移，防止继承属性丢失。
                     await __tmExecuteTaskCommandGateway({
-                        action: 'move', taskID: taskId, ...placement,
-                        authoritative: true, recordUndo: false, laneID: taskId,
+                        action: 'move', taskID: itemId, ...placement,
+                        authoritative: true, recordUndo: false, laneID: itemId,
                     }, __tmT("task.taskMove"));
                 } else {
                     await moveRowToParent(row, entry.listId, entry.anchors);
                 }
                 const children = await API.getChildBlocks(entry.listId);
-                if (!children.some((child) => String(child?.id || '').trim() === String(row.id || '').trim())) {
+                if (!children.some((child) => String(child?.id || '').trim() === itemId)) {
                     throw new Error(__tmT("task.failedToMoveTheBlock"));
                 }
                 // 前插多项时后续项排在上一个已移动项后，保持原选择顺序。
-                entry.anchors.previousID = String(row.id || '').trim();
+                entry.anchors.previousID = itemId;
                 if (entry.placeholderId) {
                     const adapter = globalThis.__tmTaskHorizonBackendAdapter;
                     await __tmRunInTaskWriterContext('move-block-to-daily-note', () => adapter.deleteBlock(entry.placeholderId));
