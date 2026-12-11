@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8');
+const source = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8').replace(/\r\n/g, '\n');
 function between(text, start, end) {
     const a = text.indexOf(start), b = text.indexOf(end, a + start.length);
     assert.ok(a >= 0 && b > a, start);

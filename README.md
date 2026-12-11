@@ -6,6 +6,19 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.6.9
+
+**Calendar**
+
+- Search for completed tasks when linking a schedule or a focus record, including from the calendar dock. Search stays focused while results load.
+
+**Quickbar**
+
+- Fix always-visible task labels being hidden in documents.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.8
 
 **Quick add**
@@ -19,9 +32,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Daily notes**
 
 - Fix moving tasks and other list items into today’s note, including newly created notes. Preserve single-item lists when the item is already in place.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.7
 

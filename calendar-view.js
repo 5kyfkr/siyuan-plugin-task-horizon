@@ -28825,7 +28825,12 @@
             window.visualViewport?.addEventListener('resize', positionResults, { signal: abort.signal });
             window.visualViewport?.addEventListener('scroll', positionResults, { signal: abort.signal });
             if (window.__tmCalendarAllTasksCache?.complete !== true && typeof window.tmEnsureCalendarTaskCache === 'function') {
-                Promise.resolve().then(() => window.tmEnsureCalendarTaskCache({ source: 'calendar-focus-record', refresh: false })).then(() => {
+                Promise.resolve().then(() => window.tmEnsureCalendarTaskCache({
+                    source: 'calendar-focus-record',
+                    refresh: false,
+                    allowInactiveFullLoad: true,
+                    requireCompleteCache: true,
+                })).then(() => {
                     if (modal.isConnected && !results.hidden) renderResults();
                 }).catch(() => {});
             }
@@ -29658,9 +29663,17 @@
             relationSearching = true;
             relationQuery = '';
             syncRelationUi();
+            modal.querySelector('[data-tm-cal-field="taskSearch"]')?.focus();
             const cacheReady = Array.isArray(window.__tmCalendarAllTasksCache?.tasks) && window.__tmCalendarAllTasksCache?.complete === true;
             if (!cacheReady && typeof window.tmEnsureCalendarTaskCache === 'function') {
-                try { await window.tmEnsureCalendarTaskCache({ source: 'schedule-editor-task-search', refresh: false }); } catch (e) {}
+                try {
+                    await window.tmEnsureCalendarTaskCache({
+                        source: 'schedule-editor-task-search',
+                        refresh: false,
+                        allowInactiveFullLoad: true,
+                        requireCompleteCache: true,
+                    });
+                } catch (e) {}
                 if (modal.isConnected && relationSearching) {
                     const results = modal.querySelector('[data-tm-cal-relation-results]');
                     if (results) results.innerHTML = taskSearchResultsHtml();
@@ -29738,7 +29751,6 @@
                 e.stopPropagation?.();
                 if (relationAction === 'search' || relationAction === 'replace') {
                     await beginRelationSearch();
-                    modal.querySelector('[data-tm-cal-field="taskSearch"]')?.focus();
                     return;
                 }
                 if (relationAction === 'cancel') {
@@ -37732,8 +37744,18 @@
                 const beginSearch = async (event) => {
                     event.preventDefault(); event.stopPropagation(); relationSearching = true; relationQuery = ''; syncRelation(); pop.querySelector('[data-tm-proto-edit-field="taskSearch"]')?.focus();
                     if ((!Array.isArray(window.__tmCalendarAllTasksCache?.tasks) || window.__tmCalendarAllTasksCache?.complete !== true) && typeof window.tmEnsureCalendarTaskCache === 'function') {
-                        try { await window.tmEnsureCalendarTaskCache({ source: 'schedule-inline-task-search', refresh: false }); } catch (e) {}
-                        if (relationSearching) syncRelation();
+                        try {
+                            await window.tmEnsureCalendarTaskCache({
+                                source: 'schedule-inline-task-search',
+                                refresh: false,
+                                allowInactiveFullLoad: true,
+                                requireCompleteCache: true,
+                            });
+                        } catch (e) {}
+                        if (pop.isConnected && relationSearching) {
+                            const searchInput = pop.querySelector('[data-tm-proto-edit-field="taskSearch"]');
+                            syncRelation({ preserveSearchInput: document.activeElement === searchInput });
+                        }
                     }
                 };
                 pop.querySelector('[data-tm-proto-edit-relation="search"]')?.addEventListener('click', beginSearch);
@@ -37927,8 +37949,18 @@
                 const beginRelationSearch = async (event) => {
                     event.preventDefault(); event.stopPropagation(); relationSearching = true; relationQuery = ''; syncRelation(); pop.querySelector('[data-tm-proto-edit-field="taskSearch"]')?.focus();
                     if ((!Array.isArray(window.__tmCalendarAllTasksCache?.tasks) || window.__tmCalendarAllTasksCache?.complete !== true) && typeof window.tmEnsureCalendarTaskCache === 'function') {
-                        try { await window.tmEnsureCalendarTaskCache({ source: 'schedule-inline-task-search', refresh: false }); } catch (e) {}
-                        if (relationSearching) syncRelation();
+                        try {
+                            await window.tmEnsureCalendarTaskCache({
+                                source: 'schedule-inline-task-search',
+                                refresh: false,
+                                allowInactiveFullLoad: true,
+                                requireCompleteCache: true,
+                            });
+                        } catch (e) {}
+                        if (pop.isConnected && relationSearching) {
+                            const searchInput = pop.querySelector('[data-tm-proto-edit-field="taskSearch"]');
+                            syncRelation({ preserveSearchInput: document.activeElement === searchInput });
+                        }
                     }
                 };
                 pop.querySelector('[data-tm-proto-edit-relation="search"]')?.addEventListener('click', beginRelationSearch);

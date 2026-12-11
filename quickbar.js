@@ -3486,6 +3486,10 @@
             .sy-custom-props-inline-parent > .protyle-attr {
                 z-index: 0;
             }
+            /* Lute skips native attribute containers by exact class name when copying blocks. */
+            .sy-custom-props-inline-parent > .protyle-attr:has(> .sy-custom-props-inline-host[data-inline-placement="in-block"]) {
+                opacity: 1 !important;
+            }
             .sy-custom-props-inline-host[data-inline-placement="in-block"] {
                 position: absolute;
                 left: 0;

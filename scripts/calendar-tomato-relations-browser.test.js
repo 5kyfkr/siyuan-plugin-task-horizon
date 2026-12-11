@@ -5,6 +5,54 @@ const fs = require('node:fs');
 const { chromium } = require('./i18n-browser-fixture');
 const { fixture } = require('./calendar-tomato-rail-hosts-browser.test');
 
+async function checkCompletedTaskReplacement(page, plan) {
+    const model = fs.readFileSync(path.join(__dirname, '../src/task-horizon/main/task-runtime/50-task-model-and-repeat-utils.js'), 'utf8');
+    await page.addScriptTag({ content: model.slice(model.indexOf('function __tmNormalizeDateOnly('), model.indexOf('function __tmParseTaskRepeatJson(')) });
+    const completedId = '20261115090000-donet01';
+    await page.evaluate(completedId => {
+        const original = { id: 'task-a', title: 'Original task' };
+        const completed = { id: completedId, title: 'Finished planning', done: true, docName: 'Past project' };
+        __tmCalendarAllTasksCache = { complete: false, tasks: [original] };
+        window.tmEnsureCalendarTaskCache = async options => {
+            window.taskSearchOptions = options;
+            if (!options.allowInactiveFullLoad || !options.requireCompleteCache) return __tmCalendarAllTasksCache.tasks;
+            return new Promise(resolve => {
+                window.finishScheduleTaskLoad = () => {
+                    const tasks = [original, completed];
+                    __tmCalendarAllTasksCache = { complete: true, tasks };
+                    resolve(tasks);
+                };
+            });
+        };
+        const start = new Date('2026-11-16T09:00:00').toISOString();
+        const end = new Date('2026-11-16T09:30:00').toISOString();
+        Object.assign(__railHosts.state.scheduleCache, {
+            list: [{ id: 'plan-a', title: 'plan-a', start, end, calendarId: 'default', taskId: original.id, blockId: original.id }],
+            loadedAt: Date.now(),
+        });
+        __taskHorizonHostBridge.kernel = { rpc: { call: {
+            taskHorizonSaveSchedules: async items => { window.savedSchedules = items; return { ok: true }; },
+        } } };
+    }, completedId);
+    await plan.click();
+    const editor = page.locator('.tm-proto-inline-schedule-editor');
+    await editor.locator('[data-tm-proto-edit-relation="replace"]').click();
+    const search = editor.locator('[data-tm-proto-edit-field="taskSearch"]');
+    await search.fill('Past project');
+    const completed = editor.locator('[data-tm-proto-edit-task="' + completedId + '"]');
+    assert.equal(await completed.count(), 0, 'completed task is absent from the partial cache');
+    assert.equal(await page.evaluate(() => taskSearchOptions?.allowInactiveFullLoad), true, 'the side dock requests tasks even when the main calendar is inactive');
+    assert.equal(await page.evaluate(() => taskSearchOptions?.requireCompleteCache), true, 'association requests the complete task cache');
+    await page.evaluate(() => finishScheduleTaskLoad());
+    assert.equal(await completed.locator('b').innerText(), '✅ Finished planning');
+    assert.equal(await search.inputValue(), 'Past project', 'search keeps the typed keyword after the task load');
+    assert.ok(await search.evaluate(input => input === document.activeElement), 'search stays focused while results update');
+    await completed.click();
+    await editor.locator('[data-tm-proto-edit-action="save"]').click();
+    await page.waitForFunction(id => window.savedSchedules?.some(item => item.id === 'plan-a' && item.taskId === id && item.blockId === id), completedId, { timeout: 5000 });
+    await editor.waitFor({ state: 'detached' });
+}
+
 async function check(browser, kind) {
     const { page, errors } = await fixture(browser, kind);
     try {
@@ -78,6 +126,7 @@ async function check(browser, kind) {
             await scope.locator('[data-tm-proto-event="plan-a"]').first().hover();
             assert.deepEqual(await highlightedRecords(), ['focus-a','stopwatch-a'], 'card style shares the same reverse relation');
         }
+        if (kind === 'side') await checkCompletedTaskReplacement(page, plan);
         assert.deepEqual(errors, []);
         console.log(`${kind}: bidirectional task/date relation, selection and repaint passed`);
     } finally { await page.close(); }

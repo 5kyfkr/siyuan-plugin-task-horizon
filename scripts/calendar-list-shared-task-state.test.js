@@ -37,7 +37,7 @@ const taskContext = vm.createContext({
 });
 taskContext.window = taskContext;
 vm.runInContext(between(stores, '    function __tmGetShowCompletedTasksFromSettings(', '    function __tmSetShowCompletedTasksInSettings(')
-    + model.slice(model.indexOf('    globalThis.__tmCalendarKanbanCardHelpers ='))
+    + model.slice(model.indexOf('    async function __tmReadCalendarFieldTasks('))
     + between(actions, '    window.tmToggleCollapse =', '    function __tmCollectVisibleGroupKeysFromDom('), taskContext);
 const bridge = taskContext.__tmCalendarKanbanCardHelpers;
 const calendarContext = vm.createContext({

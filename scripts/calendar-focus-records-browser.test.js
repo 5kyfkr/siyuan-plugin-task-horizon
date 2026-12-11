@@ -51,7 +51,13 @@ const section = (from, to) => dock.slice(dock.indexOf(from), dock.indexOf(to, do
         })();` });
         const api = read('src/task-horizon/main/20-api-and-runtime-services.js');
         const between = (from, to) => api.slice(api.indexOf(from), api.indexOf(to, api.indexOf(from)));
-        const lutePath = process.env.SIYUAN_LUTE_PATH || path.join(root, '../siyuan-3.8.11/app/stage/protyle/js/lute/lute.min.js');
+        const workspace = path.dirname(root);
+        const lutePath = process.env.SIYUAN_LUTE_PATH || fs.readdirSync(workspace)
+            .filter(name => /^siyuan(?:-\d|$)/.test(name))
+            .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+            .map(name => path.join(workspace, name, 'app/stage/protyle/js/lute/lute.min.js'))
+            .find(file => fs.existsSync(file));
+        assert.ok(lutePath, 'Set SIYUAN_LUTE_PATH to the real SiYuan lute.min.js');
         await page.addScriptTag({ path: lutePath });
         await page.addScriptTag({ content: `
             window.esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -302,38 +308,41 @@ const section = (from, to) => dock.slice(dock.indexOf(from), dock.indexOf(to, do
         assert.equal(await page.evaluate(() => __recordHarness.read().find(record => record.taskBlockId === 'reference-task').taskBlockName), '\u770b\u4e00\u4e0b\u6d4b\u8bd5\u6587\u6863', 'saved record names contain readable reference text');
         assert.equal(await page.evaluate(title => __focusTest.normalizeCalendarScheduleTitleText(title, ''), referenceTitle), '\u770b\u4e00\u4e0b\u6d4b\u8bd5\u6587\u6863', 'old saved schedule titles are normalized on display');
         await page.evaluate(() => {
+            const cachedTasks = __tmCalendarAllTasksCache.tasks;
+            __tmCalendarAllTasksCache = { complete: false, tasks: cachedTasks.filter(task => !task.done) };
+            // The side dock can open the editor while the main calendar is inactive.
+            window.tmEnsureCalendarTaskCache = async options => {
+                if (options?.allowInactiveFullLoad !== true || options?.requireCompleteCache !== true) return __tmCalendarAllTasksCache.tasks;
+                return new Promise(resolve => {
+                    window.finishPickerLoad = () => {
+                        __tmCalendarAllTasksCache = { complete: true, tasks: cachedTasks };
+                        resolve(cachedTasks);
+                    };
+                });
+            };
             const record = __recordHarness.read().find(record => record.taskBlockId === 'reference-task');
             const event = __focusTest.buildEventsFromRecords([record], __focusTest.getSettings(), 'timeGridDay')[0];
             __focusTest.openRecordModal({ ...event, start: new Date(record.start), end: new Date(record.end) });
         });
-        await page.locator('[data-tm-focus-task-search]').fill('Finished');
-        await page.locator('[data-tm-focus-task="finished-task"]').click();
+        await search.fill('Past project');
+        assert.equal(await finishedResult.count(), 0, 'the completed task is missing from the partial cache');
+        await page.waitForFunction(() => typeof finishPickerLoad === 'function', null, { timeout: 3000 });
+        await page.evaluate(() => finishPickerLoad());
+        assert.equal(await finishedResult.locator('b').innerText(), '✅ Finished planning');
+        assert.equal(await search.inputValue(), 'Past project', 'late cache loads preserve the search query');
+        assert.equal(await page.locator('[data-tm-cal-field="task"]').inputValue(), 'reference-task', 'late cache loads preserve the selected task');
+        await finishedResult.click();
         await page.locator('[data-tm-cal-field="mode"]').selectOption('stopwatch');
         await page.locator('.tm-calendar-edit-box').screenshot({ path: path.join(root, 'output/playwright/focus-record-edit.png') });
         await page.locator('[data-tm-cal-action="save"]').click();
         await page.waitForFunction(() => __recordHarness.read().some(record => record.taskBlockId === 'finished-task' && record.mode === 'stopwatch'));
         const edited = await page.evaluate(() => __recordHarness.read().find(record => record.taskBlockId === 'finished-task'));
+        assert.equal(edited.taskBlockName, 'Finished planning');
         assert.equal(edited.timerMode, 'stopwatch');
         assert.equal(edited.phase, 'focus');
         await page.locator('[data-tm-cal-record-undo]').click();
         await page.waitForFunction(() => __recordHarness.read().some(record => record.taskBlockId === 'reference-task' && record.mode === 'countdown'));
 
-        await page.evaluate(() => {
-            window.cachedPickerTasks = __tmCalendarAllTasksCache.tasks;
-            __tmCalendarAllTasksCache = { complete: false, tasks: [] };
-            window.tmEnsureCalendarTaskCache = () => new Promise(resolve => { window.finishPickerLoad = () => {
-                __tmCalendarAllTasksCache = { complete: true, tasks: cachedPickerTasks }; resolve();
-            }; });
-            __focusTest.openRecordModal(null, { create: true, taskBlockId: 'reference-task', taskBlockName: 'Reference task' });
-        });
-        await page.locator('[data-tm-focus-task-search]').fill('Past project');
-        await page.waitForFunction(() => typeof finishPickerLoad === 'function');
-        await page.evaluate(() => finishPickerLoad());
-        await page.locator('[data-tm-focus-task="finished-task"]').waitFor();
-        assert.equal(await page.locator('[data-tm-focus-task-search]').inputValue(), 'Past project', 'late cache loads preserve the search query');
-        assert.equal(await page.locator('[data-tm-cal-field="task"]').inputValue(), 'reference-task', 'late loads preserve the selected task');
-        await page.locator('.tm-calendar-edit-title').click();
-        await page.locator('[data-tm-cal-action="cancel"]').click();
         for (const width of [1024, 390, 320]) {
             await page.setViewportSize({ width, height: 900 });
             await page.evaluate(() => __focusTest.openRecordModal(null, {create:true}));

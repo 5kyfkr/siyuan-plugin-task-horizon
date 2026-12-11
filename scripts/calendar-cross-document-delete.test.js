@@ -50,6 +50,7 @@ function harness(sourceType, mode = 'permanent') {
         __tmResolveTaskStatusId: (task) => task?.customStatus || 'todo',
         __tmIsTaskDoneEffective: (task) => task?.done === true,
         __tmBuildStatusChipStyle: () => '',
+        __tmBuildTaskBackgroundColorPicker: () => new Element(),
         __tmRenderContextMenuLabel: (_icon, label) => label,
         __tmIsAiFeatureEnabled: () => false,
         __tmScheduleBindOutsideCloseHandler() {}, __tmClearOutsideCloseHandler() {},
@@ -68,6 +69,7 @@ function harness(sourceType, mode = 'permanent') {
         getCalendarEventTaskLikeForTitle: () => null,
     });
     context.window = context;
+    context.__tmCalendarGetTaskSnapshot = (id) => context.getCalendarTaskSnapshotById(id);
     vm.runInContext([
         segment(calendar, 'function getCalendarTaskSnapshotById(', 'function shouldEnableCalendarEventContextMenu('),
         segment(calendar, 'function buildCalendarTaskDateContextPayload(', 'function isCalendarListViewType('),

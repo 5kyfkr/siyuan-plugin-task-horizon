@@ -14,7 +14,7 @@ function between(start, end) {
 }
 const queueSource = between('        const queuePrototypeSurfaceRender = (options = {}) => {',
     '        state.refreshTaskPinned = () => {');
-const timerSource = between('    function refreshCalendarNowIndicators() {',
+const timerSource = between('    function refreshCalendarNowIndicators(event) {',
     '    function scheduleSideDayTaskDateSourceRefresh(');
 const resumeListeners = between("    try {\n        document.addEventListener('visibilitychange', refreshCalendarNowIndicators,",
     '    function isVisibleCalendarExternalDragMirror(');

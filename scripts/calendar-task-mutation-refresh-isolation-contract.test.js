@@ -14,7 +14,7 @@ const localTimeRefresh = fs.readFileSync(path.join(root, 'src/task-horizon/main/
 const calendarSupport = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/48-render-calendar-support-runtime.js'), 'utf8');
 const sidePanels = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/47-render-side-panels-and-view-switching.js'), 'utf8');
 const manualRefresh = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/39-render-doc-group-sync-and-refresh.js'), 'utf8');
-const calendarView = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8');
+const calendarView = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8').replace(/\r\n/g, '\n');
 const listRuntime = fs.readFileSync(path.join(root, 'src/task-horizon/main/task-runtime/53-list-render-and-document-loader.js'), 'utf8');
 const lifecycleRuntime = fs.readFileSync(path.join(root, 'src/task-horizon/main/task-runtime/56-task-lifecycle-runtime.js'), 'utf8');
 
