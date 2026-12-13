@@ -1955,6 +1955,9 @@
         SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence = !!enabled;
         await SettingsStore.save();
         if (state.settingsModal) showSettings();
+        if (!enabled && SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence === false) {
+            await __tmRunRecurringNativeDoneResetSweep({ force: true, source: 'task-repeat-setting-disabled' });
+        }
     };
 
     window.updateFsrsDesiredRetentionPercent = async function(value) {

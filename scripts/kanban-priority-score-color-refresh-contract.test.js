@@ -31,7 +31,7 @@ assert.doesNotMatch(
 );
 assert.match(
     renderer,
-    /const titleAttrs = [\s\S]*__tmBuildTaskTitleOpacityStyle\(task\)/,
+    /const titleAttrs = [\s\S]*__tmBuildTaskTitleOpacityStyle\(task, null, titleStyleBatch\)/,
     'kanban rendering must apply the same priority-score title style that in-place updates refresh',
 );
 

@@ -233,11 +233,34 @@ assert.match(
     /__tmRefreshVisibleTaskDetailForTask\(tid, \{\s*patch,\s*\}\)/,
     'time-field refreshes must preserve their patch scope when updating a visible detail',
 );
-assert.match(
-    detailSource,
-    /case 'custom-tomato-count':[\s\S]*__tmRefreshVisibleTaskDetailForTask\([\s\S]*?patch: \{ tomatoCount: true \},[\s\S]*?\}\);/,
-    'tomato-count attribute refreshes must not redraw unrelated detail fields',
-);
+require('node:test')('detail notifications only refresh the changed field in the current session', async () => {
+    const start = detailSource.indexOf("        on(window, 'tm-task-attr-updated',");
+    const end = detailSource.indexOf("        root.querySelectorAll('[data-tm-detail]')", start);
+    assert.ok(start >= 0 && end > start);
+    const calls = [];
+    const task = Object.freeze({ id: 'a', priority: 'old', done: false });
+    let active = true, handler;
+    const context = vm.createContext({
+        window: {}, root: {}, embedded: true, on: (_target, _type, callback) => { handler = callback; },
+        isSessionActive: () => active, getBoundTaskId: () => task.id, getBoundTask: () => task,
+        __tmMutationEngine: { isTaskSuppressed: () => false },
+        __tmAreTaskDetailIdsEquivalent: (a, b) => a === b,
+        __tmResolveTaskIdFromAnyBlockId: async () => task.id,
+        __tmBuildMetaPatchFromAttrUpdate: (key, value) => key === 'custom-tomato-count' ? { patch: { tomatoCount: value } } : null,
+        __tmPatchTaskDetailPanelInPlace: (_root, id, patch) => calls.push([id, patch]),
+    });
+    vm.runInContext(detailSource.slice(start, end), context);
+    const notify = (taskId, localMutation = false) => handler({ detail: {
+        taskId, localMutation, attrKey: 'custom-tomato-count', value: '2',
+    } });
+    await notify('a');
+    await notify('a', true);
+    const pending = notify('alias');
+    active = false;
+    await pending;
+    await notify('a');
+    assert.deepEqual(calls, [['a', { tomatoCount: '2' }]], 'ignore local echoes, detached panels and late ID lookups');
+});
 const subtaskProjectionStart = detailSource.indexOf('const projectSubtasksInPlace =');
 const subtaskProjectionEnd = detailSource.indexOf('try { root.__tmTaskDetailProjectSubtasks = projectSubtasksInPlace;', subtaskProjectionStart);
 assert.ok(subtaskProjectionStart >= 0 && subtaskProjectionEnd > subtaskProjectionStart,

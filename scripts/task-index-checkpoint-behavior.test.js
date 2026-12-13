@@ -50,6 +50,7 @@ function harness() {
     const rewarm = [];
     const ctx = vm.createContext({
         Date, Map, Set, Promise,
+        SettingsStore: { data: { currentGroupId: 'all' } },
         state: { taskTree: [entry(docA), entry(docB)], allDocuments: [], __tmLoadedDocIdsForTasks: [docA, docB] },
         __tmTaskIndexSaveTimer: null, __tmTaskIndexSaveInFlight: false, __tmTaskIndexSaveGeneration: 0,
         __tmTaskIndexFirstDirtyAt: 0, __tmTaskIndexLastCheckpointAt: 0,
@@ -65,9 +66,10 @@ function harness() {
         __tmGetHighPriorityInteractionWaitMs: () => 0, __tmGetExternalTaskTxQuietWaitMs: () => 0,
         __tmGetExpectedTaskCountMapFromOptions: (opts) => opts.taskCountMap || new Map(),
         __tmGetExpectedTaskCountFromMap: (map, id) => map.get(id),
+        __tmTaskHasLocalPatchWatermark: () => false,
         __tmBuildTaskIndexDocEntry(doc, options) {
             builds.push({ id: doc.id, options });
-            return { ...doc, queryLimit: options.queryLimit };
+            return { ...clone(doc), queryLimit: options.queryLimit };
         },
         __tmEstimateJsonByteSize: () => 1, __tmScheduleIdleTask: (fn) => fn(),
         __tmScheduleTaskIndexPrewarmForDocIds: (ids) => rewarm.push(...ids),
@@ -88,7 +90,7 @@ function harness() {
     };
     vm.runInContext([
         '__tmComputeTaskIndexCheckpointDelay', '__tmTaskIndexEntryIsNewerOrEqual',
-        '__tmRememberTaskIndexEntriesForCheckpoint', '__tmSchedulePersistTaskIndex',
+        '__tmRememberTaskIndexEntriesForCheckpoint', '__tmCaptureTaskIndexFallback', '__tmSchedulePersistTaskIndex',
         '__tmMergeTaskIndexEntries', '__tmPersistTaskIndexEntries', '__tmInvalidateTaskIndexStoreCache',
     ].map(extract).join('\n'), ctx);
     return {
@@ -123,7 +125,9 @@ test('prewarm and projection requests share one checkpoint without losing docume
 test('prewarm cannot replace an already queued rebuild of the same loaded document', async () => {
     const h = harness();
     h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA] });
+    const initialTimer = [...h.timers.keys()];
     await h.ctx.__tmMergeTaskIndexEntries([entry(docA, 'old prewarm')]);
+    assert.deepEqual([...h.timers.keys()], initialTimer, 'a discarded prewarm must not reset a queued save');
     await h.flush();
     assert.equal(h.ctx.disk.docs[docA].content, 'new');
 });
@@ -182,6 +186,24 @@ test('failed writes retain requests and do not publish unconfirmed values', asyn
     h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA] });
     await h.flush();
     assert.deepEqual(Object.keys(h.ctx.disk.docs).sort(), [docA, docC]);
+});
+
+test('a failed index read preserves pending documents without writing', async () => {
+    const h = harness();
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA] });
+    h.ctx.readHook = () => { throw new Error('private-path/' + docA); };
+    await h.flush();
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 1);
+});
+
+test('a new request while reading is reported separately from a failed write', async () => {
+    const h = harness();
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA] });
+    h.ctx.readHook = () => h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docB] });
+    await h.flush();
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 2);
 });
 
 test('a newer request arriving during a write survives the previous completion', async () => {
@@ -274,4 +296,192 @@ test('prewarm passes the query token to the shared checkpoint instead of renewin
     await h.flush();
     assert.equal(h.writes.length, 0);
     assert.deepEqual(h.rewarm, [docC]);
+});
+
+function bulkPrewarm() {
+    const h = harness();
+    installPrewarm(h);
+    const ids = Array.from({ length: 252 }, (_, i) => '20261115000000-' + String(i).padStart(7, '0'));
+    const reads = [];
+    h.ctx.__tmTaskIndexPrewarmState.pendingDocIds = new Set(ids);
+    h.ctx.API.getTaskCountsByDocuments = async docs => ({ map: new Map(docs.map(id => [id, 0])) });
+    h.ctx.API.getTasksByDocuments = async docs => {
+        reads.push(...docs);
+        return { tasks: docs.map(id => ({ root_id: id })) };
+    };
+    h.ctx.__tmBuildTaskIndexEntriesFromRows = async docs => docs.map(id => entry(id));
+    return { ...h, ids, reads };
+}
+
+test('252 confirmed empty, unindexed documents need no detail queries or checkpoints', async () => {
+    const h = bulkPrewarm();
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.equal(h.ctx.__tmTaskIndexPrewarmState.pendingDocIds.size, 0);
+    assert.deepEqual(h.reads, []);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 0);
+});
+
+test('a queued full projection does not force detail reads for confirmed empty documents', async () => {
+    const h = bulkPrewarm();
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: h.ids, taskCountMap: new Map(h.ids.map(id => [id, 0])) });
+    const initialTimer = [...h.timers.keys()];
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.equal(h.reads.length, 0);
+    assert.deepEqual([...h.timers.keys()], initialTimer);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, h.ids.length, 'the projection still owns all pending documents');
+});
+
+test('a queued zero cannot hide a new task or an unknown live count during prewarm', async () => {
+    const h = bulkPrewarm();
+    const [added, unknown] = h.ids;
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: h.ids, taskCountMap: new Map(h.ids.map(id => [id, 0])) });
+    const initialTimer = [...h.timers.keys()];
+    h.ctx.API.getTaskCountsByDocuments = async docs => {
+        const map = new Map(docs.map(id => [id, 0]));
+        map.set(added, 1);
+        map.delete(unknown);
+        return { map };
+    };
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.deepEqual(h.reads, [added, unknown]);
+    assert.deepEqual([...h.timers.keys()], initialTimer);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.get(added).entry, undefined);
+});
+
+test('prewarm retains unknown counts, new tasks, old index entries and queued edits', async () => {
+    const h = bulkPrewarm();
+    const [unknown, hasTask, previous, queued] = h.ids;
+    h.ctx.__tmTaskIndexStoreCache.docs[previous] = entry(previous);
+    h.ctx.__tmTaskIndexPendingDocs.set(queued, { options: {} });
+    h.ctx.API.getTaskCountsByDocuments = async docs => {
+        const map = new Map(docs.map(id => [id, 0]));
+        map.delete(unknown);
+        map.set(hasTask, 1);
+        return { map };
+    };
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.deepEqual(h.reads, [unknown, hasTask, previous, queued]);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.get(queued).entry, undefined);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.has(hasTask), true);
+});
+
+test('a mutation during the prewarm count keeps the batch queued for a fresh read', async () => {
+    const h = bulkPrewarm();
+    const original = h.ctx.API.getTaskCountsByDocuments;
+    h.ctx.API.getTaskCountsByDocuments = docs => { h.change(h.ids[0]); return original(docs); };
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.equal(h.ctx.__tmTaskIndexPrewarmState.pendingDocIds.size, h.ids.length);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 0);
+    assert.equal(h.timers.size, 1);
+});
+
+test('failed counts fall back to detail reads; failed detail reads cannot enqueue empty entries', async () => {
+    const h = bulkPrewarm();
+    h.ctx.API.getTaskCountsByDocuments = async () => { throw Error('offline'); };
+    h.ctx.API.getTasksByDocuments = async docs => {
+        h.reads.push(...docs);
+        return { tasks: [], readFailure: true };
+    };
+    await h.ctx.__tmRunTaskIndexPrewarm();
+    assert.deepEqual(h.reads, h.ids);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 0);
+    assert.equal(h.timers.size, 0);
+});
+
+function completeReads(h, ...docIds) {
+    return new Map(docIds.map(id => {
+        const doc = h.ctx.state.taskTree.find(d => d.id === id);
+        const taskId = 'task-' + id;
+        doc.blocks = [{ id: taskId, root_id: id, customFieldValues: { project: ['new'] } }];
+        return [id, { doc, ids: new Set([taskId]), readToken: h.ctx.__tmTaskStore.captureRead([id]) }];
+    }));
+}
+
+function leaveScope(h) {
+    h.ctx.state.taskTree = [];
+    h.ctx.state.__tmLoadedDocIdsForTasks = [];
+}
+
+test('a complete read survives unloading without keeping mutable fields or publishing early', async () => {
+    const h = harness();
+    h.ctx.disk.docs[docA] = { ...entry(docA, 'old'), updatedAt: 100 };
+    const reads = completeReads(h, docA);
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA], queryLimit: 5000 }, reads);
+    assert.ok(h.ctx.__tmTaskIndexPendingDocs.get(docA)?.fallback);
+    assert.equal(h.ctx.disk.docs[docA].content, 'old');
+    assert.deepEqual(h.ctx.__tmTaskIndexStoreCache.docs, {});
+    reads.get(docA).doc.blocks[0].customFieldValues.project[0] = 'changed';
+    leaveScope(h);
+    await h.ctx.__tmMergeTaskIndexEntries([entry(docA, 'prewarm')]);
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docB] });
+    await h.flush();
+    assert.equal(h.writes.length, 1);
+    assert.equal(h.ctx.disk.docs[docA].content, 'new');
+    assert.equal(h.ctx.disk.docs[docA].queryLimit, 5000);
+    assert.deepEqual(h.ctx.disk.docs[docA].blocks[0].customFieldValues.project, ['new']);
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 0);
+});
+
+test('only the edited document loses its detached checkpoint and gets a fresh read', async () => {
+    const h = harness();
+    const reads = completeReads(h, docA, docB);
+    reads.get(docB).staged = true;
+    h.change(docB); // publication advances the staged scope revision
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA, docB] }, reads);
+    h.change(docA);
+    leaveScope(h);
+    await h.flush();
+    assert.deepEqual(Object.keys(h.ctx.disk.docs), [docB]);
+    assert.deepEqual(h.rewarm, [docA]);
+});
+
+test('the loaded projection wins and a later ordinary edit cancels a detached fallback', async () => {
+    const h = harness();
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA, docB] }, completeReads(h, docA, docB));
+    h.ctx.state.taskTree[0].content = 'latest';
+    h.change(docA);
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docB] });
+    h.ctx.state.taskTree.pop();
+    h.ctx.state.__tmLoadedDocIdsForTasks = [docA];
+    await h.flush();
+    assert.equal(h.ctx.disk.docs[docA].content, 'latest');
+    assert.equal(h.ctx.disk.docs[docB], undefined);
+});
+
+test('detached entries survive a write failure and never override a newer disk revision', async () => {
+    const h = harness();
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA, docB] }, completeReads(h, docA, docB));
+    leaveScope(h);
+    h.ctx.writeError = true;
+    await h.flush();
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 2);
+    h.ctx.writeError = false;
+    h.ctx.disk.docs[docB] = { ...entry(docB, 'external'), docUpdated: '20261116000000' };
+    h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA, docB], pendingOnly: true });
+    await h.flush();
+    assert.equal(h.ctx.disk.docs[docA].content, 'new');
+    assert.equal(h.ctx.disk.docs[docB].content, 'external');
+    assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 0);
+});
+
+test('incomplete, stale, pending and empty reads never produce an unloaded entry', async () => {
+    for (const reason of ['stale', 'pending', 'watermark', 'incomplete', 'wrong-id', 'oversize', 'empty', 'count', 'unknown-stamp']) {
+        const h = harness();
+        const reads = completeReads(h, docA), proof = reads.get(docA);
+        if (reason === 'stale') h.change(docA);
+        if (reason === 'pending') h.ctx.__tmTaskMutations = { hasPending: () => true };
+        if (reason === 'watermark') h.ctx.__tmTaskHasLocalPatchWatermark = () => true;
+        if (reason === 'incomplete') proof.doc.blocks[0].incomplete = true;
+        if (reason === 'wrong-id') proof.doc.blocks[0].id = 'another';
+        if (reason === 'oversize') h.ctx.__tmEstimateJsonByteSize = () => 100001;
+        if (reason === 'empty') proof.ids.clear();
+        if (reason === 'unknown-stamp') proof.doc.docUpdated = '';
+        h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA], taskCountMap: new Map([[docA, reason === 'count' ? 2 : 1]]) }, reads);
+        assert.ok(!h.ctx.__tmTaskIndexPendingDocs.get(docA)?.fallback, reason);
+        h.ctx.__tmTaskMutations = null;
+        leaveScope(h);
+        await h.flush();
+        assert.equal(h.writes.length, 0, reason);
+    }
 });

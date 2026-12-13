@@ -66,6 +66,16 @@ assert.equal(engine.analyzePatch({ content: 'x' }, { ...baseContext, groupMode: 
     'task-name grouping must depend on content');
 assert.equal(engine.analyzePatch({ completionTime: '2026-08-09' }, { ...baseContext, groupMode: 'time' }).group, true,
     'time grouping must depend on task dates');
+for (const patch of [{ repeatRule: { enabled: false, type: 'none' } }, { repeat_state: { checkinHistory: [] } }]) {
+    assert.equal(engine.analyzePatch(patch, { ...baseContext, groupMode: 'doc' }).projection, false,
+        'updating a repeat display alone must not regroup a document board');
+    for (const mode of ['time', 'quadrant']) {
+        assert.equal(engine.analyzePatch(patch, { ...baseContext, groupMode: mode }).group, true);
+        assert.equal(engine.analyzePatch(patch, { ...baseContext, viewMode: 'kanban', kanbanMode: mode }).group, true);
+    }
+    assert.equal(engine.analyzePatch(patch, { ...baseContext, dateFilterActive: true }).filter, true);
+    assert.equal(engine.analyzePatch(patch, { ...baseContext, rule: { sort: [{ field: 'completionTime' }] } }).sort, true);
+}
 assert.equal(engine.analyzePatch({ h2Id: 'heading-a' }, { ...baseContext, viewMode: 'kanban', kanbanMode: 'heading' }).group, true,
     'heading kanban must depend on heading identity');
 assert.equal(engine.isKanbanTaskVisibleByCompletion({ done: true }, false), false,

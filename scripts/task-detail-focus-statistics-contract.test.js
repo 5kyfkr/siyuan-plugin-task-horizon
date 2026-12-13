@@ -8,7 +8,7 @@ const vm = require('./i18n-vm-fixture');
 const source = fs.readFileSync(
     path.resolve(__dirname, '..', 'src', 'task-horizon', 'main', 'task-runtime', '52-task-detail-runtime.js'),
     'utf8',
-);
+).replace(/\r\n/g, '\n');
 
 const renderStart = source.indexOf('function __tmRenderTaskDetailFocusStats(');
 const renderEnd = source.indexOf('\n\n    async function __tmLoadTaskDetailFocusStats', renderStart);

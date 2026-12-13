@@ -4068,7 +4068,7 @@
         }
 
         function dispatchTaskAttrUpdated(attrHostId, attrKey, value, options = {}) {
-            const key = String(attrKey || '').trim();
+            const key = normalizeTaskHorizonAttrKeyForSave(attrKey);
             const hostId = String(attrHostId || currentBlockId || '').trim();
             const opts = (options && typeof options === 'object') ? options : {};
             const explicitTaskId = String(opts.taskId || opts.resolvedTaskId || '').trim();
@@ -4283,7 +4283,7 @@
             }
             for (const candidateId of uniqIds) {
                 try {
-                    const result = await openRepeat(candidateId);
+                    const result = await openRepeat(candidateId, { allowMountedInactive: true });
                     if (result !== null) return { candidateId, result };
                 } catch (e) {}
             }
@@ -4617,6 +4617,7 @@
                         wait: false,
                         skipInteractionGate: true,
                         renderOptimistic: true,
+                        allowMountedInactive: true,
                         withFilters: true,
                         recordUndo: true,
                         attrTargetId: attrTargetHintId,
@@ -4646,6 +4647,7 @@
                         wait: false,
                         skipInteractionGate: true,
                         renderOptimistic: true,
+                        allowMountedInactive: true,
                         attrTargetId: attrTargetHintId,
                     });
                     const nextValue = value == null ? '' : String(value);
@@ -4666,7 +4668,7 @@
             try {
                 const nextValue = normalizedValue == null ? '' : String(normalizedValue);
                 suppressTaskHorizonMobileTopbarOpen();
-                const apiAttrKey = displayKey || requestedKey || key;
+                const apiAttrKey = isTomatoCountKey ? key : (displayKey || requestedKey || key);
                 const apiResult = await genericApplier(apiTaskId, apiAttrKey, nextValue, {
                     source: 'quickbar-attr',
                     label: String(options?.label || ''),
@@ -4674,6 +4676,7 @@
                     wait: false,
                     skipInteractionGate: true,
                     renderOptimistic: true,
+                    allowMountedInactive: true,
                     withFilters: true,
                     recordUndo: false,
                     attrTargetId: attrTargetHintId,
@@ -4921,6 +4924,7 @@
                         wait: false,
                         skipInteractionGate: true,
                         renderOptimistic: true,
+                        allowMountedInactive: true,
                         silent: true,
                         attrTargetId: attrTargetHintId,
                     });
@@ -6430,7 +6434,7 @@
                 if (!activePropConfig) return;
                 if (activePropConfig.readonly) return;
                 if (attrKey === 'taskCompleteAt' && typeof window.tmEditTaskCompleteAt === 'function') {
-                    window.tmEditTaskCompleteAt(resolveCurrentTaskId() || currentBlockId, propEl);
+                    window.tmEditTaskCompleteAt(resolveCurrentTaskId() || currentBlockId, propEl, { allowMountedInactive: true });
                     return;
                 }
 
@@ -6793,6 +6797,7 @@
                 Promise.resolve(window.tmOpenTaskTimeHub(blockIdAtOpen, anchorEl, {
                     activeField,
                     source: 'quickbar',
+                    allowMountedInactive: true,
                     wait: true,
                     refresh: false,
                     broadcast: false,
@@ -7018,6 +7023,7 @@
                         wait: false,
                         skipInteractionGate: true,
                         renderOptimistic: true,
+                        allowMountedInactive: true,
                         silent: true,
                     });
                 if (result === false) throw new Error(__tmT("quickbar.taskFieldsWereNotWritten"));
@@ -7072,7 +7078,7 @@
                 if (typeof window.tmEditFocusSummaryInline === 'function') {
                     try {
                         closeInputEditor();
-                        window.tmEditFocusSummaryInline(detailId, anchorEl);
+                        window.tmEditFocusSummaryInline(detailId, anchorEl, { allowMountedInactive: true });
                         return;
                     } catch (e) {}
                 }
@@ -8022,7 +8028,7 @@
             }
             updateCurrentTaskContext(blockRef, attrHostId || blockId || String(blockRef.dataset.nodeId || '').trim(), hostBinding);
             if (attrKey === 'taskCompleteAt' && typeof window.tmEditTaskCompleteAt === 'function') {
-                window.tmEditTaskCompleteAt(resolveCurrentTaskId() || blockId, chip);
+                window.tmEditTaskCompleteAt(resolveCurrentTaskId() || blockId, chip, { allowMountedInactive: true });
                 return;
             }
             currentProps = await getTaskCustomProps(currentBlockId, false, { blockEl: blockRef, binding: hostBinding });

@@ -4226,7 +4226,7 @@
   "settings.autoSyncParentStatusFromSubtasks": "子任务状态自动同步父任务",
   "settings.whenEnabledCompletingAllDirectSubtasksCompletesTheParent": "开启后，所有直接子任务都完成时自动完成父任务；任一直接子任务恢复未完成时，父任务也会恢复为未完成。",
   "settings.keepRecurringTasksCheckedInNotesAfterCompletion": "循环任务完成后，在笔记中保持勾选",
-  "settings.whenEnabledThisCompletionStaysCheckedInTheNote": "开启后，本次完成会在笔记中保持勾选；插件仍推进到下一次，并在下一次循环日期当天恢复为未完成。",
+  "settings.whenEnabledThisCompletionStaysCheckedInTheNote": "开启后，插件推进到下一次，笔记保留勾选至下一次循环日。若下一次是今天或已过期，笔记立即恢复未勾选。关闭后，已保留的勾选会在任务加载时解除，完成记录不变。",
   "settings.targetRetention": "目标记忆率",
   "settings.higherValuesScheduleMoreFrequentReviewsIsRecommended": "越高会安排得越频繁，推荐保持 90%。",
   "settings.maximumReviewInterval": "最大复习间隔",

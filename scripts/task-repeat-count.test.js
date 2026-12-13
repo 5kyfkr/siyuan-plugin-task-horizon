@@ -74,8 +74,11 @@ const heldNativeTask = {
 };
 assert.equal(isNativeDoneHeld(heldNativeTask), true);
 assert.equal(getNativeDoneResetDateKey(heldNativeTask), '2026-07-27', 'the next due date owns the reset boundary');
-assert.equal(getNativeDoneResetDateKey({ ...heldNativeTask, startDate: '2026-07-23', completionTime: '' }), '2026-07-24',
-    'without a due date, the start date must be used without resetting during the completion day');
+assert.equal(getNativeDoneResetDateKey({ ...heldNativeTask, startDate: '2026-07-23', completionTime: '' }), '2026-07-23',
+    'a start-only round due today should be immediately actionable');
+assert.equal(getNativeDoneResetDateKey({ ...heldNativeTask, completionTime: '2026-07-21' }), '2026-07-21');
+assert.equal(getNativeDoneResetDateKey({ ...heldNativeTask, startDate: '', completionTime: '' }), '2026-07-24',
+    'legacy undated holds retain the next-day fallback');
 assert.equal(isNativeDoneHeld({ ...heldNativeTask, taskCompleteAt: '2026-07-24T09:00:00.000+08:00' }), false,
     'a stale pending flag must not hide a different completion');
 

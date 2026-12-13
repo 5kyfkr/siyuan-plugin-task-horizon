@@ -7,8 +7,8 @@ const vm = require('node:vm');
 const { performance } = require('node:perf_hooks');
 
 const rootDir = path.resolve(__dirname, '..');
-const detailSource = fs.readFileSync(path.join(rootDir, 'src', 'task-horizon', 'main', 'task-runtime', '52-task-detail-runtime.js'), 'utf8');
-const loaderSource = fs.readFileSync(path.join(rootDir, 'src', 'task-horizon', 'main', 'task-runtime', '53-list-render-and-document-loader.js'), 'utf8');
+const detailSource = fs.readFileSync(path.join(rootDir, 'src', 'task-horizon', 'main', 'task-runtime', '52-task-detail-runtime.js'), 'utf8').replace(/\r\n/g, '\n');
+const loaderSource = fs.readFileSync(path.join(rootDir, 'src', 'task-horizon', 'main', 'task-runtime', '53-list-render-and-document-loader.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const helperStart = detailSource.indexOf('function __tmGetTaskDetailProjectedDirectChildren(');
 const helperEnd = detailSource.indexOf('\n\n    function __tmResolveTaskDetailParentTaskId', helperStart);

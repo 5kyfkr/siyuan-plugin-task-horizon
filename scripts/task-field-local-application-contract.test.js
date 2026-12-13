@@ -12,7 +12,7 @@ const source = fs.readFileSync(
 const mutationRuntimeSource = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'task-horizon', 'main', '32-runtime-state-and-events.js'),
     'utf8',
-);
+).replace(/\r\n/g, '\n');
 
 const segment = (startMarker, endMarker) => {
     const start = source.indexOf(startMarker);

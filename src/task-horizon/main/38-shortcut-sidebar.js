@@ -100,12 +100,15 @@ SOFTWARE.
             thumb.style.height = `${height}px`;
             thumb.style.transform = `translateY(${2 + (viewport.clientHeight - height - 4) * viewport.scrollTop / overflow}px)`;
         }
-        function refresh() {
+        function refresh(options = {}) {
             if (!sidebar) return;
+            const refreshOptions = options && typeof options === 'object' ? options : {};
             rememberCounts();
-            const viewport = q('.tm-shortcut-list', sidebar), top = viewport.scrollTop;
+            const viewport = q('.tm-shortcut-list', sidebar);
+            const top = refreshOptions.scrollTop ?? viewport.scrollTop;
             const activeId = __tmShortcuts.activeId();
-            viewport.innerHTML = __tmShortcuts.items().map(item => {
+            const items = __tmShortcuts.items();
+            const html = items.map(item => {
                 const issues = __tmShortcuts.issues(item), labels = __tmShortcuts.names(item);
                 const path = item.viewId === 'comboBoard'
                     ? [labels.view, labels.comboBoardSet].join(' → ')
@@ -113,11 +116,13 @@ SOFTWARE.
                         ...(item.viewId === 'kanban' ? [labels.kanbanBoardMode] : []), labels.groupMode, labels.rule].join(' → ');
                 return `<div class="tm-shortcut-row ${issues.length ? 'is-invalid' : ''}"><button type="button" class="tm-shortcut-go" data-shortcut-id="${esc(item.id)}" title="${esc(item.name + (issues.length ? __tmT("task.invalid") : '') + '\n' + path)}" aria-label="${esc(item.name + (issues.length ? __tmT("task.invalid2") : ''))}" ${activeId === item.id ? 'aria-current="page"' : ''}>${iconHtml(item.icon)}<span class="tm-shortcut-name">${esc(item.name)}</span>${issues.length ? `<span class="tm-shortcut-invalid">${__tmT("task.invalid3")}</span>` : `<span class="tm-shortcut-count" data-shortcut-count="${esc(item.id)}">${cachedCount(item) ?? ''}</span>`}</button>${button('edit', __tmT("task.edit2", { name: esc(item.name) }), 'dots-three').replace('data-shortcut-action="edit"', `data-shortcut-edit="${esc(item.id)}"`)}</div>`;
             }).join('') || `<div class="tm-shortcut-empty">${__tmT("task.saveFrequentlyUsedDocumentScopesViewsAndRulesHere")}</div>`;
-            viewport.scrollTop = top;
-            applyMode();scrollThumb();scheduleCounts();
+            viewport.innerHTML = html;
+            applyMode(top, refreshOptions.initialWidth);
+            scheduleCounts({ refreshDateFilter: refreshOptions.refreshDateFilter !== false });
         }
-        function scheduleCounts() {
+        function scheduleCounts(options = {}) {
             clearTimeout(countTimer);const generation = ++countGeneration;
+            const refreshDateFilter = options?.refreshDateFilter !== false;
             countTimer = setTimeout(async () => {
                 if (generation !== countGeneration || !sidebar?.isConnected) return;
                 rememberCounts();
@@ -134,7 +139,7 @@ SOFTWARE.
                 const labelCount = q('.tm-shortcut-extension-count', layout);
                 const hovered = items.get(hoverId);
                 if (labelCount && hovered) labelCount.textContent = cachedCount(hovered) ?? '';
-                globalThis.__tmDateFilter?.refresh();
+                if (refreshDateFilter) globalThis.__tmDateFilter?.refresh();
             }, 100);
         }
         function hideName() {
@@ -157,10 +162,10 @@ SOFTWARE.
             extension.setAttribute('aria-label', item.name);
             hoverFrame = requestAnimationFrame(() => { if (extension.isConnected && hoverId === item.id) extension.classList.add('is-visible'); });
         }
-        function applyMode() {
+        function applyMode(listTop = 0, initialWidth = null) {
             if (!layout?.isConnected || !sidebar?.isConnected || !state.modal?.isConnected) return;
             const mode = drawer ? 'drawer' : narrow ? 'hidden' : preferences.mode;
-            const modalDrawer = __tmIsRuntimeMobileClient() || (__tmIsDockHost() && layout.clientWidth < 768);
+            const modalDrawer = __tmIsRuntimeMobileClient() || (__tmIsDockHost() && (initialWidth ?? layout.clientWidth) < 768);
             layout.dataset.shortcutMode = mode;
             layout.dataset.shortcutNarrow = String(narrow);
             layout.dataset.shortcutModal = String(modalDrawer);
@@ -188,6 +193,8 @@ SOFTWARE.
             if (drawer) sidebar.setAttribute('aria-modal', String(modalDrawer));
             else sidebar.removeAttribute('aria-modal');
             globalThis.__tmDateFilter?.mount(sidebar, state.modal, mode, preferences, persistPreferences);
+            // Restore against the final list height, after the date filter and mode are in place.
+            if (listTop > 0) q('.tm-shortcut-list', sidebar).scrollTop = listTop;
             scrollThumb();
         }
         function setMode(mode) {
@@ -299,7 +306,7 @@ SOFTWARE.
                 showHideGuide();
             });
         }
-        function mount(modal) {
+        function mount(modal, { scrollTop = 0, widthHint = 0 } = {}) {
             if (SettingsStore.data.shortcutSidebarEnabled === false) { dispose();return; }
             restorePreferences();
             const content = modal?.querySelector('.tm-main-stage');
@@ -307,7 +314,9 @@ SOFTWARE.
             hideName();clearDrawerHoverTimer();
             observer?.disconnect();
             const parent = content.parentElement;
-            const initialNarrow = parent.clientWidth < 768 || __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
+            // Recheck the final width synchronously in resize() after all layout writes.
+            const initialWidth = widthHint > 0 ? widthHint : parent.clientWidth;
+            const initialNarrow = initialWidth < 768 || __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
             if (narrow !== initialNarrow) { narrow = initialNarrow;closeDrawer(false); }
             layout = document.createElement('div');layout.className = 'tm-shortcut-layout';
             // Set visibility before insertion: measuring the connected layout would
@@ -412,12 +421,21 @@ SOFTWARE.
             extension.onclick = () => { const id = extension.dataset.shortcutExtensionId;hideName();if (id) void __tmShortcuts.open(id); };
             extension.onpointerleave = event => { if (!event.relatedTarget?.closest?.('[data-shortcut-id]')) hideName(); };
             layout.append(extension);
+            // The layout fills the parent. Finish the DOM writes before measuring it,
+            // then correct the mode synchronously if the actual width crosses the breakpoint.
+            refresh({ refreshDateFilter: false, scrollTop, initialWidth });
+            let previousLayoutWidth, previousLayoutHeight;
             const resize = () => {
-                const next = layout.clientWidth < 768 || __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
+                const width = layout.clientWidth, height = layout.clientHeight;
+                const next = width < 768 || __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
+                const sizeChanged = previousLayoutWidth !== undefined && (width !== previousLayoutWidth || height !== previousLayoutHeight);
+                previousLayoutWidth = width;previousLayoutHeight = height;
                 if (narrow !== next) { narrow = next;closeDrawer(false); }
-                applyMode();positionHideGuide();
+                else if (sizeChanged) applyMode();
+                positionHideGuide();
             };
-            observer = new ResizeObserver(resize);observer.observe(layout);resize();refresh();
+            resize();
+            observer = new ResizeObserver(resize);observer.observe(layout);
             if (!narrow && !__tmIsRuntimeMobileClient() && !__tmHostUsesMobileUI() && preferences.mode === 'hidden') queueHideGuide();
         }
         function closePopup() { popupClose?.(); }

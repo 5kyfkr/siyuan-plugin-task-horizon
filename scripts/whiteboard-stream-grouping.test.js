@@ -112,6 +112,7 @@ function renderStream(options = {}) {
     const noHeadingLabel = '无二级标题', todayKey = __tmNormalizeDateOnly(new Date());
     const escSq = (value) => String(value).replace(/'/g, "\\'");
     const allView = true, allTabsLayoutMode = 'stream';
+    const titleStyleBatch = {};
     ${section(whiteboard, "if (allView && allTabsLayoutMode === 'stream')", 'const ensureNodePos =')}
 }
 fixture.render = renderStream;

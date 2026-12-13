@@ -29,7 +29,11 @@ const html = fixture.replace(boot, `
             animations:sidebar.getAnimations().map(animation=>animation.transitionProperty||animation.animationName)};
     };
     const mountSidebar=__tmShortcutSidebar.mount;
-    __tmShortcutSidebar.mount=modal=>{mountSidebar(modal);window.sidebarFrames.push(window.captureSidebar());};
+    window.sidebarWidths=[];
+    __tmShortcutSidebar.mount=(modal,options)=>{
+        window.sidebarWidths.push(options?.widthHint || 0);
+        mountSidebar(modal,options);window.sidebarFrames.push(window.captureSidebar());
+    };
     __tmApplyAppearanceThemeVars();load();applyFilters();render();
 `);
 
@@ -71,6 +75,9 @@ async function run() {
                 }
                 for(let index=0;index<3;index++)shortcutTest.render();
             });
+            const widths = await page.evaluate(() => window.sidebarWidths);
+            assert.equal(widths[0], 0, device.name);
+            assert.ok(widths.slice(-3).every(width => width > 0), device.name + ' ' + JSON.stringify(widths));
             const frames = await page.evaluate(() => window.sidebarFrames);
             assert.ok(frames.length >= 8, device.name + ': capture mount, painted frames and repeated renders');
             for (const frame of frames) {
@@ -84,12 +91,21 @@ async function run() {
                 }
             }
             if (!device.expanded) {
+                // The driver can resume after the 220ms transition has already finished.
+                await page.evaluate(() => {
+                    const sidebar = document.querySelector('.tm-shortcut-sidebar');
+                    window.drawerTransitions = [];
+                    sidebar.addEventListener('transitionrun', event => {
+                        if (event.target === sidebar && !event.pseudoElement) window.drawerTransitions.push(event.propertyName);
+                    });
+                });
                 await page.locator('.tm-shortcut-edge').click();
                 const opening = await page.evaluate(() => window.captureSidebar());
                 assert.equal(opening.mode, 'drawer', device.name + ': the edge button still opens the sidebar');
-                assert.ok(opening.animations.includes('transform'), device.name + ': intentional opening keeps its slide transition');
                 await page.waitForFunction(() => document.querySelector('.tm-shortcut-layout').dataset.shortcutMode === 'drawer'
                     && Number(getComputedStyle(document.querySelector('.tm-shortcut-sidebar')).opacity) === 1);
+                assert.ok(await page.evaluate(() => window.drawerTransitions.includes('transform')),
+                    device.name + ': intentional opening keeps its slide transition');
                 await page.mouse.click(device.width - 12, 200);
                 await page.waitForFunction(() => document.querySelector('.tm-shortcut-layout').dataset.shortcutMode === 'hidden'
                     && Number(getComputedStyle(document.querySelector('.tm-shortcut-sidebar')).opacity) === 0);

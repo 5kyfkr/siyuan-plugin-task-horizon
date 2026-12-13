@@ -8,7 +8,7 @@ const vm = require('./i18n-vm-fixture');
 const source = fs.readFileSync(
     path.resolve(__dirname, '..', 'src', 'task-horizon', 'main', 'task-runtime', '54-recurring-task-runtime.js'),
     'utf8',
-);
+).replace(/\r\n/g, '\n');
 const start = source.indexOf('function __tmPlanFutureRepeatDates');
 const end = source.indexOf('\n    try {\n        const previousBridge', start);
 assert.ok(start >= 0 && end > start, 'follow draft bridge helper must remain extractable');

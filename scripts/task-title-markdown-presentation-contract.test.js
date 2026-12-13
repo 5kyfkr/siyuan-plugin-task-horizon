@@ -63,11 +63,13 @@ const decodeText = (html) => String(html || '')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&');
+let templateCount = 0;
 const context = vm.createContext({
     Map,
     String,
     document: {
         createElement() {
+            templateCount++;
             const content = { textContent: '' };
             return {
                 content,
@@ -99,6 +101,17 @@ vm.runInContext(`
 `, context);
 
 const renderer = context.API;
+assert.equal(renderer.getTaskTitlePresentation('- [ ] Plain title').text, 'Plain title');
+assert.equal(templateCount, 0);
+const rich = '- [ ] **Rich** & more';
+const firstTitle = renderer.getTaskTitlePresentation(rich);
+assert.equal(firstTitle.text, 'Rich & more');
+firstTitle.text = 'caller mutation';
+assert.equal(renderer.getTaskTitlePresentation(rich).text, 'Rich & more');
+assert.equal(templateCount, 1, 'repeated rich titles share the first DOM extraction');
+assert.equal(renderer.getTaskTitlePresentation('- [ ] **Updated**').text, 'Updated');
+assert.equal(renderer.getTaskTitlePresentation('', 'Changed fallback').text, 'Changed fallback');
+assert.equal(templateCount, 2);
 assert.equal(
     renderer.renderTaskContentHtml('- [ ] ## 标题 **粗体**', ''),
     '标题 <strong>粗体</strong>',

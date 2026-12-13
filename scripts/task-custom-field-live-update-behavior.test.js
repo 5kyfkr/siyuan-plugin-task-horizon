@@ -91,7 +91,7 @@ function createHydrationHarness() {
         },
     });
     h.context.state.viewMode = 'list';
-    for (const name of ['__tmNormalizeCustomFieldIdList', '__tmHydrateMissingRuntimeCustomFields', '__tmHydrateVisibleListCustomFields']) {
+    for (const name of ['__tmStableSettingsJsonValue', '__tmNormalizeCustomFieldIdList', '__tmHydrateMissingRuntimeCustomFields', '__tmHydrateVisibleListCustomFields']) {
         vm.runInContext(extract(stores, name), h.context);
     }
     return { ...h, saves };
@@ -146,6 +146,144 @@ test('all tabs reads every custom value across 450 tasks despite the host defaul
     } finally { h.database.close(); }
 });
 
+test('a forced subset does not renew the full-read receipt for other fields', async () => {
+    const h = createAggregateHarness();
+    try {
+        const id = h.tasks[0].id;
+        const read = opts => h.context.__tmQueryCustomFieldAttrRowsByTaskIds([id], opts);
+        await read();
+        h.database.prepare("UPDATE attributes SET value = '' WHERE block_id = ? AND name = 'custom-notes'").run(id);
+        await read({ fieldIds: ['stage'], forceFresh: true });
+        const stage = await read({ fieldIds: ['stage'] });
+        assert.equal(stage.cacheHitCount, 1);
+        assert.deepEqual(clone(stage.valueMapByTaskId.get(id)), { stage: '新阶段' });
+        const notes = await read({ fieldIds: ['notes'] });
+        assert.equal(notes.hostQueryCount, 1);
+        assert.equal(notes.valueMapByTaskId.get(id).notes, '');
+        const all = await read();
+        assert.equal(all.hostQueryCount, 1);
+        assert.equal(all.valueMapByTaskId.get(id).notes, '');
+        assert.equal((await read()).cacheHitCount, 1);
+    } finally { h.database.close(); }
+});
+
+test('an expired or different-version full read cannot cover a new partial read', async () => {
+    for (const reset of ['expire', 'version']) {
+        const h = createAggregateHarness();
+        try {
+            const id = h.tasks[0].id;
+            const read = opts => h.context.__tmQueryCustomFieldAttrRowsByTaskIds([id], opts);
+            await read();
+            if (reset === 'expire') h.context.__tmCustomFieldAttrValueCache.get(id).t -= 21000;
+            else h.context.SettingsStore.data.customFieldDefsVersion = 2;
+            await read({ fieldIds: ['stage'] });
+            const rest = await read({ fieldIds: ['notes'] });
+            assert.equal(rest.hostQueryCount, 1, reset);
+            assert.equal(rest.valueMapByTaskId.get(id).notes, '任务备注 0');
+        } finally { h.database.close(); }
+    }
+});
+
+test('missing field coverage with identical values updates receipts without another projection', async () => {
+    const h = createAggregateHarness();
+    try {
+        let projections = 0;
+        h.context.state.viewMode = 'checklist';
+        Object.assign(h.context, {
+            __tmBuildRuntimeCustomFieldLoadPlan: () => ({ bulkFieldIds: ['stage'] }),
+            __tmProbeCurrentGroupTaskFreshness: async () => ({ status: 'unchanged' }),
+            __tmRecomputeTaskProjection() { projections++; },
+        });
+        vm.runInContext(extract(foundation, '__tmVerifyCachedTaskScope'), h.context);
+        await h.context.__tmVerifyCachedTaskScope();
+        assert.equal(projections, 1);
+        for (const task of h.tasks) task.__tmLoadedCustomFieldIds = [];
+        const repaired = await h.context.__tmVerifyCachedTaskScope();
+        assert.equal(repaired.complete, true);
+        assert.equal(repaired.changed, false);
+        assert.ok(h.tasks.every(task => task.__tmLoadedCustomFieldIds.includes('stage')));
+        assert.equal(projections, 1);
+        assert.equal(h.saves.length, 1);
+    } finally { h.database.close(); }
+});
+
+test('an empty custom field round-trips through a compact snapshot and bulk repair without a visible change', async () => {
+    const h = createAggregateHarness();
+    try {
+        const c = h.context;
+        Object.assign(c, {
+            __tmGetTaskMetaAttrReadKeys: () => [],
+            __tmNormalizeTaskRepeatRule: () => ({}), __tmNormalizeTaskRepeatState: () => ({}),
+            __tmNormalizeTaskRepeatHistory: () => [],
+            __TM_TASK_REPEAT_RULE_ATTR: 'rule', __TM_TASK_REPEAT_STATE_ATTR: 'state', __TM_TASK_REPEAT_HISTORY_ATTR: 'history',
+        });
+        vm.runInContext(stores.slice(stores.indexOf('    function __tmCloneTaskSnapshotValue('),
+            stores.indexOf('    function __tmHydrateTaskSnapshotDocForRuntime(')), c);
+        vm.runInContext(read('09-task-field-schema.js'), c);
+        vm.runInContext(extract(stores, '__tmStableSettingsJsonValue'), c);
+        vm.runInContext(extract(loader, 'buildVerifyTaskFieldSignature'), c);
+        vm.runInContext(extract(foundation, '__tmGetVisibleTaskFingerprint'), c);
+        h.database.exec('DELETE FROM attributes');
+        const task = h.tasks[0];
+        const packed = c.__tmCompactTaskSnapshotTaskForStore(task);
+        assert.equal(packed.customFieldValues, undefined);
+        delete task.customFieldValues;
+        Object.assign(task, c.__tmHydrateTaskSnapshotTaskForRuntime(clone(packed)));
+        c.state.filteredTasks = [task];
+        const before = c.__tmGetVisibleTaskFingerprint();
+        assert.ok(before);
+        const result = await c.__tmHydrateMissingRuntimeCustomFields(['stage'], { tasks: [task] });
+        assert.equal(result.changedTaskCount, 0);
+        assert.deepEqual(clone(task.customFieldValues), {});
+        assert.equal(c.__tmGetVisibleTaskFingerprint(), before);
+        assert.equal(h.saves.length, 0);
+        const rawOnly = { ...task, customFieldValues: undefined, __customFieldRawValues: { stage: 'old' } };
+        assert.notEqual(c.buildVerifyTaskFieldSignature(rawOnly), c.buildVerifyTaskFieldSignature(task));
+        assert.equal(c.buildVerifyTaskFieldSignature({ ...rawOnly, customFieldValues: {} }), c.buildVerifyTaskFieldSignature(task));
+    } finally { h.database.close(); }
+});
+
+test('a stale visible copy is repaired and counted once even when the flat index already has the right values', async () => {
+    const h = createHydrationHarness();
+    h.context.__tmAttachCustomFieldAttrsToTasks = async ([task]) => {
+        task.__customFieldRawValues = { stage: 'new', labels: ['b'] };
+        return { queryComplete: true };
+    };
+    h.mirrors[0].customFieldValues = { labels: ['b'], stage: 'new' };
+    h.mirrors[1].customFieldValues = { stage: 'new', labels: ['b'] };
+    h.mirrors[2].customFieldValues = { stage: 'old' };
+    const result = await h.context.__tmHydrateMissingRuntimeCustomFields(['stage', 'labels']);
+    assert.equal(result.changedTaskCount, 1);
+    assert.deepEqual(clone(h.mirrors[2].customFieldValues), { stage: 'new', labels: ['b'] });
+    assert.equal(h.saves.length, 1);
+    h.mirrors[0].customFieldValues = { labels: ['b'], stage: 'new' };
+    const retry = await h.context.__tmHydrateMissingRuntimeCustomFields(['stage', 'labels'], { forceFresh: true });
+    assert.equal(retry.changedTaskCount, 0, 'key order must not cause another refresh');
+    assert.equal(h.saves.length, 1);
+});
+
+test('invalidated bulk repairs stop after the active SQL chunk and cannot populate the field cache', async () => {
+    for (const change of ['switch', 'write']) {
+        const h = createAggregateHarness();
+        try {
+            const call = h.context.API.call;
+            let current = true;
+            h.context.API.call = async (...args) => {
+                const result = await call(...args);
+                if (change === 'switch') current = false;
+                else h.store.acceptAuthoritative([{ id: h.tasks[0].id, root_id: h.tasks[0].root_id, priority: 'high' }]);
+                return result;
+            };
+            const result = await h.context.__tmHydrateMissingRuntimeCustomFields(['stage'], { isCurrent: () => current });
+            assert.equal(result.queryComplete, false);
+            assert.equal(h.queries.length, 1);
+            assert.equal(h.context.__tmCustomFieldAttrValueCache.size, 0);
+            assert.equal(h.saves.length, 0);
+            assert.ok(h.tasks.every(task => !task.__tmLoadedCustomFieldIds));
+        } finally { h.database.close(); }
+    }
+});
+
 test('all tabs repairs an unchanged but incomplete cached scope without clicking a task row', async () => {
     const h = createAggregateHarness();
     try {
@@ -164,6 +302,27 @@ test('all tabs repairs an unchanged but incomplete cached scope without clicking
         const reads = h.queries.length;
         assert.equal((await h.context.__tmVerifyCachedTaskScope()).changed, false);
         assert.equal(h.queries.length, reads, 'a complete scope must not repeat the bulk read');
+    } finally { h.database.close(); }
+});
+
+test('custom field hydration compares against pre-read values if authoritative acceptance updates live tasks', async () => {
+    const h = createAggregateHarness();
+    try {
+        let invalidations = 0;
+        h.context.__tmInvalidateFilteredTaskDerivedStateCache = () => { invalidations++; };
+        const accept = h.store.acceptAuthoritative;
+        h.store.acceptAuthoritative = (patches, options) => {
+            patches.forEach((patch) => {
+                const task = h.context.state.flatTasks[patch.id];
+                if (task) task.customFieldValues = { ...patch.customFieldValues };
+            });
+            return accept(patches, options);
+        };
+        const result = await h.context.__tmHydrateMissingRuntimeCustomFields(['stage', 'labels', 'notes']);
+        assert.equal(result.changedTaskCount, 450);
+        assert.deepEqual(Array.from(result.changedDocIds).sort(), h.docs.map(doc => doc.id).sort());
+        assert.equal(invalidations, 1);
+        assert.equal(h.saves.length, 1);
     } finally { h.database.close(); }
 });
 
@@ -189,8 +348,8 @@ test(`${scope} all-tabs ${viewMode} repairs cached fields without row clicks`, a
             __tmCollectVisibleListTasks: () => h.tasks,
             __tmNormalizePriorityCustomFieldDelta: () => ({}),
             __tmNormalizeCompactChecklistMetaFields: (values) => values || [],
-            __tmGetTaskCardFieldList: () => [],
-            __tmGetTimelineColumnOrder: () => h.context.SettingsStore.data.columnOrder,
+            __tmGetTaskCardFieldList: () => ['customField:stage', 'customField:labels', 'customField:notes'],
+            __tmGetTimelineColumnOrder: () => ['customField:stage', 'customField:labels', 'customField:notes'],
             __tmProbeCurrentGroupTaskFreshness: async () => ({ status: 'unchanged' }),
             __tmRecomputeTaskProjection() {},
             __tmScheduleRender() {},
@@ -203,7 +362,8 @@ test(`${scope} all-tabs ${viewMode} repairs cached fields without row clicks`, a
         h.context.state.activeDocId = h.docs[0].id;
         h.context.state.__tmCacheFirstPaintNeedsVerify = false;
         h.context.SettingsStore.data.currentGroupId = scope === 'all' ? 'all' : 'project';
-        h.context.SettingsStore.data.columnOrder = ['customField:stage', 'customField:labels', 'customField:notes'];
+        h.context.SettingsStore.data.columnOrder = viewMode === 'list' ? ['customField:stage', 'customField:labels', 'customField:notes'] : [];
+        h.context.SettingsStore.data.desktopChecklistCompactMetaFields = ['customField:stage', 'customField:labels'];
         h.context.state.modal = new Element();
         vm.runInContext(read('09-task-field-schema.js'), h.context);
         vm.runInContext(extract(stores, '__tmStableSettingsJsonValue'), h.context);
@@ -261,6 +421,56 @@ test('document group snapshot verification repairs custom fields even when all d
         while (work.length) await work.shift()();
         assert.equal(h.tasks.filter((task) => h.store.getProjected(task.id).customFieldValues.stage === 'new').length, 450);
         assert.equal(repaints, 1);
+    } finally { h.database.close(); }
+});
+
+test('switch verification checkpoints only repaired index documents and never a failed or superseded read', async () => {
+    const h = createAggregateHarness();
+    try {
+        const work = [];
+        const writes = [];
+        const fresh = new Map(h.docs.map(doc => [doc.id, { exists: true, taskCount: doc.tasks.length }]));
+        Object.assign(h.context, {
+            setTimeout: run => work.push(run), clearTimeout() {}, __tmScheduleIdleTask: run => work.push(run),
+            __tmGetBackgroundRefreshGateMeta: () => ({ allowRun: true }),
+            __tmSyncRemoteDocGroupSettingsIfNeeded: async () => false,
+            __tmProbeCurrentGroupTaskFreshness: async () => ({ status: 'unchanged', docFreshnessMap: fresh }),
+            __tmBuildRuntimeCustomFieldLoadPlan: () => ({ bulkFieldIds: ['stage'], deferredListFieldIds: [] }),
+            __tmRecomputeTaskProjection() {}, recalcStats() {}, __tmRenderPreservingCalendarSideDock() {},
+            __tmSchedulePersistTaskIndex: opts => writes.push(opts),
+        });
+        h.context.state.activeDocId = 'all';
+        h.context.state.viewMode = 'kanban';
+        h.context.SettingsStore.data.currentGroupId = 'project';
+        for (const name of ['__tmVerifyCachedTaskScope', '__tmScheduleDocGroupSwitchVerifyAfterFirstPaint']) {
+            vm.runInContext(extract(foundation, name), h.context);
+        }
+        // One document has an older index with missing values. The other two already display the right stage.
+        for (const task of h.tasks) {
+            if (task.root_id !== h.docs[1].id) task.customFieldValues = { stage: 'new' };
+        }
+        const run = async () => {
+            h.context.__tmScheduleDocGroupSwitchVerifyAfterFirstPaint({ persistVerifiedIndex: true });
+            while (work.length) await work.shift()();
+        };
+        const attach = h.context.__tmAttachCustomFieldAttrsToTasks;
+        h.context.__tmAttachCustomFieldAttrsToTasks = async () => ({ queryComplete: false });
+        await run();
+        assert.equal(writes.length, 0);
+        h.context.__tmAttachCustomFieldAttrsToTasks = async (...args) => {
+            const result = await attach(...args);
+            h.context.state.openToken++;
+            return result;
+        };
+        await run();
+        assert.equal(writes.length, 0);
+        h.context.__tmAttachCustomFieldAttrsToTasks = attach;
+        await run();
+        assert.equal(writes.length, 1);
+        assert.deepEqual(Array.from(writes[0].docIds), [h.docs[1].id]);
+        assert.equal(writes[0].taskCountMap.get(h.docs[1].id), 150);
+        await run();
+        assert.equal(writes.length, 1, 'unchanged fields must not trigger another index save');
     } finally { h.database.close(); }
 });
 

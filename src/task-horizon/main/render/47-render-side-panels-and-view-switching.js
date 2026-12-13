@@ -511,7 +511,7 @@
             };
             return;
         }
-        if (mode === 'kanban') {
+        if (mode === 'kanban' || mode === 'comboBoard') {
             const body = modal.querySelector('.tm-body.tm-body--kanban');
             const cols = {};
             modal.querySelectorAll('.tm-kanban-col').forEach((col) => {
@@ -519,7 +519,7 @@
                 const colBody = col.querySelector?.('.tm-kanban-col-body');
                 if (key && colBody instanceof HTMLElement) cols[key] = Number(colBody.scrollTop) || 0;
             });
-            state.viewScroll.kanban = { left: Number(body?.scrollLeft) || 0, cols };
+            state.viewScroll[mode] = { groupId: body?.dataset?.tmBoardGroup || '', left: Number(body?.scrollLeft) || 0, cols };
             return;
         }
         if (mode === 'calendar') {
@@ -567,8 +567,8 @@
                 }
                 return;
             }
-            if (mode === 'kanban') {
-                const saved = state.viewScroll?.kanban || {};
+            if (mode === 'kanban' || mode === 'comboBoard') {
+                const saved = __tmGetKanbanGroupScroll(mode);
                 const body = modal.querySelector('.tm-body.tm-body--kanban');
                 if (body instanceof HTMLElement) body.scrollLeft = Number(saved.left) || 0;
                 const cols = saved.cols && typeof saved.cols === 'object' ? saved.cols : {};

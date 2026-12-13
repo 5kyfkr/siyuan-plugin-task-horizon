@@ -60,6 +60,93 @@ test('outdent stays at root while sibling order is still awaiting SQL confirmati
     assert.equal(confirmed[1].parent_list_parent_id, 'doc', 'confirmed SQL ancestry is kept intact');
 });
 
+test('mobile first-paint batches yield only when busy and stop on a group switch', async () => {
+    const loader = read('task-runtime/53c-document-loader-runtime.js');
+    const run = 'async function normalize() {\n'
+        + between(loader, 'const sliceNow =', 'const task = normalizeTasks[taskIndex];')
+        + 'visit(taskIndex); } }';
+    for (const sourceLabel of ['openManager', 'mobile-startup-auto-open']) {
+        let visited = 0, pauses = 0, now = 0, current = true;
+        const context = vm.createContext({
+            sourceLabel, options: {}, loadBudget: { enabled: true }, res: { tasks: new Array(1024) },
+            __tmRuntimeHost: { getInfo: () => ({ runtimeMobileClient: true }) },
+            performance: { now: () => now }, isTokenCurrent: () => current,
+            visit: () => { visited++; },
+            yieldToBrowser: async () => { pauses++; current = false; },
+        });
+        vm.runInContext(between(loader, 'const isManagerOpenSource =', 'const isSwitchDocGroupLoad =') + run, context);
+        await context.normalize();
+        assert.equal(visited, 1024);
+        assert.equal(pauses, 0);
+        visited = 0;
+        context.visit = () => { visited++; now++; };
+        await context.normalize();
+        assert.equal(pauses, 1);
+        assert.equal(visited, 16, 'a superseded load must not process another batch');
+    }
+});
+
+test('mobile opens and group switches share parent-link time slices without changing ancestry or fallback reads', async () => {
+    const runtime = between(read('10-stores-rules-and-cache.js'),
+        'async function __tmMapReadLimited(', 'function __tmInvalidateTasksQueryCacheByDocId(')
+        + between(read('40-render-runtime.js'), 'async function __tmResolveDocTaskParentLinks(', 'function __tmIsOtherBlockTabId(')
+        + 'async function run() {\n'
+        + between(read('task-runtime/53c-document-loader-runtime.js'), 'const mobileManagerLoad =', 'const isSwitchDocGroupLoad =')
+        + between(read('task-runtime/53c-document-loader-runtime.js'), 'const sliceNow =', 'const normalizeTasks =')
+        + between(read('task-runtime/53c-document-loader-runtime.js'),
+            'const rootTasksByDoc = new Map();', "if (abortSnapshotCacheVerifyIfContextChanged('after-parent-link'))")
+        + 'return { tree: [...rootTasksByDoc] }; }';
+    const compare = async (isSwitchDocGroupLoad, step, mobile = false, budget = false) => {
+        let now = 0;
+        let pauses = 0;
+        let inflight = 0;
+        let peak = 0;
+        const queries = [];
+        const tasksByDoc = new Map(['a', 'b', 'c'].map(doc => [doc, Array.from({ length: 1035 }, (_, i) => ({
+            id: `${doc}-${i}`, root_id: doc, parent_id: i % 3 === 1 ? `${doc}-${i - 1}` : i % 3 === 2 ? `${doc}-list` : '',
+        }))]));
+        const setTimeout = resolve => {
+            pauses += 1;
+            peak = Math.max(peak, ++inflight);
+            setImmediate(() => { inflight -= 1; now += 4; resolve(); });
+        };
+        const context = vm.createContext({
+            Map, Set, tasksByDoc, allDocIds: ['a', 'b', 'c', 'empty'], isSwitchDocGroupLoad,
+            isManagerOpenSource: !isSwitchDocGroupLoad, __tmIsRuntimeMobileClient: () => mobile,
+            isTokenCurrent: () => true, loadBudget: { enabled: budget },
+            setTimeout, yieldToBrowser: () => new Promise(setTimeout), performance: { now: () => (now += step) },
+            parentLookupDepthOption: 2, __tmNormalizeTaskParentLookupDepth: depth => depth,
+            API: { getBlocksByIds: async ids => {
+                queries.push(...ids);
+                return ids.map(id => ({ id, parent_id: `${id[0]}-${id.endsWith('list') ? 'wrapper' : '0'}` }));
+            } },
+        });
+        vm.runInContext(runtime, context);
+        const { tree } = await context.run();
+        return { tree: JSON.stringify(tree), queries: queries.sort(), pauses, peak };
+    };
+    const fixed = await compare(false, 0);
+    const fast = await compare(true, 0);
+    const busy = await compare(true, 1);
+    assert.equal(fixed.queries.length, 6);
+    const tree = JSON.parse(fixed.tree);
+    assert.equal(tree[0][1][0].children[1].id, 'a-2', 'two-hop lookup must attach the task to its ancestor');
+    assert.deepEqual(tree.at(-1), ['empty', []]);
+    const cold = await compare(false, 0, true);
+    const sequential = await compare(false, 0, true, true);
+    const sequentialBusy = await compare(false, 1, true, true);
+    for (const result of [fast, busy, cold, sequential, sequentialBusy]) {
+        assert.equal(result.tree, fixed.tree);
+        assert.deepEqual(result.queries, fixed.queries);
+    }
+    assert.equal(cold.pauses, 0);
+    assert.equal(sequential.pauses, 0, 'empty documents and fast batches need no individual timer');
+    assert.ok(sequentialBusy.pauses > 0 && sequentialBusy.pauses < fixed.pauses);
+    assert.equal(fast.pauses, 0, 'small slices must not force a timer every 64 rows');
+    assert.equal(busy.peak, 1, 'workers must wait for the same browser turn');
+    assert.ok(busy.pauses > 0 && busy.pauses < fixed.pauses);
+});
+
 test('queued and optimistic moves reset all aliases before a document refresh', () => {
     const context = vm.createContext({
         state: { allDocuments: [] },

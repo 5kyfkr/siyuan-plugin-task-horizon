@@ -12,7 +12,8 @@ const scene = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/41-r
 const workbench = fs.readFileSync(path.join(root, 'src/ai/agent-workbench.js'), 'utf8');
 const styles = fs.readFileSync(path.join(root, 'src/ai/agent-workbench.css'), 'utf8');
 
-assert.match(menuControls, /renderCommand\('AI 工作台', 'bot', 'tmToggleAiSidebar\(\)',/, 'desktop and mobile menus must expose AI 工作台 as a command button');
+assert.match(menuControls, /renderCommand\('AI 工作台', 'bot', 'menu-ai',/, 'desktop and mobile menus must expose AI 工作台 as a command button');
+assert.match(menuControls, /'menu-ai': closeMenuAfter\(\(\) => window\.tmToggleAiSidebar\(\)\)/, 'the workbench command must toggle the AI sidebar and close the menu');
 assert.doesNotMatch(menuControls, /renderToggle\('AI 对话'|renderToggle\('AI 工作台'/, 'AI 工作台 must not be rendered as a preference switch');
 assert.match(render, /class="tm-main-stage[\s\S]*\(isMobile \|\| isDockHost\) && state\.aiMobilePanelOpen[\s\S]*id="tmAiMobileSidebarPanel"[\s\S]*<\/div>[\s\S]*showMobileBottomViewBar/, 'mobile and Dock AI panels must stay inside the main stage below the top and document tabs');
 assert.match(render, /\.tm-ai-mobile-shell\s*\{[\s\S]*position: absolute;[\s\S]*inset: 0;/, 'mobile and Dock AI panels must fill the entire main stage');

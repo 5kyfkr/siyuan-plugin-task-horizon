@@ -42,10 +42,17 @@ const functions = ['__tmEstimateJsonByteSize', '__tmParseUpdatedAtNumber', '__tm
     '__tmValidateTaskSnapshotForScope', '__tmLoadTaskSnapshotForScope', '__tmBuildTaskSnapshotPersistSignature',
     '__tmTaskSnapshotStoreNeedsCompaction', '__tmWithDerivedCacheWriteLock',
     '__tmWithTaskSnapshotWriteLock', '__tmSchedulePersistTaskSnapshot', '__tmLoadTaskSnapshotStore',
-    '__tmFetchTaskSnapshotDocEntryForCreatedTask'];
+    '__tmRestoreTaskIndexInstances', '__tmFetchTaskSnapshotDocEntryForCreatedTask'];
 vm.runInContext(helpers + functions.map(extract).join('\n'), context);
 
 async function main() {
+    const nested = { __tmPendingInserted: true, __tmLoadedCustomFieldIds: ['project'],
+        children: [{ customFieldValues: { project: ['alpha'] }, __tmTaskDetailPendingSave: true }] };
+    nested.children[0].parent = nested;
+    const copied = context.__tmCloneTaskSnapshotValue(nested);
+    assert.deepEqual(clone(copied), { __tmLoadedCustomFieldIds: ['project'], children: [{ customFieldValues: { project: ['alpha'] } }] });
+    copied.children[0].customFieldValues.project.push('beta');
+    assert.deepEqual(nested.children[0].customFieldValues.project, ['alpha']);
     const fieldValues = {
         content: '任务正文', markdown: '* [X] 任务正文', done: true, priority: 'high', customStatus: 'doing',
         startDate: '2026-09-11', completionTime: '2026-09-12', customTime: '2026-09-13',
@@ -128,6 +135,18 @@ async function main() {
         taskTree: [document], otherBlocks: [{ id: '20260905000000-0000003', content: '辅助块' }],
     };
     const legacyBefore = clone(legacy);
+    vm.runInContext(extract('__tmRestoreTaskSnapshotIntoState'), context);
+    context.__tmMergeLocalTaskPatchIntoTaskTree = () => {};
+    const legacyTree = { groupId: legacy.groupId, taskTree: legacy.taskTree };
+    const restoreLegacy = (docId, expected) => context.__tmRestoreTaskSnapshotIntoState(legacyTree, {
+        groupId: legacy.groupId, docIds: [docId], consumeMaterialized: true,
+        taskCountMap: new Map([[docId, expected]]),
+    });
+    assert.equal(restoreLegacy('20260905000000-0000099', 1), null, 'reject a mismatched tree without a scope list');
+    assert.equal(restoreLegacy(document.id, 2), null, 'apply task coverage to inferred document IDs');
+    assert.equal(restoreLegacy(document.id, 1).reusedDocCount, 0, 'legacy trees still need a private copy');
+    assert.deepEqual(clone(context.state.__tmLoadedDocIdsForTasks), [document.id]);
+    assert.notEqual(context.state.taskTree[0], document);
     const packed = context.__tmBuildTaskSnapshotStore(legacy);
     assert.equal(packed.order.length, 1);
     assert.equal(packed.snapshots[legacy.scopeKey].taskTree, undefined);
@@ -161,9 +180,26 @@ async function main() {
     assert.equal(Object.keys(restored.docs).length, 1);
     assert.deepEqual(clone(packed), packedBefore);
 
+    context.__tmTaskSnapshotPendingDocSaves = new Map();
     context.__tmTaskSnapshotStoreCache = restored;
     const scope = await context.__tmLoadTaskSnapshotForScope({ cachedOnly: true, docIds: [document.id], groupId: 'group-0' });
     assert.ok(scope);
+    const otherScope = 'group-0|20261111000000-aaaaaaa';
+    const selection = {};
+    restored.snapshots[otherScope] = { updatedAt: Date.now() + 5000 };
+    const exact = await context.__tmLoadTaskSnapshotForScope({ cachedOnly: true, docIds: [document.id], groupId: 'group-0', groupSelection: selection });
+    assert.equal(exact.scopeKey, scope.scopeKey);
+    assert.equal(selection.needsFreshness, true, 'a different newer scope must flag the exact candidate for live verification');
+    delete restored.snapshots[otherScope];
+    const repairSelection = {};
+    const repairCandidate = await context.__tmLoadTaskSnapshotForScope({ cachedOnly: true, docIds: [document.id], groupId: 'group-0',
+        allowIncrementalDocRepair: true, groupSelection: repairSelection });
+    assert.ok(repairCandidate);
+    assert.equal(repairSelection.needsFreshness, true, 'checklist repair must validate even when no newer sibling scope exists');
+    assert.equal(repairSelection.repairBase, restored.snapshots[repairCandidate.scopeKey]);
+    const miss = await context.__tmLoadTaskSnapshotForScope({ cachedOnly: true, docIds: ['20261111000000-aaaaaaa'], groupId: 'group-0', groupSelection: selection });
+    assert.equal(miss, null);
+    assert.equal(selection.needsFreshness, false);
     assert.equal(scope.taskTree[0].tasks[0].priority, 'high');
     assert.equal(scope.taskTree[0].tasks[0].start_date, '2026-09-05');
     scope.taskTree[0].tasks[0].content = 'local edit';
@@ -194,6 +230,7 @@ async function main() {
     assert.ok(originalEstimate(bounded) <= 1400, 'UTF-8 encoded store size must respect the total byte budget');
     assert.ok(bounded.order.length > 0 && bounded.order.length < 20);
     context.__TM_TASK_SNAPSHOT_MAX_BYTES = 20 * 1024 * 1024;
+    exerciseGroupRetention(legacy, now);
     context.__TM_TASK_SNAPSHOT_MAX_SINGLE_BYTES = 700;
     const oversized = clone(legacy);
     oversized.taskTree[0].tasks[0].content = '大'.repeat(2000);
@@ -220,6 +257,44 @@ async function main() {
     await exerciseDocumentReadFailures(legacy.taskTree[0].id);
     await exerciseLoadCost(legacy);
     console.log('task snapshot pool behavioral tests passed');
+}
+
+function exerciseGroupRetention(legacy, now) {
+    const make = (groupId, n, age) => {
+        const docId = `20260905000000-000000${n}`;
+        const snapshot = clone(legacy);
+        snapshot.taskTree[0].id = docId;
+        snapshot.taskTree[0].tasks[0].content = `doc${n}`.repeat(300);
+        return { ...snapshot, groupId, activeDocId: 'all', preserve: groupId !== 'all',
+            docIds: [docId], scopeKey: context.__tmBuildTaskSnapshotScopeKey([docId], groupId),
+            createdAt: now - age, updatedAt: now - age };
+    };
+    const first = make('group-a', 1, 1);
+    const second = make('group-b', 2, 4);
+    const all = make('all', 3, 0);
+    const extra = [make('group-a', 4, 2), make('group-a', 5, 3), make('all', 6, 5)];
+    const pack = (...snapshots) => context.__tmBuildTaskSnapshotStore({ snapshots });
+    const required = pack(first, second, all);
+    const full = pack(...extra, first, second, all);
+    const before = clone(full);
+    assert.equal(full.order.length, 6, 'spare capacity must still keep alternate view scopes');
+    const originalLimit = context.__TM_TASK_SNAPSHOT_MAX_BYTES;
+    context.__TM_TASK_SNAPSHOT_MAX_BYTES = context.__tmEstimateJsonByteSize(required) + 128;
+    const bounded = context.__tmBuildTaskSnapshotStore(full);
+    assert.deepEqual(Array.from(bounded.order), [first.scopeKey, second.scopeKey, all.scopeKey],
+        'keep one scope per group including all before extra scopes of the same group');
+    assert.deepEqual(clone(context.__tmBuildTaskSnapshotStore(clone(bounded))), clone(bounded));
+    assert.deepEqual(clone(full), before, 'retention must not mutate the previous store');
+    const expired = make('all', 7, 4 * 86400000);
+    expired.updatedAt = now + 1;
+    const broken = { ...make('all', 8, -2), taskTree: null, docDataKeys: ['missing'] };
+    const tab = { ...make('all', 9, -3), activeDocId: first.docIds[0] };
+    assert.ok(pack(expired, broken, tab, first, second, all).snapshots[all.scopeKey],
+        'expired, broken or single-tab records must not take priority over all documents');
+    context.__TM_TASK_SNAPSHOT_MAX_BYTES = context.__tmEstimateJsonByteSize(pack(first, second)) + 128;
+    const tiny = context.__tmBuildTaskSnapshotStore(full);
+    assert.deepEqual(Array.from(tiny.order), [first.scopeKey, second.scopeKey]);
+    context.__TM_TASK_SNAPSHOT_MAX_BYTES = originalLimit;
 }
 
 async function exerciseDocumentReadFailures(docId) {
@@ -283,12 +358,18 @@ function exerciseDeletedDocumentPatches(legacy) {
     for (const record of Object.values(empty.store.snapshots)) {
         assert.equal(context.__tmMaterializeTaskSnapshotRecord(record, empty.store).taskTree[0].tasks.length, 0);
     }
-    assert.equal(context.__tmPatchTaskSnapshotDocuments(packed, [{ ...afterDelete, docUpdated: '20261023115959' }], options).stale,
-        true, 'an older document revision must still be rejected');
+    const older = context.__tmPatchTaskSnapshotDocuments(packed, [{ ...afterDelete, docUpdated: '20261023115959' }], options);
+    assert.equal(older.stale, true, 'an older document revision must still be rejected');
+    assert.equal(older.staleReason, 'doc-revision-newer');
+    assert.equal(older.conflictScope, 'current');
+    const missing = context.__tmPatchTaskSnapshotDocuments(packed, [{ ...afterDelete, updated: '', docUpdated: '' }], options);
+    assert.equal(missing.staleReason, 'doc-revision-missing');
     const concurrent = clone(packed);
     concurrent.snapshots[scope.scopeKey].updatedAt = options.readStartedAt + 1000;
-    assert.equal(context.__tmPatchTaskSnapshotDocuments(concurrent, [afterDelete], options).stale,
-        true, 'a snapshot written after the read started must still be rejected');
+    const newer = context.__tmPatchTaskSnapshotDocuments(concurrent, [afterDelete], options);
+    assert.equal(newer.stale, true, 'a snapshot written after the read started must still be rejected');
+    assert.equal(newer.staleReason, 'record-updated-during-read');
+    assert.equal(newer.conflictScope, 'current');
     assert.deepEqual(clone(packed), original, 'deletion patches must not mutate the source store');
 }
 
@@ -418,6 +499,109 @@ async function exerciseDocumentPatches(legacy) {
     assert.equal(latest.taskTree[0].tasks[0].done, true);
     assert.equal(latest.taskTree[1].name, 'arrived during write');
     assert.equal(context.__tmTaskSnapshotPendingDocSaves.size, 0);
+    const shared = disk.snapshots[differentScope];
+    const sharedKey = shared.docDataKeys[0];
+    disk.docs.newer = { ...disk.docs[sharedKey], docUpdated: '20260907000000' };
+    shared.docDataKeys[0] = 'newer';
+    firstDoc.docUpdated = '20260906000000';
+    const beforeConflict = clone(disk);
+    const previousWrites = writes;
+    schedule([firstDoc.id]);
+    await flush();
+    assert.equal(writes, previousWrites, 'one newer shared scope must block the entire patch');
+    assert.deepEqual(disk, beforeConflict);
+    assert.equal(context.__tmTaskSnapshotPendingDocSaves.size, 1);
+
+    const diskStamp = '20261212120010';
+    const liveStamp = '20261212120000';
+    disk = clone(context.__tmBuildTaskSnapshotStore({ ...current, taskTree: [
+        { ...firstDoc, updated: diskStamp, docUpdated: diskStamp }, secondDoc,
+    ] }));
+    Object.assign(firstDoc, { updated: liveStamp, docUpdated: liveStamp, name: 'verified' });
+    const repairBase = clone(disk.snapshots[current.scopeKey]);
+    const repair = () => context.__tmSchedulePersistTaskSnapshot({ changedDocIds: [firstDoc.id],
+        repairedDocIds: [firstDoc.id], repairBase, mergeLocalPatchesBeforeSave: false });
+    let revision = 0;
+    let probes = 0;
+    let onProbe;
+    context.__tmTaskStore = { captureRead: () => ({ revision }), isReadCurrent: token => token.revision === revision };
+    context.__tmFlushSqlTransactionsSafe = async () => true;
+    context.__tmProbeCurrentGroupTaskFreshness = async ({ docIds: ids, taskTree }) => {
+        probes++;
+        assert.deepEqual(clone(ids), [firstDoc.id]);
+        assert.equal(taskTree[0], firstDoc);
+        const meta = { status: 'unchanged', docFreshnessMap: new Map([[firstDoc.id, { exists: true, docUpdated: liveStamp }]]) };
+        onProbe?.(meta);
+        return meta;
+    };
+    const expectBlocked = async (expected, hook) => {
+        onProbe = hook;
+        repair();
+        await flush();
+        onProbe = null;
+        assert.equal(writes, previousWrites, expected);
+        assert.equal(context.__tmTaskSnapshotPendingDocSaves.size, 1);
+    };
+    schedule([firstDoc.id]);
+    await flush();
+    assert.equal(probes, 0, 'an ordinary checkpoint must not authorize revision rollback');
+    context.__tmFlushSqlTransactionsSafe = async () => false;
+    await expectBlocked('flush-failed');
+    context.__tmFlushSqlTransactionsSafe = async () => true;
+    await expectBlocked('changed', meta => { meta.status = 'changed'; });
+    await expectBlocked('unavailable', meta => { meta.readFailure = true; });
+    await expectBlocked('revision-mismatch', meta => { meta.docFreshnessMap.get(firstDoc.id).docUpdated = diskStamp; });
+    await expectBlocked('superseded', () => { revision++; });
+    await expectBlocked('superseded', () => { context.state.__tmDocumentLoadGeneration = 1; });
+    await expectBlocked('base-changed', () => { disk.snapshots[current.scopeKey].updatedAt--; });
+    disk.snapshots[current.scopeKey] = clone(repairBase);
+    await expectBlocked('base-changed', () => { disk.snapshots[current.scopeKey].docDataKeys[0] = 'replaced'; });
+    disk.snapshots[current.scopeKey] = clone(repairBase);
+    disk.snapshots[differentScope] = { ...clone(repairBase), groupId: 'group-1', scopeKey: differentScope };
+    const sharedBase = clone(disk.snapshots[differentScope]);
+    const sharedDoc = clone(disk.docs[sharedBase.docDataKeys[0]]);
+    await expectBlocked('unchanged', () => { disk.snapshots[differentScope].updatedAt = Date.now() + 1000; });
+    disk.snapshots[differentScope] = clone(sharedBase);
+    await expectBlocked('unchanged', () => { disk.docs[sharedBase.docDataKeys[0]].name = 'corrupt'; });
+    disk.docs[sharedBase.docDataKeys[0]] = clone(sharedDoc);
+    const countBefore = probes;
+    repair();
+    schedule([firstDoc.id]);
+    await flush();
+    assert.equal(probes, countBefore, 'an intervening normal edit must drop repair authorization');
+    assert.equal(writes, previousWrites);
+    repair();
+    context.__tmSchedulePersistTaskSnapshot({ changedDocIds: [firstDoc.id], repairBase, sessionHit: true, mergeLocalPatchesBeforeSave: false });
+    await flush();
+    const deferredBase = { ...sharedBase, sharedRecheckDocIds: [firstDoc.id] };
+    assert.deepEqual(disk.snapshots[differentScope], deferredBase, 'only a recheck marker may change in a conflicting scope');
+    assert.deepEqual(disk.docs[sharedBase.docDataKeys[0]], sharedDoc);
+    assert.equal(writes, previousWrites + 1);
+    assert.equal(context.__tmTaskSnapshotPendingDocSaves.size, 0);
+    const restored = context.__tmMaterializeTaskSnapshotRecord(disk.snapshots[current.scopeKey], disk);
+    assert.equal(restored.taskTree[0].docUpdated, liveStamp);
+    assert.equal(restored.taskTree[0].name, 'verified');
+    const selection = {};
+    assert.ok(await context.__tmLoadTaskSnapshotForScope({ cachedOnly: true, kanbanSwitch: true,
+        groupId: 'group-1', docIds, groupSelection: selection }));
+    assert.equal(selection.sharedRecheckDocCount, 1);
+    assert.equal(selection.needsFreshness, true, 'a deferred group needs live verification before reuse');
+    firstDoc.name = 'shared conflict only';
+    context.__tmSchedulePersistTaskSnapshot({ changedDocIds: [firstDoc.id], repairedDocIds: [firstDoc.id],
+        repairBase: clone(disk.snapshots[current.scopeKey]), mergeLocalPatchesBeforeSave: false });
+    await flush();
+    assert.deepEqual(disk.snapshots[differentScope], deferredBase);
+    assert.equal(disk.docs[disk.snapshots[current.scopeKey].docDataKeys[0]].name, firstDoc.name);
+    const unrelated = context.__tmPatchTaskSnapshotDocuments(disk, [{ ...secondDoc, name: 'other edit' }], options);
+    const later = context.__tmBuildTaskSnapshotStore(unrelated.store);
+    assert.deepEqual(clone(later.snapshots[differentScope].sharedRecheckDocIds), [firstDoc.id]);
+    const resolved = context.__tmPatchTaskSnapshotDocuments(later, [{ ...firstDoc, updated: diskStamp, docUpdated: diskStamp }], options);
+    assert.equal(resolved.store.snapshots[differentScope].sharedRecheckDocIds, undefined, 'a new revision of the conflicting document clears the marker');
+    delete disk.snapshots[differentScope];
+    schedule([firstDoc.id]);
+    await flush();
+    assert.equal(probes, countBefore + 2);
+    assert.equal(writes, previousWrites + 2, 'reconciled documents must not need repeated writes');
     console.log('incremental snapshot: 20 scopes, changed document packs=1, merged multi-document save=1');
 }
 

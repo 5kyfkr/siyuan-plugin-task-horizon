@@ -378,6 +378,7 @@
         viewWindowJob.batchSize = batchSize;
         viewWindowJob.initialBatchSize = __TM_KANBAN_PROGRESSIVE_BATCH_SIZE;
         viewWindowJob.columns = [];
+        viewWindowJob.openToken = state.openToken;
         viewWindowJob.viewportTimer = 0;
         viewWindowJob.viewportObserver = null;
         viewWindowJob.viewportListeners = [];
@@ -415,13 +416,41 @@
         return __tmScheduleKanbanProgressiveViewportCheck(job, 0);
     }
 
-    function __tmCreateKanbanInitialColumnWindow(columnWidth, collapsedWidth = 56) {
+    // A custom-field receipt advances the store even when every live value was
+    // identical. Only acknowledge that one revision on the same projection.
+    function __tmResumeKanbanAfterFieldReceipt(job) {
+        if (!['kanban', 'comboBoard'].includes(job.mode) || state.viewMode !== job.mode
+            || state.openToken !== job.openToken || !__tmIsViewWindowJobCurrent(job)) return;
+        const revision = __tmGetViewWindowRevisionToken();
+        if (job.projectionGeneration !== revision.projectionGeneration
+            || job.taskStoreRevision + 1 !== revision.taskStoreRevision) return;
+        job.taskStoreRevision = revision.taskStoreRevision;
+        __tmScheduleKanbanProgressiveViewportCheck(job);
+    }
+
+    function __tmGetKanbanGroupScroll(mode, body = null) {
+        const group = String(SettingsStore.data.currentGroupId || 'all');
+        const saved = state.viewScroll?.[mode];
+        // During a group switch the old board is still mounted while the new HTML is built.
+        if (body && (!body.dataset?.tmBoardGroup || body.dataset.tmBoardGroup === group)
+            && (body.classList?.contains('tm-body--custom-board') === (mode === 'comboBoard'))) {
+            return { left: body.scrollLeft };
+        }
+        return saved && (!saved.groupId || saved.groupId === group) ? saved : {};
+    }
+
+    function __tmCreateKanbanInitialColumnWindow(columnWidth, collapsedWidth = 56, columnKeys = [], collapsedKeys = null) {
         const modal = state?.modal;
         const body = modal?.querySelector?.('.tm-body--kanban');
         const stage = modal?.querySelector?.('.tm-main-stage');
         const width = Math.max(1, Number(body?.clientWidth || stage?.clientWidth || modal?.clientWidth || globalThis.innerWidth) || 960);
-        const left = Math.max(0, Number(body?.scrollLeft ?? state?.viewScroll?.[String(state.viewMode || 'kanban')]?.left) || 0);
+        const saved = __tmGetKanbanGroupScroll(state.viewMode, body);
         const expandedWidth = Math.max(220, Number(columnWidth) || 320);
+        let left = Math.max(0, Number(saved.left) || 0);
+        if (left && columnKeys.length) {
+            const total = columnKeys.reduce((sum, key) => sum + (collapsedKeys?.has(key) ? collapsedWidth : expandedWidth) + 12, -12);
+            left = Math.min(left, Math.max(0, total - width));
+        }
         let cursor = 0;
         return (collapsed) => {
             const next = cursor + (collapsed ? collapsedWidth : expandedWidth);
@@ -656,11 +685,11 @@
         }
     }
 
-    function __tmIsKanbanProgressiveColumnVisible(body, column) {
+    function __tmIsKanbanProgressiveColumnVisible(body, column, bodyRect = null, columnRect = null) {
         if (!(body instanceof HTMLElement) || !(column instanceof HTMLElement)) return false;
         try {
-            const bodyRect = body.getBoundingClientRect();
-            const columnRect = column.getBoundingClientRect();
+            bodyRect = bodyRect || body.getBoundingClientRect();
+            columnRect = columnRect || column.getBoundingClientRect();
             if (!(bodyRect.width > 0 && bodyRect.height > 0 && columnRect.width > 0 && columnRect.height > 0)) return false;
             const margin = Math.max(24, Math.min(columnRect.width, bodyRect.width * 0.35));
             return columnRect.right >= bodyRect.left - margin && columnRect.left <= bodyRect.right + margin;
@@ -678,14 +707,22 @@
     }
 
     function __tmScheduleKanbanProgressiveViewportCheck(job, delay = 0) {
-        if (!__tmIsProgressiveViewRenderCurrent(job, job?.mode || 'kanban')) return false;
-        if (job.viewportTimer) return true;
+        const ownsViewport = () => job && job === state.__tmProgressiveViewRender && job.status === 'active'
+            && job.mode === state.viewMode && job.openToken === state.openToken
+            && job.contextKey === __tmGetViewRenderWindowContextKey(job.mode);
+        if (!ownsViewport()) return false;
+        const due = Date.now() + delay;
+        if (job.viewportTimer) {
+            if (job.viewportDue <= due) return true;
+            clearTimeout(job.viewportTimer);
+        }
+        job.viewportDue = due;
         const run = () => {
             job.viewportTimer = 0;
-            if (!__tmIsProgressiveViewRenderCurrent(job, job?.mode || 'kanban')) return;
+            if (!ownsViewport()) return;
             const modal = state?.modal instanceof Element ? state.modal : null;
             const body = modal?.querySelector?.('.tm-body.tm-body--kanban');
-            if (!(body instanceof HTMLElement)) return;
+            if (!(body instanceof HTMLElement) || (job.boundBody && job.boundBody !== body)) return;
             const columns = Array.isArray(job.columns) ? job.columns : [];
             if (!columns.length) return;
             if (columns.every((entry) => entry?.done === true)) {
@@ -693,25 +730,32 @@
                 return;
             }
             const candidates = [];
+            const bodyRect = body.getBoundingClientRect?.();
+            const elements = body.querySelectorAll ? new Map(Array.from(body.querySelectorAll('.tm-kanban-col[data-col-key]'),
+                el => [el.getAttribute('data-col-key'), el])) : null;
+            let retryAt = Infinity;
             columns.forEach((entry, index) => {
                 if (!entry || entry.done || entry.loading) return;
-                if (Number(entry.retryAt || 0) > Date.now()) return;
-                const column = __tmGetKanbanProgressiveColumnElement(modal, entry.key);
+                if (entry.retryAt > Date.now()) { retryAt = Math.min(retryAt, entry.retryAt); return; }
+                const column = elements ? elements.get(entry.key) : __tmGetKanbanProgressiveColumnElement(modal, entry.key);
                 const columnBody = column?.querySelector?.(':scope > .tm-kanban-col-body');
                 if (!(column instanceof HTMLElement) || !(columnBody instanceof HTMLElement)) return;
                 if (column.classList.contains('tm-kanban-col--collapsed') || columnBody.hidden) return;
-                if (!__tmIsKanbanProgressiveColumnVisible(body, column)) return;
-                const nearBottom = __tmIsKanbanProgressiveColumnNearBottom(columnBody);
+                const rect = column.getBoundingClientRect?.();
+                if (!__tmIsKanbanProgressiveColumnVisible(body, column, bodyRect, rect)) return;
                 const initialLoad = entry.loaded !== true;
-                if (!initialLoad && !nearBottom) return;
-                candidates.push({ entry, columnBody, index, initialLoad });
+                if (!initialLoad && !__tmIsKanbanProgressiveColumnNearBottom(columnBody)) return;
+                const visible = rect && rect.left < bodyRect.right && rect.right > bodyRect.left;
+                candidates.push({ entry, index, initialLoad, visible, priority: (visible ? 2 : 0) + Number(initialLoad) });
             });
             if (!candidates.length) {
                 // A view switch can run before the new shell has measurable geometry. Retry a
                 // bounded number of times so the first visible column is not left as a placeholder.
                 // Once the shell is measurable, IntersectionObserver/scroll events take over.
                 const pendingInitial = columns.some((entry) => entry && !entry.done && entry.loaded !== true);
-                if (pendingInitial) {
+                if (Number.isFinite(retryAt)) {
+                    __tmScheduleKanbanProgressiveViewportCheck(job, Math.max(1, retryAt - Date.now()));
+                } else if (pendingInitial && !(bodyRect?.width && bodyRect?.height)) {
                     const attempts = Math.max(0, Math.round(Number(job.viewportProbeAttempts) || 0)) + 1;
                     job.viewportProbeAttempts = attempts;
                     if (attempts <= 24) {
@@ -724,15 +768,25 @@
             candidates.sort((a, b) => {
                 const ac = (a.index - (Number(job.viewportCursor) || 0) + columns.length) % columns.length;
                 const bc = (b.index - (Number(job.viewportCursor) || 0) + columns.length) % columns.length;
-                return ac - bc;
+                return b.priority - a.priority || ac - bc;
             });
             const target = candidates[0];
             job.viewportCursor = (target.index + 1) % columns.length;
             const waitMs = typeof __tmGetHighPriorityInteractionWaitMs === 'function'
                 ? __tmGetHighPriorityInteractionWaitMs(24)
                 : 0;
-            if (waitMs > 0) {
-                __tmScheduleKanbanProgressiveViewportCheck(job, Math.min(160, Math.max(32, waitMs)));
+            const current = __tmIsProgressiveViewRenderCurrent(job, job.mode);
+            // Never write through stale column closures. Rebuild from the active
+            // projection only if this same mounted board needs more cards.
+            if (!current && (!target.visible || !job.viewportBound)) return;
+            const blocked = __tmIsViewDomCommitBlocked(job.mode);
+            if (blocked || (waitMs > 0 && !(current && target.visible && target.initialLoad))
+                || (!current && (state.isRefreshing || state.__tmSilentCacheVerifyInFlight))) {
+                __tmScheduleKanbanProgressiveViewportCheck(job, Math.min(160, Math.max(48, waitMs)));
+                return;
+            }
+            if (!current) {
+                __tmRerenderKanbanInPlace(modal, { reason: 'kanban-viewport-recover' });
                 return;
             }
             target.entry.loading = true;
@@ -740,13 +794,13 @@
             try { result = target.entry.loadNextBatch(modal); } catch (e) { result = { done: false, retry: true }; }
             target.entry.loading = false;
             const retry = result?.retry === true;
-            let nextDelay = 32;
+            const nextDelay = target.initialLoad || retry ? 16 : 32;
             if (retry) {
                 target.entry.loaded = false;
                 target.entry.retryCount = Math.max(0, Math.round(Number(target.entry.retryCount) || 0)) + 1;
                 const backoffMs = Math.min(1000, 32 * (2 ** Math.min(5, target.entry.retryCount - 1)));
                 target.entry.retryAt = Date.now() + backoffMs;
-                nextDelay = Math.max(32, backoffMs);
+                // Other visible columns need not wait for this column's backoff.
             } else {
                 target.entry.loaded = true;
                 target.entry.retryCount = 0;
@@ -789,7 +843,7 @@
                 job.viewportObserver = observer;
             }
         } catch (e) { job.viewportObserver = null; }
-        const onHorizontalScroll = () => __tmScheduleKanbanProgressiveViewportCheck(job, 96);
+        const onHorizontalScroll = () => __tmScheduleKanbanProgressiveViewportCheck(job, 16);
         const onResize = () => __tmScheduleKanbanProgressiveViewportCheck(job, 96);
         try { nextBody.addEventListener('scroll', onHorizontalScroll, { passive: true }); job.viewportListeners.push({ target: nextBody, type: 'scroll', handler: onHorizontalScroll }); } catch (e) {}
         try { window.addEventListener('resize', onResize, { passive: true }); job.viewportListeners.push({ target: window, type: 'resize', handler: onResize }); } catch (e) {}

@@ -106,7 +106,7 @@ async function query(args) {
     assert.equal(mobile.items[0].scope, '移动端');
     const layout = await query({ query: '字段不要挤在右侧' });
     assert.equal(layout.items[0].id, 'checklistCompactMode');
-    assert.equal(layout.items[0].path, '视图 → 表格 / 清单 → 清单紧凑模式');
+    assert.equal(layout.items[0].path, '视图 → 清单 → 清单紧凑模式');
     const completed = await query({ query: '任务完成后不要消失' });
     assert.equal(completed.items[0].id, 'showCompletedTasks');
     assert.equal(completed.items[0].currentValue, false, 'group-specific values must override global defaults');

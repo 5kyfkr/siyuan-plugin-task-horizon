@@ -1,4 +1,5 @@
     function renderTaskList(renderContext = null, renderOptions = {}) {
+        const titleStyleBatch = {};
         const context = (renderContext && typeof renderContext === 'object')
             ? renderContext
             : __tmBuildListRenderContext();
@@ -320,7 +321,7 @@
                             </span>
                             <span class="tm-task-text${taskTextSearchRemarkClass} ${done ? 'tm-task-done' : ''}"
                                   data-level="${depth}">
-                                <span class="tm-task-content-clickable${titleInlineBadgeClass}" data-tm-click-action="table-title" data-tm-title-surface="${titleSurface}"${contentTooltip} style="${__tmBuildTaskTitleOpacityStyle(task)}">${renderedContent}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderPinnedTaskInlineIcon(task)}${reminderHtml}${recurringInstanceBadgeHtml}</span>
+                                <span class="tm-task-content-clickable${titleInlineBadgeClass}" data-tm-click-action="table-title" data-tm-title-surface="${titleSurface}"${contentTooltip} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}">${renderedContent}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderPinnedTaskInlineIcon(task)}${reminderHtml}${recurringInstanceBadgeHtml}</span>
                                 ${remarkSearchSnippetHtml}
                             </span>
                             <button class="tm-subtask-create-btn"

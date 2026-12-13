@@ -94,6 +94,7 @@ async function submitCase({ fail = false, newDraft = false, reverse = false, dup
         HTMLInputElement: class {},
         __tmNormalizeDateOnly: value => value,
         __tmNormalizeQuickAddCustomFieldValues: value => value,
+        __tmGetDocDefaultTaskHeadingConfig: () => null,
         __tmResolveDefaultNewTaskInsertOptions: async () => reverse ? { insertAfterId: 'heading-a' } : {},
         hint: () => {}, setTimeout,
         __tmRequireTaskMutation: () => async payload => {

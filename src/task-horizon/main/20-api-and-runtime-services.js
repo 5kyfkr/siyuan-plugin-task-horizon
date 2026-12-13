@@ -121,12 +121,26 @@
 
     const __tmReadApiPaths = new Set([
         '/api/query/sql', '/api/block/getBlockKramdown', '/api/block/getBlockDOM',
-        '/api/block/getChildBlocks', '/api/block/getBlockInfo',
+        '/api/block/getChildBlocks', '/api/block/getBlockInfo', '/api/block/getDocBlocksOrders',
         '/api/attr/getBlockAttrs', '/api/attr/batchGetBlockAttrs',
         '/api/filetree/listDocsByPath', '/api/filetree/getHPathByID',
         '/api/filetree/getPathByID', '/api/notebook/lsNotebooks',
         '/api/filetree/getDocPaths',
     ]);
+
+    // SiYuan returns every block in document traversal order, including list
+    // containers and paragraphs. Keep the same task-only, 1-based ranks as DOM.
+    function __tmTaskRanksFromBlockOrder(blockIds, taskIds) {
+        if (!Array.isArray(blockIds) || !taskIds?.size) return null;
+        const ranks = new Map();
+        for (const id of blockIds) {
+            if (typeof id !== 'string' || !id) return null;
+            if (!taskIds.has(id)) continue;
+            if (ranks.has(id)) return null;
+            ranks.set(id, ranks.size + 1);
+        }
+        return ranks.size === taskIds.size ? ranks : null;
+    }
 
     async function __tmWithReadDeadline(read) {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -587,7 +601,8 @@
             const cacheKey = `${did}:${lvRaw}:${needH2Snapshot ? 1 : 0}:${needFlowSnapshot ? 1 : 0}`;
             const now = Date.now();
             const ttlMs = 30000;
-            const cached = forceFresh ? null : __tmDocEnhanceSnapshotCache.get(cacheKey);
+            const previous = __tmDocEnhanceSnapshotCache.get(cacheKey);
+            const cached = forceFresh ? null : previous;
             if (cached && cached.snapshot && (now - Number(cached.t || 0)) < ttlMs) {
                 return cached.snapshot;
             }
@@ -732,16 +747,35 @@
                         }
                     });
                 }
-                if (needFlowSnapshot) await applyDomFlowRanks();
+                if (needFlowSnapshot) {
+                    let ranks = null;
+                    if (opts.taskIdsForOrder?.size) {
+                        if (opts.isCurrent?.() === false) return null;
+                        let result = null;
+                        try { result = await this.call('/api/block/getDocBlocksOrders', { id: did }); } catch (e) {}
+                        if (opts.isCurrent?.() === false) return null;
+                        // A forced scoped read cannot replace a whole-document entry.
+                        // Retire only the stale entry that predates this read.
+                        if (forceFresh && previous && __tmDocEnhanceSnapshotCache.get(cacheKey) === previous) {
+                            __tmDocEnhanceSnapshotCache.delete(cacheKey);
+                        }
+                        if (result?.code === 0 && !result.readFailure && !result.truncated) {
+                            ranks = __tmTaskRanksFromBlockOrder(result.data, opts.taskIdsForOrder);
+                        }
+                    }
+                    // Never mix partial order data with Kramdown or DOM ranks.
+                    if (ranks) return { flowRankMap: ranks, headingContextMap };
+                    await applyDomFlowRanks();
+                }
                 const snapshot = { flowRankMap, headingContextMap };
-                __tmDocEnhanceSnapshotCache.set(cacheKey, { t: Date.now(), snapshot });
+                if (!opts.transient) __tmDocEnhanceSnapshotCache.set(cacheKey, { t: Date.now(), snapshot });
                 return snapshot;
             });
-            if (!forceFresh) __tmDocEnhanceSnapshotCache.set(cacheKey, { t: now, promise });
+            if (!forceFresh && !opts.transient) __tmDocEnhanceSnapshotCache.set(cacheKey, { t: now, promise });
             try {
                 return await promise;
             } catch (e) {
-                __tmDocEnhanceSnapshotCache.delete(cacheKey);
+                if (!opts.transient) __tmDocEnhanceSnapshotCache.delete(cacheKey);
                 if (e?.readFailure) throw e;
                 return { flowRankMap: new Map(), headingContextMap: new Map() };
             }
@@ -780,12 +814,21 @@
                 tasksByDoc.get(did).add(taskId);
             });
             const docEntries = Array.from(tasksByDoc.entries());
+            const useBlockOrder = needFlow && options.preferBlockOrder === true;
             const perfTuning = __tmGetPerfTuningOptions();
             const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
             await __tmMapReadLimited(docEntries, async ([docId, tidSet]) => {
                 let snapshot = null;
                 try {
-                    snapshot = await this.getDocEnhanceSnapshot(docId, headingLevel, { needH2, needFlow, forceFresh });
+                    snapshot = options.prefetchedOrders?.get(docId)
+                        || await this.getDocEnhanceSnapshot(docId, headingLevel, {
+                            needH2, needFlow, forceFresh,
+                            // The requested task set can be smaller than the document.
+                            // Keep these ranks out of the whole-document cache.
+                            taskIdsForOrder: useBlockOrder ? tidSet : null,
+                            transient: useBlockOrder,
+                            isCurrent,
+                        });
                 } catch (e) {
                     if (e?.readFailure) throw e;
                 }
@@ -800,7 +843,8 @@
                         if (ctx && typeof ctx === 'object') h2ContextMap.set(tid, ctx);
                     }
                 });
-                await new Promise((resolve) => setTimeout(resolve, 0));
+                // Mobile order reads already yield to the browser through fetch.
+                if (!useBlockOrder) await new Promise((resolve) => setTimeout(resolve, 0));
             }, Number(perfTuning.docEnhanceFetchConcurrency) || 3, isCurrent);
             if (!isCurrent()) return { h2ContextMap, taskFlowRankMap };
             if (needFlow) {
@@ -835,7 +879,7 @@
                     } catch (e) {}
                 }
             }
-            __tmSetAuxCache(cacheKey, {
+            if (!options.prefetchedOrders?.size && isCurrent()) __tmSetAuxCache(cacheKey, {
                 h2: Array.from(h2ContextMap.entries()),
                 flow: Array.from(taskFlowRankMap.entries())
             });
@@ -960,6 +1004,10 @@
         },
 
         renderTaskContentHtml(markdown, fallback = '') {
+            return this.getTaskContentRenderEntry(markdown, fallback).html;
+        },
+
+        getTaskContentRenderEntry(markdown, fallback = '') {
             const markdownSource = this.extractTaskContentLine(markdown);
             const fallbackSource = this.extractTaskContentLine(fallback);
             const source = __tmResolveTaskContentRenderSource(markdownSource, fallbackSource);
@@ -970,19 +1018,18 @@
             const html = nativeHtml === null ? __tmRenderTaskContentInlineHtml(source) : nativeHtml;
             if (!html) {
                 const plain = this.normalizeTaskContent(source || fallback) || __tmT("kernel.noContent");
-                const fallbackHtml = esc(plain);
-                __tmRememberTaskContentHtml(source, fallbackHtml);
-                return fallbackHtml;
+                return __tmRememberTaskContentHtml(source, esc(plain));
             }
-            __tmRememberTaskContentHtml(source, html);
-            return html;
+            return __tmRememberTaskContentHtml(source, html);
         },
 
         getTaskTitlePresentation(markdown, fallback = '') {
-            const html = this.renderTaskContentHtml(markdown, fallback);
+            const entry = this.getTaskContentRenderEntry(markdown, fallback);
+            // Memoize only text derived from the markup. The fallback belongs to this call.
+            if (entry.text === undefined) entry.text = __tmExtractTaskContentTextFromHtml(entry.html);
             return {
-                html,
-                text: __tmExtractTaskContentTextFromHtml(html, fallback),
+                html: entry.html,
+                text: entry.text || String(fallback || '').replace(/\s+/g, ' ').trim() || __tmT("kernel.noContent"),
             };
         },
 
@@ -1357,40 +1404,16 @@
                 const docInfoMap = await __tmBuildDocQueryInfoMapWithFallback([did]);
                 __tmApplyDocQueryInfoToTasks(tasks, docInfoMap);
             }
-            let attrHostReadTime = 0;
-            let customFieldReadTime = 0;
-            let attrReadTime = 0;
             let customFieldReadMeta = null;
-            const attrHostDiagnostics = {};
             const shouldLoadCustomFieldAttrs = !Array.isArray(customFieldIds) || customFieldIds.length > 0;
-            const attrHostReadStart = Date.now();
             try {
                 await __tmApplyTaskAttrHostOverrides(tasks, {
-                    diagnostics: attrHostDiagnostics,
                     onlyAttachmentAttrs: !legacyCompat,
                 });
             } catch (e) {}
-            attrHostReadTime = Date.now() - attrHostReadStart;
             if (shouldLoadCustomFieldAttrs) {
-                const customFieldReadStart = Date.now();
                 try { customFieldReadMeta = await __tmAttachCustomFieldAttrsToTasks(tasks, { fieldIds: customFieldIds, forceFresh }); } catch (e) { customFieldReadMeta = null; }
-                customFieldReadTime = Date.now() - customFieldReadStart;
-            } else {
-                customFieldReadMeta = {
-                    cacheHitCount: 0,
-                    cacheMissCount: 0,
-                    hostQueryCount: 0,
-                    hostTaskCount: 0,
-                    attrRowCount: 0,
-                    cancelled: false,
-                    selfFallbackCount: 0,
-                    hostAssignedCount: 0,
-                    selfAssignedCount: 0,
-                    requestedFieldCount: 0,
-                };
-                customFieldReadTime = 0;
             }
-            attrReadTime = attrHostReadTime + customFieldReadTime;
             const filteredTasks = doneOnly
                 ? tasks.filter((task) => {
                     try {
@@ -1407,27 +1430,10 @@
             return {
                 tasks: filteredTasks,
                 queryTime,
-                sqlQueryTime: queryTime,
                 queryLimit: lim,
                 limitReachedDocIds,
                 limitReached: limitReachedDocIds.length > 0 ? 1 : 0,
-                attrReadTime,
-                attrHostReadTime,
-                customFieldReadTime,
-                customFieldCacheHitCount: Number(customFieldReadMeta?.cacheHitCount || 0),
-                customFieldCacheMissCount: Number(customFieldReadMeta?.cacheMissCount || 0),
-                customFieldHostQueryCount: Number(customFieldReadMeta?.hostQueryCount || 0),
-                customFieldHostTaskCount: Number(customFieldReadMeta?.hostTaskCount || 0),
-                customFieldAttrRowCount: Number(customFieldReadMeta?.attrRowCount || 0),
-                customFieldSelfFallbackCount: Number(customFieldReadMeta?.selfFallbackCount || 0),
-                customFieldHostAssignedCount: Number(customFieldReadMeta?.hostAssignedCount || 0),
-                customFieldSelfAssignedCount: Number(customFieldReadMeta?.selfAssignedCount || 0),
                 customFieldRequestedFieldCount: Number(customFieldReadMeta?.requestedFieldCount || 0),
-                attrHostTaskCount: Number(attrHostDiagnostics.taskCount || 0),
-                attrHostBatchCount: Number(attrHostDiagnostics.batchCount || 0),
-                attrHostQueryTime: Number(attrHostDiagnostics.queryMs || 0),
-                attrHostApplyTime: Number(attrHostDiagnostics.applyMs || 0),
-                readRepeatAttrsInline: __tmShouldReadRepeatAttrsInline(),
             };
         },
 
@@ -1449,14 +1455,12 @@
                     try { return options.isCurrent() !== false; } catch (e) { return false; }
                 }
                 : () => true;
-            const staleResult = (queryTime, extra = {}) => ({
+            const staleResult = (queryTime) => ({
                 tasks: [],
                 queryTime,
-                sqlQueryTime: queryTime,
                 queryLimit: perDocLimit,
                 totalLimit,
                 stale: true,
-                ...extra,
             });
             const customFieldIds = Array.isArray(options?.customFieldIds) ? options.customFieldIds : null;
             const customFieldIdsKey = Array.isArray(customFieldIds)
@@ -1479,62 +1483,9 @@
             const cached = forceFresh ? null : __tmGetTaskQueryCache(cacheKey, cacheTtlMs);
             if (cached?.v) {
                 const out = __tmCloneTaskQueryResult(cached.v);
-                const sourceQueryTime = Number(out?.queryTime || 0);
-                const sourceSqlQueryTime = Number(out?.sqlQueryTime || sourceQueryTime || 0);
-                const sourceAttrReadTime = Number(out?.attrReadTime || 0);
-                const sourceAttrHostReadTime = Number(out?.attrHostReadTime || 0);
-                const sourceCustomFieldReadTime = Number(out?.customFieldReadTime || 0);
-                const sourceCustomFieldCacheHitCount = Number(out?.customFieldCacheHitCount || 0);
-                const sourceCustomFieldCacheMissCount = Number(out?.customFieldCacheMissCount || 0);
-                const sourceCustomFieldHostQueryCount = Number(out?.customFieldHostQueryCount || 0);
-                const sourceCustomFieldHostTaskCount = Number(out?.customFieldHostTaskCount || 0);
-                const sourceCustomFieldAttrRowCount = Number(out?.customFieldAttrRowCount || 0);
-                const sourceCustomFieldSelfFallbackCount = Number(out?.customFieldSelfFallbackCount || 0);
-                const sourceCustomFieldHostAssignedCount = Number(out?.customFieldHostAssignedCount || 0);
-                const sourceCustomFieldSelfAssignedCount = Number(out?.customFieldSelfAssignedCount || 0);
-                const sourceCustomFieldRequestedFieldCount = Number(out?.customFieldRequestedFieldCount || 0);
-                const sourceAttrHostTaskCount = Number(out?.attrHostTaskCount || 0);
-                const sourceAttrHostBatchCount = Number(out?.attrHostBatchCount || 0);
-                const sourceAttrHostQueryTime = Number(out?.attrHostQueryTime || 0);
-                const sourceAttrHostApplyTime = Number(out?.attrHostApplyTime || 0);
                 out.cacheHit = 1;
-                out.cacheAgeMs = Math.max(0, Date.now() - Number(cached.t || 0));
-                out.sourceQueryTime = sourceQueryTime;
-                out.sourceSqlQueryTime = sourceSqlQueryTime;
-                out.sourceAttrReadTime = sourceAttrReadTime;
-                out.sourceAttrHostReadTime = sourceAttrHostReadTime;
-                out.sourceCustomFieldReadTime = sourceCustomFieldReadTime;
-                out.sourceCustomFieldCacheHitCount = sourceCustomFieldCacheHitCount;
-                out.sourceCustomFieldCacheMissCount = sourceCustomFieldCacheMissCount;
-                out.sourceCustomFieldHostQueryCount = sourceCustomFieldHostQueryCount;
-                out.sourceCustomFieldHostTaskCount = sourceCustomFieldHostTaskCount;
-                out.sourceCustomFieldAttrRowCount = sourceCustomFieldAttrRowCount;
-                out.sourceCustomFieldSelfFallbackCount = sourceCustomFieldSelfFallbackCount;
-                out.sourceCustomFieldHostAssignedCount = sourceCustomFieldHostAssignedCount;
-                out.sourceCustomFieldSelfAssignedCount = sourceCustomFieldSelfAssignedCount;
-                out.sourceCustomFieldRequestedFieldCount = sourceCustomFieldRequestedFieldCount;
-                out.sourceAttrHostTaskCount = sourceAttrHostTaskCount;
-                out.sourceAttrHostBatchCount = sourceAttrHostBatchCount;
-                out.sourceAttrHostQueryTime = sourceAttrHostQueryTime;
-                out.sourceAttrHostApplyTime = sourceAttrHostApplyTime;
                 out.queryTime = 0;
-                out.sqlQueryTime = 0;
-                out.attrReadTime = 0;
-                out.attrHostReadTime = 0;
-                out.customFieldReadTime = 0;
-                out.customFieldCacheHitCount = 0;
-                out.customFieldCacheMissCount = 0;
-                out.customFieldHostQueryCount = 0;
-                out.customFieldHostTaskCount = 0;
-                out.customFieldAttrRowCount = 0;
-                out.customFieldSelfFallbackCount = 0;
-                out.customFieldHostAssignedCount = 0;
-                out.customFieldSelfAssignedCount = 0;
                 out.customFieldRequestedFieldCount = 0;
-                out.attrHostTaskCount = 0;
-                out.attrHostBatchCount = 0;
-                out.attrHostQueryTime = 0;
-                out.attrHostApplyTime = 0;
                 return out;
             }
             const docIdSet = new Set(safeDocIds);
@@ -1544,23 +1495,7 @@
                 const tasks = [];
                 const limitReachedDocIds = [];
                 const limitReachedDocIdSet = new Set();
-                let sqlQueryTime = 0;
-                let attrReadTime = 0;
-                let attrHostReadTime = 0;
-                let customFieldReadTime = 0;
-                let customFieldCacheHitCount = 0;
-                let customFieldCacheMissCount = 0;
-                let customFieldHostQueryCount = 0;
-                let customFieldHostTaskCount = 0;
-                let customFieldAttrRowCount = 0;
-                let customFieldSelfFallbackCount = 0;
-                let customFieldHostAssignedCount = 0;
-                let customFieldSelfAssignedCount = 0;
                 let customFieldRequestedFieldCount = 0;
-                let attrHostTaskCount = 0;
-                let attrHostBatchCount = 0;
-                let attrHostQueryTime = 0;
-                let attrHostApplyTime = 0;
                 for (const docId of safeDocIds) {
                     try {
                         const docRes = await this.getTasksByDocument(docId, perDocLimit, {
@@ -1569,23 +1504,7 @@
                             disableLegacyPerDocQuery: true,
                         });
                         tasks.push(...(Array.isArray(docRes?.tasks) ? docRes.tasks : []));
-                        sqlQueryTime += Number(docRes?.sqlQueryTime || docRes?.queryTime || 0);
-                        attrReadTime += Number(docRes?.attrReadTime || 0);
-                        attrHostReadTime += Number(docRes?.attrHostReadTime || 0);
-                        customFieldReadTime += Number(docRes?.customFieldReadTime || 0);
-                        customFieldCacheHitCount += Number(docRes?.customFieldCacheHitCount || 0);
-                        customFieldCacheMissCount += Number(docRes?.customFieldCacheMissCount || 0);
-                        customFieldHostQueryCount += Number(docRes?.customFieldHostQueryCount || 0);
-                        customFieldHostTaskCount += Number(docRes?.customFieldHostTaskCount || 0);
-                        customFieldAttrRowCount += Number(docRes?.customFieldAttrRowCount || 0);
-                        customFieldSelfFallbackCount += Number(docRes?.customFieldSelfFallbackCount || 0);
-                        customFieldHostAssignedCount += Number(docRes?.customFieldHostAssignedCount || 0);
-                        customFieldSelfAssignedCount += Number(docRes?.customFieldSelfAssignedCount || 0);
                         customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(docRes?.customFieldRequestedFieldCount || 0));
-                        attrHostTaskCount += Number(docRes?.attrHostTaskCount || 0);
-                        attrHostBatchCount += Number(docRes?.attrHostBatchCount || 0);
-                        attrHostQueryTime += Number(docRes?.attrHostQueryTime || 0);
-                        attrHostApplyTime += Number(docRes?.attrHostApplyTime || 0);
                         (Array.isArray(docRes?.limitReachedDocIds) ? docRes.limitReachedDocIds : []).forEach((docId0) => {
                             const did = String(docId0 || '').trim();
                             if (!did || limitReachedDocIdSet.has(did)) return;
@@ -1600,7 +1519,6 @@
                 const out = {
                     tasks: __tmCloneTaskQueryRows(tasks),
                     queryTime: Date.now() - legacyStart,
-                    sqlQueryTime,
                     queryLimit: perDocLimit,
                     totalLimit,
                     limitReachedDocIds,
@@ -1608,23 +1526,7 @@
                     chunked: 1,
                     chunkCount: safeDocIds.length,
                     legacyPerDocQuery: 1,
-                    attrReadTime,
-                    attrHostReadTime,
-                    customFieldReadTime,
-                    customFieldCacheHitCount,
-                    customFieldCacheMissCount,
-                    customFieldHostQueryCount,
-                    customFieldHostTaskCount,
-                    customFieldAttrRowCount,
-                    customFieldSelfFallbackCount,
-                    customFieldHostAssignedCount,
-                    customFieldSelfAssignedCount,
                     customFieldRequestedFieldCount,
-                    attrHostTaskCount,
-                    attrHostBatchCount,
-                    attrHostQueryTime,
-                    attrHostApplyTime,
-                    readRepeatAttrsInline: repeatAttrsInline,
                 };
                 __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
                 return out;
@@ -1636,23 +1538,7 @@
                 const tasks = [];
                 const limitReachedDocIds = [];
                 const limitReachedDocIdSet = new Set();
-                let sqlQueryTime = 0;
-                let attrReadTime = 0;
-                let attrHostReadTime = 0;
-                let customFieldReadTime = 0;
-                let customFieldCacheHitCount = 0;
-                let customFieldCacheMissCount = 0;
-                let customFieldHostQueryCount = 0;
-                let customFieldHostTaskCount = 0;
-                let customFieldAttrRowCount = 0;
-                let customFieldSelfFallbackCount = 0;
-                let customFieldHostAssignedCount = 0;
-                let customFieldSelfAssignedCount = 0;
                 let customFieldRequestedFieldCount = 0;
-                let attrHostTaskCount = 0;
-                let attrHostBatchCount = 0;
-                let attrHostQueryTime = 0;
-                let attrHostApplyTime = 0;
                 let cacheHit = 0;
                 for (let i = 0; i < safeDocIds.length; i += docChunkSize) {
                     const chunk = safeDocIds.slice(i, i + docChunkSize);
@@ -1667,23 +1553,7 @@
                         limitReachedDocIdSet.add(docId);
                         limitReachedDocIds.push(docId);
                     });
-                    sqlQueryTime += Number(chunkRes?.sqlQueryTime || chunkRes?.queryTime || 0);
-                    attrReadTime += Number(chunkRes?.attrReadTime || 0);
-                    attrHostReadTime += Number(chunkRes?.attrHostReadTime || 0);
-                    customFieldReadTime += Number(chunkRes?.customFieldReadTime || 0);
-                    customFieldCacheHitCount += Number(chunkRes?.customFieldCacheHitCount || 0);
-                    customFieldCacheMissCount += Number(chunkRes?.customFieldCacheMissCount || 0);
-                    customFieldHostQueryCount += Number(chunkRes?.customFieldHostQueryCount || 0);
-                    customFieldHostTaskCount += Number(chunkRes?.customFieldHostTaskCount || 0);
-                    customFieldAttrRowCount += Number(chunkRes?.customFieldAttrRowCount || 0);
-                    customFieldSelfFallbackCount += Number(chunkRes?.customFieldSelfFallbackCount || 0);
-                    customFieldHostAssignedCount += Number(chunkRes?.customFieldHostAssignedCount || 0);
-                    customFieldSelfAssignedCount += Number(chunkRes?.customFieldSelfAssignedCount || 0);
                     customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(chunkRes?.customFieldRequestedFieldCount || 0));
-                    attrHostTaskCount += Number(chunkRes?.attrHostTaskCount || 0);
-                    attrHostBatchCount += Number(chunkRes?.attrHostBatchCount || 0);
-                    attrHostQueryTime += Number(chunkRes?.attrHostQueryTime || 0);
-                    attrHostApplyTime += Number(chunkRes?.attrHostApplyTime || 0);
                     cacheHit += Number(chunkRes?.cacheHit || 0);
                     if ((i + docChunkSize) < safeDocIds.length) {
                         try { await new Promise((resolve) => setTimeout(resolve, 0)); } catch (e) {}
@@ -1692,7 +1562,6 @@
                 const out = {
                     tasks: __tmCloneTaskQueryRows(tasks),
                     queryTime: Date.now() - chunkedStart,
-                    sqlQueryTime,
                     queryLimit: perDocLimit,
                     totalLimit,
                     limitReachedDocIds,
@@ -1700,23 +1569,7 @@
                     chunked: 1,
                     chunkCount: Math.ceil(safeDocIds.length / docChunkSize),
                     cacheHit,
-                    attrReadTime,
-                    attrHostReadTime,
-                    customFieldReadTime,
-                    customFieldCacheHitCount,
-                    customFieldCacheMissCount,
-                    customFieldHostQueryCount,
-                    customFieldHostTaskCount,
-                    customFieldAttrRowCount,
-                    customFieldSelfFallbackCount,
-                    customFieldHostAssignedCount,
-                    customFieldSelfAssignedCount,
                     customFieldRequestedFieldCount,
-                    attrHostTaskCount,
-                    attrHostBatchCount,
-                    attrHostQueryTime,
-                    attrHostApplyTime,
-                    readRepeatAttrsInline: repeatAttrsInline,
                 };
                 __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
                 return out;
@@ -1860,22 +1713,7 @@
                     const fallbackStart = Date.now();
                     const results = await __tmMapReadLimited(safeDocIds, id => this.getTasksByDocument(id, perDocLimit, options));
                     const tasks = [];
-                    let attrReadTime = 0;
-                    let attrHostReadTime = 0;
-                    let customFieldReadTime = 0;
-                    let customFieldCacheHitCount = 0;
-                    let customFieldCacheMissCount = 0;
-                    let customFieldHostQueryCount = 0;
-                    let customFieldHostTaskCount = 0;
-                    let customFieldAttrRowCount = 0;
-                    let customFieldSelfFallbackCount = 0;
-                    let customFieldHostAssignedCount = 0;
-                    let customFieldSelfAssignedCount = 0;
                     let customFieldRequestedFieldCount = 0;
-                    let attrHostTaskCount = 0;
-                    let attrHostBatchCount = 0;
-                    let attrHostQueryTime = 0;
-                    let attrHostApplyTime = 0;
                     const limitReachedDocIds = [];
                     const limitReachedDocIdSet = new Set();
                     results.forEach(r => tasks.push(...(r?.tasks || [])));
@@ -1886,49 +1724,17 @@
                             limitReachedDocIdSet.add(docId);
                             limitReachedDocIds.push(docId);
                         });
-                        attrReadTime += Number(r?.attrReadTime || 0);
-                        attrHostReadTime += Number(r?.attrHostReadTime || 0);
-                        customFieldReadTime += Number(r?.customFieldReadTime || 0);
-                        customFieldCacheHitCount += Number(r?.customFieldCacheHitCount || 0);
-                        customFieldCacheMissCount += Number(r?.customFieldCacheMissCount || 0);
-                        customFieldHostQueryCount += Number(r?.customFieldHostQueryCount || 0);
-                        customFieldHostTaskCount += Number(r?.customFieldHostTaskCount || 0);
-                        customFieldAttrRowCount += Number(r?.customFieldAttrRowCount || 0);
-                        customFieldSelfFallbackCount += Number(r?.customFieldSelfFallbackCount || 0);
-                        customFieldHostAssignedCount += Number(r?.customFieldHostAssignedCount || 0);
-                        customFieldSelfAssignedCount += Number(r?.customFieldSelfAssignedCount || 0);
                         customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(r?.customFieldRequestedFieldCount || 0));
-                        attrHostTaskCount += Number(r?.attrHostTaskCount || 0);
-                        attrHostBatchCount += Number(r?.attrHostBatchCount || 0);
-                        attrHostQueryTime += Number(r?.attrHostQueryTime || 0);
-                        attrHostApplyTime += Number(r?.attrHostApplyTime || 0);
                     });
                     const fallbackTime = Date.now() - fallbackStart;
                     const out = {
                         tasks: __tmCloneTaskQueryRows(tasks),
                         queryTime: queryTime + fallbackTime,
-                        sqlQueryTime: queryTime + fallbackTime,
                         queryLimit: perDocLimit,
                         totalLimit,
                         limitReachedDocIds,
                         limitReached: limitReachedDocIds.length > 0 ? 1 : 0,
-                        attrReadTime,
-                        attrHostReadTime,
-                        customFieldReadTime,
-                        customFieldCacheHitCount,
-                        customFieldCacheMissCount,
-                        customFieldHostQueryCount,
-                        customFieldHostTaskCount,
-                        customFieldAttrRowCount,
-                        customFieldSelfFallbackCount,
-                        customFieldHostAssignedCount,
-                        customFieldSelfAssignedCount,
                         customFieldRequestedFieldCount,
-                        attrHostTaskCount,
-                        attrHostBatchCount,
-                        attrHostQueryTime,
-                        attrHostApplyTime,
-                        readRepeatAttrsInline: repeatAttrsInline,
                     };
                     __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
                     return out;
@@ -1943,34 +1749,20 @@
                 __tmApplyDocQueryInfoToTasks(tasks, docInfoMap);
             }
             if (!isReadCurrent()) return staleResult(queryTime);
-            let attrHostReadTime = 0;
-            let customFieldReadTime = 0;
-            let attrReadTime = 0;
             let customFieldReadMeta = null;
-            const attrHostDiagnostics = {};
+            const readState = {};
             const shouldLoadCustomFieldAttrs = !Array.isArray(customFieldIds) || customFieldIds.length > 0;
-            const attrHostReadStart = Date.now();
             try {
                 await __tmApplyTaskAttrHostOverrides(tasks, {
-                    diagnostics: attrHostDiagnostics,
+                    readState,
                     onlyAttachmentAttrs: !legacyCompat,
                     isCurrent: isReadCurrent,
                 });
             } catch (e) {}
-            attrHostReadTime = Date.now() - attrHostReadStart;
-            if (attrHostDiagnostics.cancelled === true || !isReadCurrent()) {
-                return staleResult(queryTime, {
-                    attrReadTime: attrHostReadTime,
-                    attrHostReadTime,
-                    customFieldReadTime: 0,
-                    attrHostTaskCount: Number(attrHostDiagnostics.taskCount || 0),
-                    attrHostBatchCount: Number(attrHostDiagnostics.batchCount || 0),
-                    attrHostQueryTime: Number(attrHostDiagnostics.queryMs || 0),
-                    attrHostApplyTime: Number(attrHostDiagnostics.applyMs || 0),
-                });
+            if (readState.cancelled === true || !isReadCurrent()) {
+                return staleResult(queryTime);
             }
             if (shouldLoadCustomFieldAttrs) {
-                const customFieldReadStart = Date.now();
                 try {
                     customFieldReadMeta = await __tmAttachCustomFieldAttrsToTasks(tasks, {
                         fieldIds: customFieldIds,
@@ -1978,35 +1770,9 @@
                         isCurrent: isReadCurrent,
                     });
                 } catch (e) { customFieldReadMeta = null; }
-                customFieldReadTime = Date.now() - customFieldReadStart;
-            } else {
-                customFieldReadMeta = {
-                    cacheHitCount: 0,
-                    cacheMissCount: 0,
-                    hostQueryCount: 0,
-                    hostTaskCount: 0,
-                    attrRowCount: 0,
-                    selfFallbackCount: 0,
-                    hostAssignedCount: 0,
-                    selfAssignedCount: 0,
-                    requestedFieldCount: 0,
-                };
-                customFieldReadTime = 0;
             }
-            attrReadTime = attrHostReadTime + customFieldReadTime;
             if (customFieldReadMeta?.cancelled === true || !isReadCurrent()) {
-                return staleResult(queryTime, {
-                    attrReadTime,
-                    attrHostReadTime,
-                    customFieldReadTime,
-                    attrHostTaskCount: Number(attrHostDiagnostics.taskCount || 0),
-                    attrHostBatchCount: Number(attrHostDiagnostics.batchCount || 0),
-                    attrHostQueryTime: Number(attrHostDiagnostics.queryMs || 0),
-                    attrHostApplyTime: Number(attrHostDiagnostics.applyMs || 0),
-                    customFieldHostQueryCount: Number(customFieldReadMeta?.hostQueryCount || 0),
-                    customFieldHostTaskCount: Number(customFieldReadMeta?.hostTaskCount || 0),
-                    customFieldAttrRowCount: Number(customFieldReadMeta?.attrRowCount || 0),
-                });
+                return staleResult(queryTime);
             }
             const limitReachedDocIdSet = new Set();
             tasks.forEach((task) => {
@@ -2031,28 +1797,11 @@
             const out = {
                 tasks: filteredTasks,
                 queryTime,
-                sqlQueryTime: queryTime,
                 queryLimit: perDocLimit,
                 totalLimit,
                 limitReachedDocIds,
                 limitReached: limitReachedDocIds.length > 0 ? 1 : 0,
-                attrReadTime,
-                attrHostReadTime,
-                customFieldReadTime,
-                customFieldCacheHitCount: Number(customFieldReadMeta?.cacheHitCount || 0),
-                customFieldCacheMissCount: Number(customFieldReadMeta?.cacheMissCount || 0),
-                customFieldHostQueryCount: Number(customFieldReadMeta?.hostQueryCount || 0),
-                customFieldHostTaskCount: Number(customFieldReadMeta?.hostTaskCount || 0),
-                customFieldAttrRowCount: Number(customFieldReadMeta?.attrRowCount || 0),
-                customFieldSelfFallbackCount: Number(customFieldReadMeta?.selfFallbackCount || 0),
-                customFieldHostAssignedCount: Number(customFieldReadMeta?.hostAssignedCount || 0),
-                customFieldSelfAssignedCount: Number(customFieldReadMeta?.selfAssignedCount || 0),
                 customFieldRequestedFieldCount: Number(customFieldReadMeta?.requestedFieldCount || 0),
-                attrHostTaskCount: Number(attrHostDiagnostics.taskCount || 0),
-                attrHostBatchCount: Number(attrHostDiagnostics.batchCount || 0),
-                attrHostQueryTime: Number(attrHostDiagnostics.queryMs || 0),
-                attrHostApplyTime: Number(attrHostDiagnostics.applyMs || 0),
-                readRepeatAttrsInline: repeatAttrsInline,
             };
             __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
             return out;
@@ -7768,6 +7517,8 @@
         if (!op || String(op.status || '').trim() !== 'queued') return null;
 
         const currentData = (op.data && typeof op.data === 'object') ? op.data : {};
+        // A scheduled marker reset must never consume a user's completion or undo.
+        if (currentData.source === 'task-repeat-native-reset' || nextData.source === 'task-repeat-native-reset') return null;
         const definedNextData = Object.fromEntries(
             Object.entries(nextData).filter(([, value]) => value !== undefined)
         );
@@ -7825,6 +7576,7 @@
         const data = (op?.data && typeof op.data === 'object') ? op.data : {};
         const patch = (data.patch && typeof data.patch === 'object') ? data.patch : {};
         const completion = data.completion;
+        if (data.source === 'task-repeat-native-reset') return null;
         if (completion && completion.outcome === 'alreadyApplied' && !completion.restoredCompletionId && !completion.completionId) return null;
         if (completion && !completion.completedOccurrence && !completion.completionId && !completion.restoredCompletionId && !completion.reappliedCompletionId && !completion.restoredState && data.done === data.previousDone) return null;
         const targetDone = completion ? completion.completedOccurrence === true : (type === 'setDone' ? data.done === true : patch.done === true);
@@ -8781,6 +8533,7 @@
         const enqueue = () => {
             const latestTask = __tmMutationGetTask(tid, { includePending: true, preferPending: true }) || initialTask;
             if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(latestTask)) {
+                if (options.source === 'task-repeat-native-reset') return { completion: { outcome: 'alreadyApplied' } };
                 return window.tmSetTaskCheckin(tid, options.scheduledDate || __tmNormalizeDateOnly(new Date()), !!done, options);
             }
             return __tmQueueSetDoneTask(tid, !!done, latestTask, capturedOptions);
@@ -11578,13 +11331,15 @@
             || (isDark ? { r: 18, g: 24, b: 38, a: 1 } : { r: 255, g: 255, b: 255, a: 1 });
     }
 
-    function __tmGetReadablePriorityTitleColor(color, opacity) {
+    function __tmGetReadablePriorityTitleColor(color, opacity, batch = null) {
         const darkMode = __tmIsDarkMode();
         const normalized = __tmNormalizeHexColor(color, '');
         if (!normalized) return String(color || '').trim();
         const fg = __tmParseCssColorToRgba(normalized);
         if (!fg) return normalized;
-        const bg = __tmGetTaskTitleReadabilityBackground(darkMode);
+        const bgKey = darkMode ? 'darkBackground' : 'lightBackground';
+        const bg = batch ? (batch[bgKey] ??= __tmGetTaskTitleReadabilityBackground(darkMode))
+            : __tmGetTaskTitleReadabilityBackground(darkMode);
         const alpha = __tmClamp(Number(opacity), darkMode ? 0.82 : 0.2, 1);
         const effective = __tmCompositeRgbaOver({ ...fg, a: alpha * __tmClamp(Number(fg.a ?? 1), 0, 1) }, bg);
         const minRatio = darkMode ? 4.5 : 3.6;
@@ -11602,10 +11357,13 @@
         return `rgb(${Math.round(best.r)}, ${Math.round(best.g)}, ${Math.round(best.b)})`;
     }
 
-    function __tmResolveTaskTitleVisual(taskLike, config = null) {
+    function __tmResolveTaskTitleVisual(taskLike, config = null, batch = null) {
         const task = (taskLike && typeof taskLike === 'object') ? taskLike : null;
         if (!task) return null;
-        const ranges = __tmGetPriorityTitleOpacityRanges(config);
+        // Each synchronous body/fragment builder owns its batch. Live field patches
+        // and settings previews resolve the current configuration independently.
+        const ranges = batch ? (batch.ranges ??= __tmGetPriorityTitleOpacityRanges(config))
+            : __tmGetPriorityTitleOpacityRanges(config);
         if (!ranges.length) return null;
         let score = Number(task.priorityScore ?? Number.NaN);
         if (!Number.isFinite(score)) {
@@ -11620,7 +11378,7 @@
         const hit = sorted.find((row) => score >= row.minScore && score <= row.maxScore);
         if (!hit) return null;
         const opacity = __tmIsDarkMode() ? Math.max(0.82, Number(hit.opacity) || 1) : hit.opacity;
-        const color = task.done === true ? '' : __tmGetReadablePriorityTitleColor(hit.color, opacity);
+        const color = task.done === true ? '' : __tmGetReadablePriorityTitleColor(hit.color, opacity, batch);
         return { opacity, color };
     }
 
@@ -11673,8 +11431,8 @@
         return rootHostId ? rootHostId === tid : true;
     }
 
-    function __tmBuildTaskTitleOpacityStyle(taskLike, config = null) {
-        const visual = __tmResolveTaskTitleVisual(taskLike, config);
+    function __tmBuildTaskTitleOpacityStyle(taskLike, config = null, batch = null) {
+        const visual = __tmResolveTaskTitleVisual(taskLike, config, batch);
         if (!visual) return '';
         const parts = [];
         if (visual.opacity != null) parts.push(`opacity:${Math.round(visual.opacity * 100) / 100};`);
@@ -15999,6 +15757,8 @@
     }
 
     function __tmIsProcrastinationRecurringTask(task) {
+        const rawRule = task?.repeatRule || task?.repeat_rule || '';
+        if (!rawRule || (typeof rawRule === 'string' && !rawRule.trim())) return false;
         try {
             if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(task)) return true;
             if (typeof __tmGetTaskRepeatRule === 'function') return __tmGetTaskRepeatRule(task)?.enabled === true;
@@ -16010,7 +15770,7 @@
     // { days, overdue, age }: overdue → days past the deadline; otherwise days past the protection period.
     function __tmGetTaskDelayDays(task, todayKey, options = {}) {
         if (!task || typeof task !== 'object' || !todayKey) return null;
-        if (__tmIsProcrastinationRecurringTask(task)) return null;
+        if (options?.isRecurring !== false && __tmIsProcrastinationRecurringTask(task)) return null;
         const startKey = __tmNormalizeProcrastinationDateKey(task.startDate || task.start_date || '');
         if (startKey && __tmProcrastinationDayDiff(todayKey, startKey) > 0) return null;
         const dueKey = __tmNormalizeProcrastinationDateKey(task.completionTime || task.completion_time || '');
@@ -16022,7 +15782,9 @@
             ? Number(options.protectDays)
             : __tmGetProcrastinationProtectDays();
         if (!protectDays) return null;
-        const createdKey = __tmGetTaskCreatedDateKey(task);
+        const createdKey = options?.createdDateKey !== undefined
+            ? String(options.createdDateKey || '')
+            : __tmGetTaskCreatedDateKey(task);
         const age = createdKey ? __tmProcrastinationDayDiff(createdKey, todayKey) : NaN;
         return Number.isFinite(age) && age > protectDays ? { days: age - protectDays, overdue: false, age } : null;
     }
@@ -16035,13 +15797,17 @@
         const windowDays = __tmGetProcrastinationWindowDays();
         const protectDays = __tmGetProcrastinationProtectDays();
         const cfg = __TM_PROCRASTINATION_CONFIG;
+        const dayDiffMemo = new Map();
         const clamp01 = (value) => __tmClampProcrastinationNumber(value, 0, 1);
         const inWindow = (key) => {
-            const diff = key ? __tmProcrastinationDayDiff(key, todayKey) : NaN;
+            if (!dayDiffMemo.has(key)) dayDiffMemo.set(key, key ? __tmProcrastinationDayDiff(key, todayKey) : NaN);
+            const diff = dayDiffMemo.get(key);
             return Number.isFinite(diff) && diff >= 0 && diff < windowDays;
         };
         const tasks = __tmFlattenProcrastinationTasks(Array.isArray(taskList) ? taskList : []);
         const relationIndex = __tmBuildProcrastinationTaskRelationIndex(tasks);
+        let todayStart = NaN;
+        let todayStartResolved = false;
         const doneParentMemo = new Map();
         const taskIds = new Set();
         const dragging = [];
@@ -16055,7 +15821,8 @@
             if (!task || typeof task !== 'object') return;
             const taskId = String(task.id || '').trim();
             const recurring = __tmIsProcrastinationRecurringTask(task);
-            if (!recurring && inWindow(__tmGetTaskCreatedDateKey(task))) createdInWindow += 1;
+            const createdDateKey = recurring ? '' : __tmGetTaskCreatedDateKey(task);
+            if (!recurring && inWindow(createdDateKey)) createdInWindow += 1;
             const done = __tmIsTaskDoneEffective(task);
             if (done || __tmIsTaskCanceled(task)) {
                 if (done && !recurring && typeof __tmGetTaskCompletedAtDateKey === 'function'
@@ -16066,7 +15833,7 @@
             if (taskId) taskIds.add(taskId);
             if (!recurring) {
                 openCount += 1;
-                const delay = __tmGetTaskDelayDays(task, todayKey, { protectDays });
+                const delay = __tmGetTaskDelayDays(task, todayKey, { protectDays, createdDateKey, isRecurring: recurring });
                 if (delay) {
                     delaySum += delay.days;
                     dragging.push({ task, ...delay });
@@ -16076,7 +15843,10 @@
             if (!dueKey || !todayKey) return;
             dueTaskCount += 1;
             const dueTs = __tmParseProcrastinationDateTs(dueKey, 'deadline');
-            const todayStart = __tmParseProcrastinationDateTs(todayKey, 'deadline') - 86400000 + 1;
+            if (!todayStartResolved) {
+                todayStart = __tmParseProcrastinationDateTs(todayKey, 'deadline') - 86400000 + 1;
+                todayStartResolved = true;
+            }
             if (Number.isFinite(dueTs) && Number.isFinite(todayStart) && dueTs < todayStart) overdueCount += 1;
         });
         const penaltyEnabled = __tmIsProcrastinationPenaltyEnabled();
@@ -16136,7 +15906,7 @@
         if (!id || (typeof __tmIsOtherBlockTabId === 'function' && __tmIsOtherBlockTabId(id))) return [];
         const doc = (Array.isArray(state.taskTree) ? state.taskTree : [])
             .find((item) => String(item?.id || '').trim() === id);
-        if (doc && typeof doc === 'object') return __tmFlattenProcrastinationTasks(doc.tasks || []);
+        if (doc && typeof doc === 'object') return Array.isArray(doc.tasks) ? doc.tasks : [];
         return Object.values(state.flatTasks || {})
             .filter((task) => String(task?.root_id || task?.docId || '').trim() === id);
     }
@@ -20090,15 +19860,15 @@ if (!state.homepageOpen) return;
         }
     }
 
-    function __tmScheduleSilentRefreshAfterQuickbarUpdate(delayMs = 0) {
+    function __tmScheduleSilentRefreshAfterQuickbarUpdate(delayMs = 0, retryGuard = null) {
         if (__tmQuickbarSilentRefreshTimer) clearTimeout(__tmQuickbarSilentRefreshTimer);
         __tmQuickbarSilentRefreshTimer = setTimeout(() => {
             __tmQuickbarSilentRefreshTimer = null;
-            void __tmSilentRefreshAfterQuickbarUpdate();
+            if (!retryGuard || retryGuard()) void __tmSilentRefreshAfterQuickbarUpdate(retryGuard);
         }, Math.max(0, Number(delayMs) || 0));
     }
 
-    async function __tmSilentRefreshAfterQuickbarUpdate() {
+    async function __tmSilentRefreshAfterQuickbarUpdate(retryGuard = null) {
         const uiSnapshot = (typeof __tmCaptureRefreshUiState === 'function')
             ? __tmCaptureRefreshUiState()
             : null;
@@ -20110,34 +19880,40 @@ if (!state.homepageOpen) return;
                 return;
             }
         } catch (e) {}
-        if (__tmGetBusyTaskDetailBarrier()) {
-            try {
-
-            } catch (e) {}
-            __tmScheduleSilentRefreshAfterQuickbarUpdate(320);
-            return;
-        }
-        if (state.isRefreshing) {
-            __tmScheduleSilentRefreshAfterQuickbarUpdate(300);
+        if (__tmGetBusyTaskDetailBarrier() || state.isRefreshing) {
+            if (!retryGuard) __tmScheduleSilentRefreshAfterQuickbarUpdate(320);
             return;
         }
         state.isRefreshing = true;
         let removedCount = 0;
         try {
+            const isCurrent = __tmCaptureRefreshLoadGuard();
             try { __tmInvalidateAllSqlCaches(); } catch (e) {}
             try { window.__tmCalendarAllTasksCache = null; } catch (e) {}
-            await loadSelectedDocuments({
+            let storeChanged = false;
+            const loaded = await loadSelectedDocuments({
                 skipRender: true,
                 deferProjection: true,
                 source: 'quickbar-silent-refresh',
+                onStoreChanged: () => { storeChanged = true; },
             });
+            if (loaded === false && !retryGuard && isCurrent() && storeChanged
+                && !__tmQuickbarSilentRefreshTimer && __tmHasQuickbarModificationsSync()) {
+                // One retry after the write settles, coalesced with newer requests.
+                __tmScheduleSilentRefreshAfterQuickbarUpdate(400, () => isCurrent() && __tmHasQuickbarModificationsSync());
+            }
+            if (loaded === false || !isCurrent()) return;
             try {
-                if (uiSnapshot && typeof __tmRestoreRefreshUiState === 'function') __tmRestoreRefreshUiState(uiSnapshot);
-                else __tmRestoreActiveDocAfterBackgroundRefresh(activeDocSnapshot);
+                if (uiSnapshot && typeof __tmRestoreRefreshUiState === 'function') {
+                    if (__tmRefreshUiContextMatches(uiSnapshot)) __tmRestoreRefreshUiState(uiSnapshot);
+                } else if (activeDocSnapshot.activeDocId === (state.activeDocId || 'all')) {
+                    __tmRestoreActiveDocAfterBackgroundRefresh(activeDocSnapshot);
+                }
             } catch (e) {}
             try {
                 removedCount = Number(await __tmSyncWhiteboardFrozenTasksWithLiveTasks()) || 0;
             } catch (e) {}
+            if (!isCurrent()) return;
             try { __tmRecomputeTaskProjection({ reason: removedCount > 0 ? 'background-whiteboard-sync' : 'background-task-refresh' }); } catch (e) {}
             if (__tmGetBusyTaskDetailBarrier()) {
                 try {
@@ -20265,6 +20041,19 @@ if (!state.homepageOpen) return;
         return false;
     }
 
+    function __tmResumePendingTabView(source) {
+        if (!state.viewRefreshPending) return;
+        // An earlier attempt while hidden can leave a delayed retry armed.
+        // Return to the normal scheduler so scroll, edits and in-flight reads
+        // still take precedence, without waiting for the hidden retry interval.
+        if (state.__tmViewRefreshHiddenRetryCount > 0) {
+            if (state.viewRefreshTimer) clearTimeout(state.viewRefreshTimer);
+            state.viewRefreshTimer = 0;
+            state.__tmViewRefreshHiddenRetryCount = 0;
+        }
+        __tmFlushDeferredViewRefreshAfterTaskFieldWork(source);
+    }
+
     function __tmQueueTabActivationCheck(source = 'tabActivatedObserver') {
         try {
             if (__tmTabActivationObserverTimer || __tmTabActivationObserverRaf) return;
@@ -20274,7 +20063,8 @@ if (!state.homepageOpen) return;
             const run = () => {
                 __tmTabActivationObserverRaf = 0;
                 try {
-                    const hasPendingWork = __tmHasAutoRefreshPendingSync();
+                    const hasPendingData = __tmHasAutoRefreshPendingSync();
+                    const hasPendingWork = hasPendingData || !!state.viewRefreshPending;
                     const cheapActive = typeof __tmIsTaskHorizonTabActiveNow === 'function' && __tmIsTaskHorizonTabActiveNow();
                     __tmWakeSemanticDatePromptsOnPluginEnter();
                     const prev = __tmTaskHorizonTabWasActive === true;
@@ -20284,8 +20074,13 @@ if (!state.homepageOpen) return;
                     if (!hasPendingWork && !cheapActive && !prev) return;
                     const active = cheapActive || (hasPendingWork && __tmIsTaskHorizonHostActiveForAutoRefresh());
                     __tmTaskHorizonTabWasActive = active;
-                    if (!active || prev || !hasPendingWork) return;
-                    __tmScheduleMaybeAutoRefreshOnEnter(source);
+                    if (!active) return;
+                    // A quick round trip can coalesce both tab changes into one
+                    // observer tick. A queued redraw still belongs to this tab.
+                    if (state.viewRefreshPending && __tmIsPluginVisibleNow()) {
+                        __tmResumePendingTabView(source);
+                    }
+                    if (!prev && hasPendingData) __tmScheduleMaybeAutoRefreshOnEnter(source);
                 } catch (e) {}
             };
             try {
@@ -20310,6 +20105,7 @@ if (!state.homepageOpen) return;
             try {
                 if (__tmIsPluginVisibleNow()) {
                     __tmWakeSemanticDatePromptsOnPluginEnter();
+                    __tmResumePendingTabView(source);
                     if (!__tmHasExternalTaskTxDirtySync()) {
                         const delayMeta = __tmGetEnterAutoRefreshDelayMeta(source);
                         if (delayMeta.shouldDelay) {
@@ -22404,8 +22200,9 @@ if (!state.homepageOpen) return;
         return source ? __tmRenderTaskInlineMarkdownHtml(source) : '';
     }
 
-    function __tmExtractTaskContentTextFromHtml(html, fallback = '') {
+    function __tmExtractTaskContentTextFromHtml(html) {
         const markup = String(html || '');
+        if (!/[<&\0]/.test(markup)) return markup.replace(/\s+/g, ' ').trim();
         if (markup) {
             try {
                 const template = document.createElement('template');
@@ -22414,7 +22211,7 @@ if (!state.homepageOpen) return;
                 if (text) return text;
             } catch (e) {}
         }
-        return String(fallback || '').replace(/\s+/g, ' ').trim() || __tmT("kernel.noContent");
+        return '';
     }
 
     function __tmResolveTaskContentRenderSource(markdownSource, fallbackSource) {
@@ -22432,15 +22229,16 @@ if (!state.homepageOpen) return;
 
     function __tmRememberTaskContentHtml(source, html) {
         const key = String(source || '');
-        if (!key) return html;
+        const entry = { html, text: undefined };
+        if (!key) return entry;
         try {
-            __tmTaskContentHtmlCache.set(key, html);
+            __tmTaskContentHtmlCache.set(key, entry);
             if (__tmTaskContentHtmlCache.size > 1500) {
                 const oldestKey = __tmTaskContentHtmlCache.keys().next().value;
                 if (oldestKey !== undefined) __tmTaskContentHtmlCache.delete(oldestKey);
             }
         } catch (e) {}
-        return html;
+        return entry;
     }
 
     function __tmRememberTaskStatusParse(source, parsed) {
@@ -28052,6 +27850,7 @@ return true;
     }
 
     function __tmRerenderTimelineInPlace(modalEl, options = {}) {
+        const titleStyleBatch = {};
         const modal = modalEl instanceof Element ? modalEl : state.modal;
         const opts = (options && typeof options === 'object') ? options : {};
         const requestedAppendOnly = opts.appendOnly === true;
@@ -28223,7 +28022,7 @@ return true;
                         ${toggle}
                     </span>
                     <span class="tm-task-text ${taskDone ? 'tm-task-done' : ''}" data-level="${row.depth}">
-                        <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${task.id}', event, { surface: 'table' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, task.content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}">${API.renderTaskContentHtml(task.markdown, task.content || '')}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}</span>
+                        <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${task.id}', event, { surface: 'table' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, task.content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}">${API.renderTaskContentHtml(task.markdown, task.content || '')}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}</span>
                     </span>
                 </div>`;
             return `<tr class="tm-timeline-row ${finalRowClass}" data-id="${task.id}" data-depth="${row.depth}" onclick="tmRowClick(event, '${task.id}')" oncontextmenu="tmShowTaskContextMenu(event, '${task.id}')">${__tmRenderTimelineTaskCellsHtml(task, {
@@ -30334,7 +30133,7 @@ return true;
                 if (statusMatch) colsSnapshot[statusMatch[1]] = Number(value) || 0;
             });
             state.viewScroll = state.viewScroll && typeof state.viewScroll === 'object' ? state.viewScroll : {};
-            state.viewScroll[mode] = { left: bodyLeft, cols: colsSnapshot };
+            state.viewScroll[mode] = { groupId: body.dataset?.tmBoardGroup || '', left: bodyLeft, cols: colsSnapshot };
         } catch (e) {}
         const detailScrollSnapshot = __tmCaptureKanbanDetailScrollSnapshot(modal);
         const detailPanel = modal.querySelector('#tmKanbanDetailPanel');
@@ -30399,6 +30198,7 @@ return true;
         try { restore(); } catch (e) {}
         try { requestAnimationFrame(restore); } catch (e) {}
         try { __tmScheduleProgressiveViewRender(mode, refreshRenderJob); } catch (e) {}
+        // Queued rerenders acknowledge the actual body replacement, not the enqueue.
         return true;
     }
 

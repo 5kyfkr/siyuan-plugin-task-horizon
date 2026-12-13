@@ -733,7 +733,8 @@
             });
             const groupsToOrder = [...localGroups.values(), ...parentGroups.values()].filter((group) => group.length > 1);
             if (groupsToOrder.length === 0) return;
-            let flowRanks = options.flowRankMap instanceof Map ? options.flowRankMap : new Map();
+            let flowRanks = options.prefetchedOrders?.get(docId)?.flowRankMap
+                || (options.flowRankMap instanceof Map ? options.flowRankMap : new Map());
             const hasRank = (task) => flowRanks.has(String(task.id)) && Number.isFinite(Number(flowRanks.get(String(task.id))));
             if (!groupsToOrder.every((group) => group.every(hasRank))) {
                 const snapshot = await API.getDocEnhanceSnapshot(docId, 'h2', {
@@ -3378,7 +3379,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                 __tmScheduleSilentRefreshAfterQuickbarUpdate(500);
                 return;
             }
-            __tmSilentRefreshAfterQuickbarUpdate();
+            __tmScheduleSilentRefreshAfterQuickbarUpdate();
             try {
                 if (typeof __tmScheduleMaybeAutoRefreshOnEnter === 'function') {
                     __tmScheduleMaybeAutoRefreshOnEnter('quickbar-refresh-hidden');

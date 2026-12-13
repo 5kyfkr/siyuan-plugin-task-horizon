@@ -33,6 +33,7 @@
     }
 
     function __tmBuildRenderSceneChecklistBodyHtml(options = {}) {
+        const titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
         const bodyAnimClass = String(opts.bodyAnimClass || '');
         const taskBranchId = String(opts.taskBranchId || '').trim();
@@ -441,7 +442,7 @@
                         </div>
                         <div class="tm-checklist-item-main">
                             <div class="${titleRowClass}">
-                                <div class="tm-checklist-title-main"><div class="tm-checklist-title"><span class="tm-checklist-title-button"><span ${titleDragAttrs} data-tm-click-action="checklist-title"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, String(task.content || '').trim() || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}">${titleInnerHtml}</span></span>${reminderHtml}<span data-tm-field="remarkIcon">${remarkIconHtml}</span><span data-tm-field="attachmentIcon">${attachmentIconHtml}</span>${__tmRenderChecklistSubtaskProgress(String(task.id || ''), completedChildren, totalChildren)}</div></div>
+                                <div class="tm-checklist-title-main"><div class="tm-checklist-title"><span class="tm-checklist-title-button"><span ${titleDragAttrs} data-tm-click-action="checklist-title"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, String(task.content || '').trim() || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}">${titleInnerHtml}</span></span>${reminderHtml}<span data-tm-field="remarkIcon">${remarkIconHtml}</span><span data-tm-field="attachmentIcon">${attachmentIconHtml}</span>${__tmRenderChecklistSubtaskProgress(String(task.id || ''), completedChildren, totalChildren)}</div></div>
                                 ${compactMeta}
                                 ${hasChildren ? `<span class="tm-checklist-mobile-toggle" data-tm-click-action="collapse-task" style="opacity:1;pointer-events:auto;">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-tree-toggle-icon')}</span>` : ''}
                             </div>

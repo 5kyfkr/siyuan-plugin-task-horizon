@@ -581,9 +581,22 @@
         state.viewScroll = __tmCloneHostSessionValue(saved.viewScroll || {});
     }
 
+    // A different ordinary view can project the new tree, but another scope owns its own load.
+    function __tmCaptureRefreshLoadGuard() {
+        const token = state.openToken;
+        const generation = state.__tmDocumentLoadGeneration;
+        const groupId = SettingsStore.data.currentGroupId || 'all';
+        const board = () => state.viewMode === 'comboBoard' ? (SettingsStore.data.activeCustomBoardSetId || '') : null;
+        const boardId = board();
+        return () => state.openToken === token && state.__tmDocumentLoadGeneration === generation
+            && (SettingsStore.data.currentGroupId || 'all') === groupId && board() === boardId;
+    }
+
     function __tmRefreshUiContextMatches(snapshot) {
         const saved = (snapshot && typeof snapshot === 'object') ? snapshot : null;
         if (!saved) return false;
+        if (saved.session && (saved.session.currentGroupId !== (SettingsStore.data.currentGroupId || 'all')
+            || saved.session.currentRule !== (SettingsStore.data.currentRule ?? null))) return false;
         const current = {
             viewMode: String(state.viewMode || 'list').trim() || 'list',
             activeDocId: String(state.activeDocId || 'all').trim() || 'all',
@@ -1056,8 +1069,11 @@
         if (state.isRefreshing) {
             return false;
         }
-state.openToken = (Number(state.openToken) || 0) + 1;
+        const boardJob = state.__tmProgressiveViewRender?.viewportBound
+            && state.__tmProgressiveViewRender.openToken === state.openToken ? state.__tmProgressiveViewRender : null;
+        state.openToken = (Number(state.openToken) || 0) + 1;
         const refreshToken = Number(state.openToken) || 0;
+        const generation = state.__tmDocumentLoadGeneration;
         const snapshot = preserveUi ? __tmCaptureRefreshUiState() : null;
         const mode = String(state.viewMode || '').trim();
         let refreshWriteProtectionSeed = new Map();
@@ -1109,7 +1125,9 @@ state.openToken = (Number(state.openToken) || 0) + 1;
             const reloadedWhiteboardState = skipSharedStateReload
                 ? false
                 : await __tmMaybeReloadWhiteboardSharedStateOnManualRefresh(syncedServerState, mode, reason);
-            await loadSelectedDocuments({
+            if (refreshToken !== state.openToken || generation !== state.__tmDocumentLoadGeneration) return false;
+            const isCurrent = __tmCaptureRefreshLoadGuard();
+            const loaded = await loadSelectedDocuments({
                 skipRender: true,
                 showInlineLoading: false,
                 deferProjection: true,
@@ -1124,9 +1142,11 @@ state.openToken = (Number(state.openToken) || 0) + 1;
                 insertedBlockIds: Array.isArray(opt.insertedBlockIds) ? opt.insertedBlockIds.slice() : [],
                 deletedBlockIds: Array.isArray(opt.deletedBlockIds) ? opt.deletedBlockIds.slice() : [],
             });
+            if (loaded === false || !isCurrent()) return false;
             try {
                 await __tmReconcileCurrentGlobalWhiteboardAuthoritative({ forceFresh: true });
             } catch (e) {}
+            if (!isCurrent()) return false;
             __tmApplyManualRefreshMutationProjection(refreshMutationProjection, `refresh-core:${reason}`);
 
             if (preserveUi && snapshot && __tmRefreshUiContextMatches(snapshot)) {
@@ -1146,10 +1166,12 @@ state.openToken = (Number(state.openToken) || 0) + 1;
                 });
             } catch (e) {}
 
+            if (!isCurrent()) return false;
             let removedCount = 0;
             try {
                 removedCount = Number(await __tmSyncWhiteboardFrozenTasksWithLiveTasks()) || 0;
             } catch (e) {}
+            if (!isCurrent()) return false;
             // Apply filters once after all authoritative data, UI state and
             // whiteboard cleanup have settled.
             if (commitView) {
@@ -1213,20 +1235,27 @@ state.openToken = (Number(state.openToken) || 0) + 1;
             }
 
             if (!silent) {
-                __tmRemoveHint(_refreshHint);
                 const syncedLabel = syncedServerState ? __tmT("task.serverSharingConfigSynced") : (reloadedWhiteboardState ? __tmT("task.whiteboardSynced") : '');
                 hint(removedCount > 0 ? __tmT("task.refreshCompleteCleanedUpFrozenTasks", { syncedLabel: syncedLabel, removedCount: removedCount }) : __tmT("task.refreshComplete", { syncedLabel: syncedLabel }), 'success');
             }
-return true;
+            return true;
         } catch (e) {
             if (!silent) {
-                __tmRemoveHint(_refreshHint);
                 hint(__tmT("task.refreshFailed", { message: e.message }), 'error');
             }
-return false;
+            return false;
         } finally {
             state.isRefreshing = false;
-            if (commitView) {
+            // A failed or deferred refresh can leave the same board mounted. Resume its
+            // viewport checks without accepting a different task or projection revision.
+            if (boardJob && boardJob === state.__tmProgressiveViewRender && state.openToken === refreshToken
+                && boardJob.mode === state.viewMode && boardJob.boundBody === state.modal?.querySelector?.('.tm-body.tm-body--kanban')
+                && boardJob.contextKey === __tmGetViewRenderWindowContextKey(boardJob.mode)) {
+                boardJob.openToken = refreshToken;
+                __tmScheduleKanbanProgressiveViewportCheck(boardJob);
+            }
+            if (!silent) __tmRemoveHint(_refreshHint);
+            if (commitView && Number(state.uiInlineLoadingToken) === refreshToken) {
                 try { __tmSetInlineLoading(false); } catch (e) {}
             }
             try { __tmFlushDeferredViewRefreshAfterTaskFieldWork(`refresh-core:${reason}:end`); } catch (e2) {}

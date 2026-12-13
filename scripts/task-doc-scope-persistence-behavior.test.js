@@ -47,7 +47,7 @@ const createWindow = () => {
             return true;
         },
     });
-    const helpers = ['__tmEstimateJsonByteSize', '__tmNormalizeDocScopeDocIds', '__tmNormalizeDocScopeCache', '__tmPruneDocScopeCacheToLimits'];
+    const helpers = ['__tmEstimateJsonByteSize', '__tmNormalizeDocScopeDocIds', '__tmNormalizeDocScopeSequenceScopes', '__tmNormalizeDocScopeCache', '__tmPruneDocScopeCacheToLimits'];
     if (source.includes('function __tmWithDerivedCacheWriteLock(')) helpers.push('__tmWithDerivedCacheWriteLock');
     const start = source.indexOf('    let __tmDocScopeCacheStore = null;');
     const end = source.indexOf('    function __tmScheduleWarmDocScopeCache(', start);

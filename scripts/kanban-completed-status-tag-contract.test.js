@@ -40,7 +40,7 @@ assert.match(
 );
 assert.match(
     renderCard,
-    /if \(kanbanCardFields\.has\('status'\) && __tmShouldRenderTaskCardStatus\(task\) && statusChip\) metaParts\.push\(statusChip\);/,
+    /if \(kanbanCardFields\.has\('status'\) && \(!taskDone \|\| keepCompletedStatusChip\) && __tmShouldRenderTaskCardStatus\(task\)\) \{\s*const opt = __tmResolveTaskStatusDisplayOption[\s\S]*?if \(statusChip\) metaParts\.push\(statusChip\);/,
     'kanban status field visibility must avoid an empty metadata row',
 );
 assert.match(

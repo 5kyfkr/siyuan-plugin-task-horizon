@@ -377,20 +377,19 @@
         return !!targetKey && dueKey < targetKey;
     }
 
-    function __tmFormatTaskCardDateValue(task, view = '') {
+    function __tmFormatTaskCardDateValue(task, view = '', date = __tmGetTaskCardDateValue(task, view)) {
         if (__tmIsCheckinTask(task)) {
-            const date = __tmGetTaskCheckinCurrentDate(task);
             if (!date) return __tmT("settings.checkInScheduleEnded");
             if (date === __tmNormalizeDateOnly(new Date())) {
                 return __tmIsTaskCheckinChecked(task, date) ? __tmT("settings.checkedInToday") : __tmT("settings.checkInDueToday");
             }
             return __tmT("task.nextCheckIn", { value1: __tmFormatTaskCardDateValueFromValue(date) });
         }
-        return __tmFormatTaskCardDateValueFromValue(__tmGetTaskCardDateValue(task, view));
+        return __tmFormatTaskCardDateValueFromValue(date);
     }
 
-    function __tmShouldRenderTaskCardDate(task, view = '') {
-        return __tmTaskCardAlwaysShowFieldEnabled('date') || !!String(__tmGetTaskCardDateValue(task, view) || '').trim();
+    function __tmShouldRenderTaskCardDate(task, view = '', date = __tmGetTaskCardDateValue(task, view)) {
+        return __tmTaskCardAlwaysShowFieldEnabled('date') || !!String(date || '').trim();
     }
 
     function __tmShouldRenderTaskCardRemainingTime(task, dateVisible = false) {
@@ -1055,17 +1054,17 @@
         return !!completedAt && completedAt === __tmNormalizeTaskCompleteAtValue(repeatState.lastCompletedAt);
     }
 
-    function __tmGetRecurringNativeDoneResetDateKey(taskLike) {
-        const task = (taskLike && typeof taskLike === 'object') ? taskLike : {};
+    function __tmGetRecurringOccurrenceDateKey(task) {
+        return __tmNormalizeDateOnly(task?.completionTime) || __tmNormalizeDateOnly(task?.startDate);
+    }
+
+    function __tmGetRecurringNativeDoneResetDateKey(task) {
         if (!__tmIsRecurringNativeDoneHeld(task)) return '';
-        const repeatState = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state || '');
-        const completedDate = __tmGetTaskCompletionDateKey(repeatState.lastCompletedAt || __tmResolveTaskCompletedAtRaw(task, { completedOnly: false }));
-        if (!completedDate) return '';
-        const earliestResetDate = __tmShiftTaskRepeatDateKey(completedDate, 1);
-        const nextOccurrenceDate = __tmNormalizeDateOnly(task?.completionTime || '')
-            || __tmNormalizeDateOnly(task?.startDate || '');
-        if (!nextOccurrenceDate) return earliestResetDate;
-        return nextOccurrenceDate < earliestResetDate ? earliestResetDate : nextOccurrenceDate;
+        const nextDate = __tmGetRecurringOccurrenceDateKey(task);
+        if (nextDate) return nextDate;
+        // Older held tasks may have no scheduled date left.
+        const repeatState = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
+        return __tmShiftTaskRepeatDateKey(__tmGetTaskCompletionDateKey(repeatState.lastCompletedAt), 1);
     }
 
     function __tmNormalizeTaskTomatoAmount(value) {
@@ -2494,7 +2493,8 @@
         const title = String(options?.title || (checkinTask
             ? __tmGetTaskCheckinTodayHint(task)
             : (readOnly ? __tmT("task.theCompletionStateOnlyAppliesInsideThePluginAnd") : ''))).trim();
-        const titleAttr = title ? ` title="${esc(title)}"` : '';
+        const titleAttr = (title ? ` title="${esc(title)}"` : '')
+            + (checkinTask && !options?.title ? ' data-tm-checkin-hint="1"' : '');
         const stopAttr = (type) => options.bindManagerActions
             ? ` data-tm-${type}-action="stop"`
             : ` on${type}="event.stopPropagation()"`;

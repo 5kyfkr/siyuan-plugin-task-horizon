@@ -73,6 +73,40 @@ for (const keepNativeDone of [false, true]) {
     assert.equal(plan({ ...initial, ...clone(result.patch) }, { done: false, restoreCompletionId: result.receipt.completionId }).patch.repeatHistory.length, 0);
 }
 
+// A due-based daily task advances one occurrence per click, even when several are late.
+for (const keepNativeDone of [false, true]) {
+    for (const fromNote of [false, true]) {
+        let current = task({ startDate: '', completionTime: '2026-09-08',
+            repeatRule: { ...initial.repeatRule, anchorDate: '2026-09-08', trigger: 'due', maxOccurrences: 5 } });
+        for (let i = 1; i <= 5; i++) {
+            const held = keepNativeDone && i === 4;
+            const terminal = i === 5;
+            const nativeObserved = fromNote ? { previousDone: false, done: false, targetMarker: 'X' } : null;
+            const result = plan(current, { done: true, nativeObserved }, 'catch-up-' + i, { keepNativeDone });
+            assert.equal(result.patch.done, terminal || held);
+            assert.equal(result.patch.customStatus, terminal || held ? 'done' : 'todo');
+            assert.equal(result.patch.repeatState.pendingNativeDoneReset, held);
+            assert.equal(result.patch.repeatHistory.length, i);
+            assert.equal(result.patch.repeatState.occurrenceCount, Math.min(i + 1, 5));
+            if (!terminal) assert.equal(result.patch.completionTime, '2026-09-' + String(8 + i).padStart(2, '0'));
+            current = { ...current, ...clone(result.patch) };
+        }
+    }
+}
+const noStatus = plan(initial, { done: true }, 'same-status', { undoneStatus: {} });
+assert.equal(noStatus.patch.customStatus, undefined, 'an omitted todo status must not inherit the completed status');
+const heldRound = { ...initial, ...clone(plan(initial, { done: true }, 'native-hold', { keepNativeDone: true }).patch), taskMarker: 'X' };
+const manualUndo = plan(heldRound, { done: false, nativeObserved: { previousDone: true, targetMarker: ' ' } }, 'manual-undo');
+assert.equal(manualUndo.receipt.restoredCompletionId, 'native-hold');
+assert.equal(manualUndo.patch.repeatHistory.length, 0);
+assert.equal(plan(heldRound, { source: 'task-repeat-native-reset', done: false }, 'keep-on', { keepNativeDone: true }).receipt.outcome, 'alreadyApplied');
+const released = plan(heldRound, { source: 'task-repeat-native-reset', done: false }, 'switch-off', { keepNativeDone: false });
+assert.equal(released.patch.done, false);
+assert.equal(released.patch.repeatState.pendingNativeDoneReset, false);
+assert.equal(released.patch.repeatHistory, undefined);
+assert.equal(released.patch.completionTime, undefined);
+assert.equal(released.receipt.restoredCompletionId, undefined);
+
 // A row rendered by normalizeTaskFields keeps the stored rule but rewrites
 // repeatRule.anchorDate to the view date. That display default must not split one
 // legacy round into two identities, or an overdue recurring row cannot complete.

@@ -378,6 +378,21 @@ test('view switches never observe partial detail reads and late reads cannot und
     }
 });
 
+test('a cancelled detail context cannot publish into a new group even if the document revision is unchanged', async () => {
+    const h = createHarness({ remark: 'current' });
+    prepareDetailHydration(h);
+    let current = true;
+    h.context.__tmApplyTaskAttrHostOverrides = async ([task]) => {
+        task.remark = 'stale';
+        current = false;
+    };
+    const result = await h.context.__tmEnsureTaskDetailFieldAttrs(h.store.get('task-a'), {
+        force: true, isCurrent: () => current,
+    });
+    assert.equal(result.remark, 'current');
+    for (const task of [...h.mirrors, h.store.getProjected('task-a')]) assert.equal(task.remark, 'current');
+});
+
 test('detail hydration replays the current queue instead of a patch captured before awaiting', async () => {
     const h = createHarness({ completionTime: '2026-10-22' });
     prepareDetailHydration(h);

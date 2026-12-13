@@ -197,14 +197,17 @@ test('deleting a task container saves the empty document with its fresh revision
                 calls.order.push('freshness');
                 return { map: new Map([[docId, { exists: true, docUpdated: newRevision, taskCount: 0 }]]) };
             },
-            getTasksByDocuments: async () => { calls.order.push('tasks'); return { tasks: [] }; },
+            getTasksByDocuments: async (ids, limit) => {
+                assert.equal(limit, 5000, 'the small per-document read stays bounded');
+                calls.order.push('tasks'); return { tasks: [], limitReachedDocIds: [] };
+            },
         },
         __tmTaskStore: { captureRead: () => ({ revision }), isReadCurrent: (token) => token.revision === revision,
             getFlatMap: () => ({}), removeFlatByDoc: noop },
         __tmFlushSqlTransactionsSafe: async () => true,
         __tmResolveIncrementalRefreshDocIds: async () => [docId],
         __tmCaptureEditorDocumentTaskOrder: () => [], __tmInvalidateTasksQueryCacheByDocId: noop,
-        __tmGetIncrementalTaskQueryLimit: () => 20000,
+        __tmGetIncrementalTaskQueryLimit: () => 5000,
         __tmBuildTaskEnhanceLoadPlan: () => ({ customFieldLoadPlan: { bulkFieldIds: [], deferredListFieldIds: [] } }),
         __tmCaptureLocalTaskPatchWatermarkRevisions: () => new Map(),
         __tmCollectTaskEnhanceTargets: () => ({ taskIds: [], taskDocMap: new Map() }),
@@ -228,13 +231,27 @@ test('deleting a task container saves the empty document with its fresh revision
         'let __tmSqlTransactionFlushInFlight'), context);
     const options = { docIds: [docId], deletedBlockIds: [containerId], forceDocRefresh: true, committed: true,
         commitView: false, reason: 'ws-main-hidden' };
+    const readEmpty = context.API.getTasksByDocuments;
+    for (const flag of ['stale', 'readFailure', 'cancelled', 'truncated', 'limitReached']) {
+        context.API.getTasksByDocuments = async () => ({ tasks: [], [flag]: true });
+        assert.equal(await context.__tmRefreshAffectedDocsIncrementally(options), false);
+        assert.equal(state.taskTree[0].tasks[0], task, flag);
+        assert.equal(state.flatTasks[taskId], task);
+        assert.equal(calls.snapshots.length, 0);
+    }
+    context.API.getTasksByDocuments = readEmpty;
+    calls.order.length = 0;
     assert.equal(await context.__tmRefreshAffectedDocsIncrementally(options), true);
     assert.deepEqual(calls.order, ['freshness', 'tasks'], 'read the document revision before reading its task rows');
     assert.equal(state.taskTree[0].docUpdated, newRevision, 'the stale document list must not supply the saved revision');
     assert.equal(state.taskTree[0].tasks.length, 0);
     assert.equal(state.flatTasks[taskId], undefined);
     assert.equal(calls.snapshots.length, 1);
+    assert.equal(calls.snapshots[0].queryLimit, 20000, 'a complete incremental read must preserve the full scope snapshot budget');
     assert.equal(state.allDocuments[0].updated, oldRevision);
+    context.API.getTasksByDocuments = async () => ({ tasks: [] });
+    assert.equal(await context.__tmRefreshAffectedDocsIncrementally(options), true);
+    assert.equal(calls.snapshots.pop().queryLimit, 5000, 'missing coverage metadata cannot raise the snapshot budget');
 
     // A failed freshness read must leave the existing projection and dirty
     // targets available for the coordinator's retry, without querying tasks.

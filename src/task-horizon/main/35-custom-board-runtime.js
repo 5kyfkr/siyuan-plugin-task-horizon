@@ -35,6 +35,7 @@
             docUpdatedMap: __tmBuildDocUpdatedFingerprintMap(state.allDocuments),
         });
         if (!restored) return false;
+        state.__tmDocumentLoadGeneration = (Number(state.__tmDocumentLoadGeneration) || 0) + 1;
         try { recalcStats(); } catch (e) {}
         __tmRecomputeTaskProjection({ reason: 'custom-board-return-cache' });
         __tmScheduleSilentCacheVerifyAfterFirstPaint({ source: 'custom-board-return-cache', delayMs: 520 });
@@ -649,10 +650,10 @@
         if (!setId || !columns || !signature) return false;
         if (Array.isArray(boardSet?.boards) && boardSet.boards.length > 0 && sourceDocIds.length === 0) return false;
         const previous = __tmCustomBoardProjectionCache.get(setId);
-        const fingerprints = previous?.taskDataReadToken
-            && globalThis.__tmTaskStore?.isReadCurrent?.(previous.taskDataReadToken) === true
-            ? previous.docFingerprints
-            : __tmBuildCustomBoardDocumentFingerprints(sourceDocIds);
+        const taskDataReadToken = globalThis.__tmTaskStore?.captureRead?.(sourceDocIds) || null;
+        const revised = __tmGetRevisedCustomBoardDocIds(sourceDocIds, previous, taskDataReadToken);
+        const updated = __tmBuildCustomBoardDocumentFingerprints(revised);
+        const fingerprints = Object.fromEntries(sourceDocIds.map(id => [id, updated[id] ?? previous?.docFingerprints?.[id]]));
         __tmCustomBoardProjectionCache.delete(setId);
         __tmCustomBoardProjectionCache.set(setId, {
             setId,
@@ -665,7 +666,7 @@
                 tasks: Array.isArray(column?.tasks) ? column.tasks.slice() : [],
             })),
             allVisible: Array.isArray(state.filteredTasks) ? state.filteredTasks.slice() : [],
-            taskDataReadToken: globalThis.__tmTaskStore?.captureRead?.(sourceDocIds) || null,
+            taskDataReadToken,
             docFingerprints: fingerprints,
             cachedAt: Date.now(),
         });
@@ -675,8 +676,16 @@
         return true;
     }
 
+    function __tmGetRevisedCustomBoardDocIds(ids, entry, current) {
+        const previous = entry?.taskDataReadToken;
+        if (!previous?.docRevisions || !current?.docRevisions
+            || previous.unscopedRevision !== current.unscopedRevision) return ids;
+        return ids.filter(id => !entry.docFingerprints?.[id]
+            || previous.docRevisions[id] === undefined || previous.docRevisions[id] !== current.docRevisions[id]);
+    }
+
     function __tmBuildCustomBoardDocumentFingerprints(docIds) {
-        if (typeof __tmBuildTaskProjectionDataSignature !== 'function') return {};
+        if (!docIds.length || typeof __tmBuildTaskProjectionDataSignature !== 'function') return {};
         const tasksByDoc = new Map(docIds.map((id) => [id, []]));
         Object.values(globalThis.__tmTaskStore?.getFlatMap?.() || state.flatTasks || {}).forEach((task) => {
             tasksByDoc.get(String(task?.root_id || task?.docId || '').trim())?.push(task);
@@ -706,27 +715,13 @@
         return requiredIds.filter((id) => !loadedIds.has(id));
     }
 
-    function __tmIsCachedCustomBoardTaskDataCurrent(entry = null) {
-        return __tmGetMissingCachedCustomBoardTaskDocIds(entry).length === 0;
-    }
-
     function __tmGetChangedCachedCustomBoardDocIds(entry = null) {
         const taskStore = globalThis.__tmTaskStore;
         const cachedToken = entry?.taskDataReadToken;
         if (!cachedToken || typeof taskStore?.captureRead !== 'function') return [];
         const requiredIds = __tmGetCachedCustomBoardSourceDocIds(entry);
         if (!requiredIds.length) return [];
-        const currentToken = taskStore.captureRead(requiredIds);
-        if (!currentToken || typeof currentToken !== 'object') return requiredIds;
-        const unscopedChanged = Number(currentToken.unscopedRevision || 0) !== Number(cachedToken.unscopedRevision || 0);
-        const cachedRevisions = cachedToken.docRevisions && typeof cachedToken.docRevisions === 'object'
-            ? cachedToken.docRevisions
-            : {};
-        const currentRevisions = currentToken.docRevisions && typeof currentToken.docRevisions === 'object'
-            ? currentToken.docRevisions
-            : {};
-        const changed = unscopedChanged ? requiredIds
-            : requiredIds.filter((id) => Number(cachedRevisions[id] || 0) !== Number(currentRevisions[id] || 0));
+        const changed = __tmGetRevisedCustomBoardDocIds(requiredIds, entry, taskStore.captureRead(requiredIds));
         const fingerprints = __tmBuildCustomBoardDocumentFingerprints(changed);
         return changed.filter((id) => !entry?.docFingerprints?.[id]
             || !fingerprints[id] || entry.docFingerprints[id] !== fingerprints[id]);
@@ -740,15 +735,18 @@
             if (setId) __tmCustomBoardProjectionCache.delete(setId);
             return false;
         }
+        const sourceDocIds = __tmGetCachedCustomBoardSourceDocIds(cached);
         if (__tmGetMissingCachedCustomBoardTaskDocIds(cached).length
             && typeof __tmRestoreDocSessionTaskState === 'function') {
             __tmRestoreDocSessionTaskState({
-                docIds: __tmGetCachedCustomBoardSourceDocIds(cached),
+                docIds: sourceDocIds,
                 groupId: String(SettingsStore.data.currentGroupId || 'all'),
                 docUpdatedMap: typeof __tmBuildDocUpdatedFingerprintMap === 'function'
                     ? __tmBuildDocUpdatedFingerprintMap(state.allDocuments) : null,
             });
         }
+        // A cache hit can replace an in-flight load without starting a new one.
+        state.__tmDocumentLoadGeneration = (Number(state.__tmDocumentLoadGeneration) || 0) + 1;
         const columns = cached.columns.map((column) => ({
             ...column,
             docIds: Array.isArray(column?.docIds) ? column.docIds.slice() : [],
@@ -766,60 +764,144 @@
         if (dateFilter?.active?.()) {
             try { dateFilter.setCandidates(state.filteredTasks); } catch (e) {}
         }
-        const fresh = __tmGetChangedCachedCustomBoardDocIds(cached).length === 0
-            && __tmIsCachedCustomBoardTaskDataCurrent(cached);
-        if (fresh) cached.taskDataReadToken = globalThis.__tmTaskStore?.captureRead?.(__tmGetCachedCustomBoardSourceDocIds(cached)) || null;
+        // A scope change always schedules a fresh comparison. Avoid hashing the same tasks on first paint.
+        const scopeLoaded = __tmCustomBoardScopeIsLoaded(new Set(sourceDocIds));
+        const fresh = scopeLoaded && __tmGetChangedCachedCustomBoardDocIds(cached).length === 0;
+        if (fresh) cached.taskDataReadToken = globalThis.__tmTaskStore?.captureRead?.(sourceDocIds) || null;
         else __tmScheduleCustomBoardProjectionRefresh(setId);
+        return true;
+    }
+
+    function __tmCaptureCustomBoardRefresh(targetId) {
+        const token = state.openToken;
+        const generation = state.__tmDocumentLoadGeneration;
+        return () => token === state.openToken && generation === state.__tmDocumentLoadGeneration
+            && String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE
+            && String(__tmGetActiveCustomBoardSet()?.id || '').trim() === targetId;
+    }
+
+    async function __tmGetEmptyBoardRefreshDocs(cached, missing, changed, canSkipEmpty) {
+        const empty = new Set();
+        if (missing.length <= 12 || typeof API === 'undefined' || !API?.getTaskCountsByDocuments) return empty;
+        try {
+            const emptySignature = __tmBuildTaskProjectionDataSignature([]);
+            if (!emptySignature) return empty;
+            // A zero count must never mask a deletion, a local edit or a recurring instance.
+            const keep = new Set(changed);
+            for (const doc of state.taskTree || []) keep.add(doc.id);
+            const store = globalThis.__tmTaskStore;
+            for (const task of Object.values(store?.getFlatMap?.() || state.flatTasks || {})) keep.add(task.root_id || task.docId);
+            const candidates = missing.filter(id => !keep.has(id) && cached.docFingerprints?.[id] === emptySignature);
+            if (candidates.length <= 12) return empty;
+            if (!canSkipEmpty() || !await __tmFlushSqlTransactionsSafe('custom-board-cache-count') || !canSkipEmpty()) return empty;
+            const counts = await API.getTaskCountsByDocuments(candidates);
+            if (counts?.unavailable || counts?.readFailure || !(counts?.map instanceof Map)) return empty;
+            for (const id of candidates) if (counts.map.get(id) === 0) empty.add(id);
+        } catch (e) { empty.clear(); }
+        return empty;
+    }
+
+    function __tmCustomBoardScopeIsLoaded(target) {
+        const loaded = state.__tmLoadedDocIdsForTasks || [];
+        return target.size === loaded.length && loaded.every(id => target.has(id))
+            && (state.taskTree || []).every(doc => target.has(doc.id));
+    }
+
+    // A cached projection can display cards before the target documents are loaded.
+    // For a different scope, keep batches private until the entire tree can replace
+    // the previous board. Same-scope edits still use the normal incremental commit.
+    async function __tmRefreshCustomBoardDocuments({ docIds, refreshDocIds, reason, isCurrent }) {
+        const target = new Set(docIds);
+        const loaded = state.__tmLoadedDocIdsForTasks || [];
+        const tree = state.taskTree || [];
+        const switching = !__tmCustomBoardScopeIsLoaded(target);
+        const store = globalThis.__tmTaskStore;
+        const token = switching && store?.captureRead?.(docIds);
+        const current = () => {
+            if (!isCurrent()) return false;
+            if (!switching) return true;
+            return !!token && store.isReadCurrent(token) === true
+                && tree === state.taskTree && loaded === state.__tmLoadedDocIdsForTasks
+                && !globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
+                && !store.listPendingStructural?.().length;
+        };
+        if (!current()) return false;
+        let staged = switching ? tree.filter(doc => target.has(doc.id)) : null;
+        const indexReads = new Map();
+        for (let offset = 0; offset < refreshDocIds.length; offset += 12) {
+            if (!current()) return false;
+            const result = await __tmRefreshAffectedDocsIncrementally({
+                docIds: refreshDocIds.slice(offset, offset + 12),
+                allowUnloadedDocIds: true,
+                commitView: false,
+                refreshView: false,
+                persistCaches: !switching,
+                indexReads,
+                snapshotTree: staged,
+                forceDocRefresh: switching,
+                deferIfDetailBusy: false,
+                reason,
+                isCurrent: current,
+            });
+            if (!result || !current()) return false;
+            if (switching) {
+                if (!Array.isArray(result.taskTree)) return false;
+                staged = result.taskTree;
+            }
+            if (offset + 12 < refreshDocIds.length) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        if (!switching) return true;
+        if (!current() || staged.some(doc => !target.has(doc.id))) return false;
+        __tmMergeLocalTaskPatchIntoTaskTree(staged);
+        const flat = __tmBuildFlatTasksFromTaskSnapshotTree(staged);
+        state.taskTree = staged;
+        state.__tmLoadedDocIdsForTasks = docIds.slice();
+        __tmReplaceFlatTasksThroughTaskStore(flat, { authoritative: true });
+        __tmInvalidateFilteredTaskDerivedStateCache();
+        recalcStats();
+        if (refreshDocIds.length) __tmSchedulePersistTaskIndex({ docIds: refreshDocIds }, indexReads);
+        globalThis.__tmTaskSnapshotService?.schedulePersist?.({ docIds });
         return true;
     }
 
     function __tmScheduleCustomBoardProjectionRefresh(setId = '') {
         const targetId = String(setId || '').trim();
         if (!targetId) return false;
+        const isCurrent = __tmCaptureCustomBoardRefresh(targetId);
         try { if (__tmCustomBoardProjectionRefreshTimer) clearTimeout(__tmCustomBoardProjectionRefreshTimer); } catch (e) {}
         __tmCustomBoardProjectionRefreshTimer = setTimeout(async () => {
             __tmCustomBoardProjectionRefreshTimer = 0;
-            if (String(state.viewMode || '').trim() !== __TM_CUSTOM_BOARD_VIEW_MODE) return;
-            if (String(__tmGetActiveCustomBoardSet()?.id || '').trim() !== targetId) return;
-            const token = Number(state.openToken) || 0;
-            const isTokenCurrent = () => globalThis.__tmRuntimeState?.isCurrentOpenToken?.(token)
-                ?? (token === (Number(state.openToken) || 0));
+            if (!isCurrent()) return;
             const cached = __tmCustomBoardProjectionCache.get(targetId);
             if (!cached) return;
+            const docIds = __tmGetCachedCustomBoardSourceDocIds(cached);
             const changedDocIds = __tmGetChangedCachedCustomBoardDocIds(cached);
             const missingDocIds = __tmGetMissingCachedCustomBoardTaskDocIds(cached);
-            const refreshDocIds = Array.from(new Set([...changedDocIds, ...missingDocIds]));
-            let refreshed = refreshDocIds.length === 0;
-            if (!refreshed && typeof __tmRefreshAffectedDocsIncrementally === 'function') {
-                try {
-                    refreshed = true;
-                    for (let offset = 0; offset < refreshDocIds.length; offset += 12) {
-                        if (!isTokenCurrent() || String(state.viewMode || '').trim() !== __TM_CUSTOM_BOARD_VIEW_MODE
-                            || String(__tmGetActiveCustomBoardSet()?.id || '').trim() !== targetId) return;
-                        refreshed = await __tmRefreshAffectedDocsIncrementally({
-                            docIds: refreshDocIds.slice(offset, offset + 12),
-                            allowUnloadedDocIds: true,
-                            commitView: false,
-                            refreshView: false,
-                            persistCaches: true,
-                            deferIfDetailBusy: false,
-                            reason: 'custom-board-cache-refresh',
-                            isCurrent: () => isTokenCurrent()
-                                && String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE
-                                && String(__tmGetActiveCustomBoardSet()?.id || '').trim() === targetId,
-                        });
-                        if (!refreshed) break;
-                        if (offset + 12 < refreshDocIds.length) await new Promise((resolve) => setTimeout(resolve, 0));
-                    }
-                } catch (e) {
-                    refreshed = false;
-                }
-            }
+            const tree = state.taskTree;
+            const loaded = state.__tmLoadedDocIdsForTasks;
+            const store = globalThis.__tmTaskStore;
+            const countToken = missingDocIds.length > 12 && store?.captureRead?.(missingDocIds);
+            const canSkipEmpty = () => countToken && isCurrent() && store.isReadCurrent(countToken) === true
+                && !globalThis.__tmTaskMutations?.hasPending?.();
+            const empty = await __tmGetEmptyBoardRefreshDocs(cached, missingDocIds, changedDocIds, canSkipEmpty);
+            if (!isCurrent()) return;
+            // The count and its consumer run in separate microtasks. Recheck before skipping any reads.
+            const scopeChanged = tree !== state.taskTree || loaded !== state.__tmLoadedDocIdsForTasks;
+            if (empty.size && (scopeChanged || !canSkipEmpty())) empty.clear();
+            const refreshDocIds = Array.from(new Set([...changedDocIds, ...missingDocIds.filter(id => !empty.has(id))]));
+            let refreshed = false;
+            try {
+                refreshed = !scopeChanged && await __tmRefreshCustomBoardDocuments({
+                    docIds, refreshDocIds, reason: 'custom-board-cache-refresh', isCurrent,
+                });
+            } catch (e) {}
+            if (!isCurrent()) return;
             if (!refreshed) {
                 try {
                     const loaded = await loadSelectedDocuments({
                         source: 'custom-board-cache-refresh',
                         skipRender: true,
+                        deferProjection: true,
                         showInlineLoading: false,
                         preferFastFirstPaint: false,
                         skipFullLoadAfterFastFirstPaint: true,
@@ -830,12 +912,8 @@
                     refreshed = false;
                 }
             }
-            if (refreshed
-                && isTokenCurrent()
-                && String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE
-                && String(__tmGetActiveCustomBoardSet()?.id || '').trim() === targetId) {
+            if (refreshed && isCurrent()) {
                 __tmBuildCustomBoardProjection();
-                __tmRememberCurrentCustomBoardProjectionCache();
                 try { render(); } catch (e) {}
             }
         }, 220);
@@ -862,17 +940,15 @@
         state.__tmCustomBoardSequenceScopesByBoard = null;
         try { render(); } catch (e) {}
         try {
-            await loadSelectedDocuments({
+            return await loadSelectedDocuments({
                 source: 'custom-board-change',
                 preferFastFirstPaint: true,
                 retryEmptyDocScope: true,
-            });
+            }) !== false;
         } catch (e) {
             try { hint(String(e?.message || e), 'warning'); } catch (e2) {}
+            return false;
         }
-        __tmRememberCurrentCustomBoardProjectionCache();
-        try { render(); } catch (e) {}
-        return true;
     }
 
     window.tmOpenCustomBoardSetManager = function() {
@@ -1135,7 +1211,9 @@
             try { hint(__tmT("task.combinationBoardExpiredAccessLimited"), 'warning'); } catch (e) {}
         }
         if (String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE) {
-            void __tmReloadCustomBoardTasks();
+            // A license notification can update the menu without changing the active set.
+            if (changed) void __tmReloadCustomBoardTasks();
+            else __tmRefreshCustomBoardSetTopbarSelection();
         }
         return changed;
     }
@@ -1262,9 +1340,10 @@
     }
 
     function __tmScheduleCustomBoardScopeVerification(cacheKey, boardSet, cachedResolved, resolveOptions, options = {}) {
+        const setId = String(boardSet?.id || '').trim();
+        const isCurrent = __tmCaptureCustomBoardRefresh(setId);
         const verify = async () => {
-            if (String(state.viewMode || '').trim() !== __TM_CUSTOM_BOARD_VIEW_MODE) return;
-            if (String(__tmGetActiveCustomBoardSet()?.id || '') !== String(boardSet?.id || '')) return;
+            if (!isCurrent()) return;
             const fresh = await __tmResolveCustomBoardSetDocumentScopesFresh(boardSet, {
                 ...resolveOptions,
                 forceRefreshScope: false,
@@ -1273,37 +1352,32 @@
                 verifyCachedScope: false,
                 preferFastScope: false,
             });
+            if (!isCurrent()) return;
             __tmRememberCustomBoardSetDocumentScopes(cacheKey, fresh, { verifiedAt: Date.now() });
             if (__tmCustomBoardScopeMapsMatch(cachedResolved, fresh)) return;
-            if (String(state.viewMode || '').trim() !== __TM_CUSTOM_BOARD_VIEW_MODE) return;
-            if (String(__tmGetActiveCustomBoardSet()?.id || '') !== String(boardSet?.id || '')) return;
-            const setId = String(boardSet?.id || '').trim();
-            const previousDocIds = new Set(Array.isArray(cachedResolved?.docIds) ? cachedResolved.docIds : []);
+            const previousDocIds = new Set(state.__tmLoadedDocIdsForTasks || []);
             const addedDocIds = fresh.docIds.filter((docId) => !previousDocIds.has(docId));
             __tmCustomBoardProjectionCache.delete(setId);
-            state.__tmCustomBoardSourceDocIdsByBoard = fresh.boardDocIds;
-        state.__tmCustomBoardSequenceScopesByBoard = fresh.boardSequenceScopes;
-            let refreshed = addedDocIds.length === 0;
-            if (!refreshed && addedDocIds.length <= 12 && typeof __tmRefreshAffectedDocsIncrementally === 'function') {
+            let refreshed = false;
+            if (addedDocIds.length <= 12) {
                 try {
-                    refreshed = await __tmRefreshAffectedDocsIncrementally({
-                        docIds: addedDocIds,
-                        allowUnloadedDocIds: true,
-                        commitView: false,
-                        refreshView: false,
-                        persistCaches: true,
-                        deferIfDetailBusy: false,
-                        reason: 'custom-board-scope-refresh',
+                    refreshed = await __tmRefreshCustomBoardDocuments({
+                        docIds: fresh.docIds, refreshDocIds: addedDocIds,
+                        reason: 'custom-board-scope-refresh', isCurrent,
                     });
-                } catch (e) {
-                    refreshed = false;
-                }
+                } catch (e) {}
             }
+            if (refreshed && isCurrent()) {
+                state.__tmCustomBoardSourceDocIdsByBoard = fresh.boardDocIds;
+                state.__tmCustomBoardSequenceScopesByBoard = fresh.boardSequenceScopes;
+            }
+            if (!isCurrent()) return;
             if (!refreshed) {
                 try {
                     const loaded = await loadSelectedDocuments({
                         source: 'custom-board-scope-refresh',
                         skipRender: true,
+                        deferProjection: true,
                         showInlineLoading: false,
                         preferFastFirstPaint: false,
                         skipFullLoadAfterFastFirstPaint: true,
@@ -1313,11 +1387,8 @@
                     refreshed = false;
                 }
             }
-            if (!refreshed) return;
-            if (String(state.viewMode || '').trim() !== __TM_CUSTOM_BOARD_VIEW_MODE) return;
-            if (String(__tmGetActiveCustomBoardSet()?.id || '').trim() !== setId) return;
+            if (!refreshed || !isCurrent()) return;
             __tmBuildCustomBoardProjection();
-            __tmRememberCurrentCustomBoardProjectionCache();
             try { render(); } catch (e) {}
         };
         const runVerification = () => {
@@ -1483,17 +1554,20 @@
         const dateFilterActive = dateFilter?.active?.() === true;
         const parentById = new Map(allTasks.map((task) => [String(task?.id || '').trim(), task]));
         const isHiddenByVisibility = (task) => globalThis.__tmProjectVisibility?.isTaskHidden?.(task) === true;
-        const isHiddenByCompletion = (task, rule) => {
+        const hideDoneForRule = (rule) => {
             const conditions = Array.isArray(rule?.conditions) ? rule.conditions : [];
             const includesDone = conditions.some((condition) => condition?.field === 'done'
                 && condition?.operator === '='
                 && (condition?.value === true || String(condition?.value) === 'true' || condition?.value === ''));
             const allStatuses = conditions.some((condition) => condition?.field === 'done'
                 && condition?.operator === '=' && String(condition?.value) === '__all__');
+            return state.showCompletedTasks !== true && !includesDone && !allStatuses;
+        };
+        const isHiddenByCompletion = (task, hideDone) => {
             const done = typeof __tmIsTaskCompletedForProjection === 'function'
                 ? __tmIsTaskCompletedForProjection(task)
                 : (typeof __tmIsTaskDoneEffective === 'function' ? __tmIsTaskDoneEffective(task) : task?.done === true);
-            if (done && state.showCompletedTasks !== true && !includesDone && !allStatuses) return true;
+            if (done && hideDone) return true;
             if (state.showCompletedTasks !== true && typeof __tmIsTaskCanceled === 'function' && __tmIsTaskCanceled(task)) return true;
             let parentId = String(task?.parentTaskId || task?.parent_task_id || '').trim();
             const seen = new Set();
@@ -1504,7 +1578,7 @@
                 const parentDone = typeof __tmIsTaskCompletedForProjection === 'function'
                     ? __tmIsTaskCompletedForProjection(parent)
                     : (typeof __tmIsTaskDoneEffective === 'function' ? __tmIsTaskDoneEffective(parent) : parent?.done === true);
-                if ((parentDone && state.showCompletedTasks !== true && !includesDone && !allStatuses)
+                if ((parentDone && hideDone)
                     || (state.showCompletedTasks !== true && typeof __tmIsTaskCanceled === 'function' && __tmIsTaskCanceled(parent))) return true;
                 parentId = String(parent.parentTaskId || parent.parent_task_id || '').trim();
             }
@@ -1512,6 +1586,7 @@
         };
 
         const customOrderTaskPoolByRuleId = new Map();
+        // Shared only for this projection. Custom-order task pools and document order are significant.
         const tasksByDocIndex = new WeakMap();
         const buildTasksByDocIndex = (tasks) => {
             if (tasksByDocIndex.has(tasks)) return tasksByDocIndex.get(tasks);
@@ -1522,8 +1597,9 @@
                 if (!index.has(docId)) index.set(docId, []);
                 index.get(docId).push(task);
             });
-            tasksByDocIndex.set(tasks, index);
-            return index;
+            const pool = { index, visibleScopes: new Map() };
+            tasksByDocIndex.set(tasks, pool);
+            return pool;
         };
 
         const columns = (Array.isArray(set?.boards) ? set.boards : []).map((board) => {
@@ -1550,15 +1626,21 @@
                 }
                 taskPool = customOrderTaskPoolByRuleId.get(ruleKey) || allTasks;
             }
-            const taskIndex = buildTasksByDocIndex(taskPool);
-            let scopeTasks = [];
-            docIds.forEach((docId) => scopeTasks.push(...(taskIndex.get(docId) || [])));
-            if (typeof __tmIsInboxHiddenFromAllTab === 'function') {
-                scopeTasks = scopeTasks.filter((task) => !__tmIsInboxHiddenFromAllTab(task?.root_id || task?.docId));
+            const { index, visibleScopes } = buildTasksByDocIndex(taskPool);
+            const orderedDocIds = Array.from(docIds);
+            const scopeKey = JSON.stringify(orderedDocIds);
+            const scopeReused = visibleScopes.has(scopeKey);
+            if (!scopeReused) {
+                let base = [];
+                docIds.forEach((docId) => base.push(...(index.get(docId) || [])));
+                if (typeof __tmIsInboxHiddenFromAllTab === 'function') {
+                    base = base.filter((task) => !__tmIsInboxHiddenFromAllTab(task?.root_id || task?.docId));
+                }
+                const visible = globalThis.__tmProjectVisibility?.filterTasks?.(base);
+                visibleScopes.set(scopeKey, (Array.isArray(visible) ? visible : base).filter(task => !isHiddenByVisibility(task)));
             }
-            const visibleByProject = globalThis.__tmProjectVisibility?.filterTasks?.(scopeTasks);
-            if (Array.isArray(visibleByProject)) scopeTasks = visibleByProject;
-            scopeTasks = scopeTasks.filter((task) => !isHiddenByVisibility(task) && !isHiddenByCompletion(task, rule));
+            const hideDone = hideDoneForRule(rule);
+            const scopeTasks = visibleScopes.get(scopeKey).filter(task => !isHiddenByCompletion(task, hideDone));
             const ruleUnavailable = !!board.ruleId && !rule;
             const hasRuleConditions = !!(rule && Array.isArray(rule.conditions) && rule.conditions.length);
             let matched = ruleUnavailable ? [] : scopeTasks;
@@ -1575,6 +1657,8 @@
             const sortRules = typeof __tmGetNormalizedRuleSorts === 'function'
                 ? __tmGetNormalizedRuleSorts(rule)
                 : (Array.isArray(rule?.sort) ? rule.sort : []);
+                const finishColumn = tasks => ({ ...board, rule, docIds: orderedDocIds, tasks });
+            if (!matched.length) return finishColumn([]);
             const matchedIds = new Set(matched.map((task) => String(task?.id || '').trim()).filter(Boolean));
             const scopeById = new Map(scopeTasks.map((task) => [String(task?.id || '').trim(), task]).filter(([id]) => !!id));
             const keepWholeMatchedTaskSubtree = rule?.keepMatchedTaskSubtree === true;
@@ -1621,11 +1705,12 @@
             const sortSiblings = (items) => {
                 const source = Array.isArray(items) ? items : [];
                 if (source.length <= 1) return source;
-                if (sortRules.length && typeof RuleManager !== 'undefined') return RuleManager.applyRuleSort(source, rule, ruleRuntime);
-                return __tmSortPinnedTasksFirst(source.slice(), (a, b) => {
-                    if (typeof __tmCompareTasksByDocFlow === 'function') return __tmCompareTasksByDocFlow(a, b);
-                    return 0;
-                });
+                return sortRules.length && typeof RuleManager !== 'undefined'
+                    ? RuleManager.applyRuleSort(source, rule, ruleRuntime)
+                    : __tmSortPinnedTasksFirst(source.slice(), (a, b) => {
+                        if (typeof __tmCompareTasksByDocFlow === 'function') return __tmCompareTasksByDocFlow(a, b);
+                        return 0;
+                    });
             };
             const tasks = [];
             const visited = new Set();
@@ -1634,7 +1719,6 @@
                     const id = String(task?.id || '').trim();
                     if (!id || visited.has(id)) return;
                     visited.add(id);
-                    if (isHiddenByVisibility(task) || isHiddenByCompletion(task, rule)) return;
                     const isMatched = matchedIds.has(id);
                     const isMatchedRoot = keepWholeMatchedTaskSubtree && matchedRootIds.has(id);
                     const showWholeRoot = keepWholeRoot || isMatchedRoot;
@@ -1679,7 +1763,7 @@
                     sequenceTasks = tasks.filter((task) => sequenced.has(String(task?.id || '').trim()));
                 }
             }
-            return { ...board, rule, docIds: Array.from(docIds), tasks: sequenceTasks };
+            return finishColumn(sequenceTasks);
         });
         const allVisible = [];
         const seenTaskIds = new Set();

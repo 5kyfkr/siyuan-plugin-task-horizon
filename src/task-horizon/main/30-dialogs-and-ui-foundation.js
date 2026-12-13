@@ -3785,11 +3785,14 @@ return Number(state.contextInteractionQuietUntil || 0);
         } catch (e) {}
     }
 
-    function __tmGetVisibleTaskFingerprint() {
+    function __tmGetVisibleTaskFingerprint(tasks = state.filteredTasks) {
         try {
+            const schema = globalThis.__tmTaskFieldSchema;
+            const fields = schema.getFields();
+            const plan = { fields, readKeys: fields.map(field => schema.getReadKeys(field)), structuredFields: schema.getGroup('structured') };
             const ids = [];
             const revs = [];
-            (Array.isArray(state.filteredTasks) ? state.filteredTasks : []).forEach((task) => {
+            (Array.isArray(tasks) ? tasks : []).forEach((task) => {
                 const id = String(task?.id || task?.blockId || '').trim();
                 if (!id) return;
                 const taskDone = typeof __tmIsTaskDoneEffective === 'function'
@@ -3799,7 +3802,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                 revs.push([
                     id,
                     String(task?.updated || task?.updatedAt || '').trim(),
-                    buildVerifyTaskFieldSignature(task),
+                    buildVerifyTaskFieldSignature(task, plan),
                     taskDone ? 1 : 0,
                     String(task?.startDate || task?.start_date || '').trim(),
                     String(task?.completionTime || task?.completion_time || task?.taskCompleteAt || '').trim(),
@@ -3819,7 +3822,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                 .map((id) => String(id || '').trim())
                 .filter(Boolean)
                 .sort();
-            return JSON.stringify({
+            const fingerprint = {
                 groupId: String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all',
                 activeDocId: String(state.activeDocId || 'all').trim() || 'all',
                 viewMode: String(state.viewMode || '').trim(),
@@ -3830,7 +3833,8 @@ return Number(state.contextInteractionQuietUntil || 0);
                 revs,
                 docs: docIds,
                 tabs: tabDocIds,
-            });
+            };
+            return JSON.stringify(fingerprint);
         } catch (e) {
             return '';
         }
@@ -3839,10 +3843,15 @@ return Number(state.contextInteractionQuietUntil || 0);
     function __tmScheduleSilentCacheVerifyAfterFirstPaint(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         const source = String(opts.source || 'cache-first-paint').trim() || 'cache-first-paint';
-        if (source.includes(':verify')) return false;
+        if (source.includes(':verify')) {
+            return false;
+        }
         const token = Number(state.openToken) || 0;
         const groupId = String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
         const delayMs = Math.max(240, Number(opts.delayMs || 650) || 650);
+        const stale = () => token !== (Number(state.openToken) || 0)
+            || (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId
+            || opts.isCurrent?.() === false;
         state.__tmCacheFirstPaintNeedsVerify = true;
         state.__tmCacheFirstPaintVerifyGroupId = groupId;
         try {
@@ -3852,8 +3861,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             const retryMs = Math.max(240, Math.min(delayMs, 600));
             state.__tmSilentCacheVerifyTimer = setTimeout(() => {
                 state.__tmSilentCacheVerifyTimer = 0;
-                if (token !== (Number(state.openToken) || 0)) return;
-                if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
+                if (stale()) return;
                 __tmScheduleSilentCacheVerifyAfterFirstPaint({ ...opts, delayMs: 240 });
             }, retryMs);
             return true;
@@ -3861,8 +3869,13 @@ return Number(state.contextInteractionQuietUntil || 0);
         state.__tmSilentCacheVerifyTimer = setTimeout(() => {
             state.__tmSilentCacheVerifyTimer = 0;
             const run = async () => {
-                if (token !== (Number(state.openToken) || 0)) return;
-                if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
+                if (stale()) return;
+                // The targeted board reload publishes into the same task store as
+                // verification. Probe the resulting tree, never race that write.
+                if (opts.indexReload) {
+                    await opts.indexReload;
+                    if (stale()) return;
+                }
                 const now = Date.now();
                 const quietUntil = Number(state.contextInteractionQuietUntil || 0);
                 const deferForScroll = __tmShouldDeferMainViewRefreshForActiveScroll({
@@ -3903,22 +3916,32 @@ return Number(state.contextInteractionQuietUntil || 0);
                             return null;
                         }
                     })();
-                    if (token !== (Number(state.openToken) || 0)) return;
-                    if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
+                    if (stale()) return;
                     if (verified.complete) {
+                        if (opts.indexReload && !verified.changed && ['kanban', 'checklist'].includes(state.viewMode)) {
+                            __tmRememberGroupRepairCandidate(groupId, state.__tmLoadedDocIdsForTasks);
+                        }
                         state.__tmCacheFirstPaintNeedsVerify = false;
                         state.__tmCacheFirstPaintVerifyGroupId = '';
                         state.__tmLastCacheVerifyAt = Date.now();
                     }
                     const afterFingerprint = __tmGetVisibleTaskFingerprint();
                     const verifiedUnchanged = !!(afterFingerprint && beforeFingerprint && afterFingerprint === beforeFingerprint);
-                    if (!verifyContextChanged && afterFingerprint && beforeFingerprint && afterFingerprint !== beforeFingerprint) {
+                    const fingerprintChanged = !!(afterFingerprint && beforeFingerprint && !verifiedUnchanged);
+                    if (!verifyContextChanged && !verified.changed && fingerprintChanged) {
+                        try {
+                            globalThis.__tmRecomputeTaskProjection?.({ reason: `${source}:verify-fingerprint` });
+                        } catch (e) {}
+                    }
+                    if (!verifyContextChanged && fingerprintChanged) {
                         try { recalcStats(); } catch (e) {}
+                        let handled = false;
                         try {
                             const modal = state.modal instanceof Element ? state.modal : null;
-                            if (!modal || !__tmRerenderCurrentViewInPlace(modal)) render();
-                        } catch (e) {
-                            try { render(); } catch (e2) {}
+                            handled = modal && __tmRerenderCurrentViewInPlace(modal, {});
+                        } catch (e) {}
+                        if (!handled) {
+                            try { render(); } catch (e) {}
                         }
                     }
                     try {
@@ -3946,8 +3969,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                             } catch (e) {}
                         }
                     } catch (e) {}
-                } catch (e) {
-                } finally {
+                } catch (e) {} finally {
                     state.__tmSilentCacheVerifyInFlight = false;
                 }
             };
@@ -3956,21 +3978,24 @@ return Number(state.contextInteractionQuietUntil || 0);
         return true;
     }
 
-    async function __tmProbeCurrentGroupTaskFreshness() {
-        const docIds = Array.from(new Set((Array.isArray(state.__tmLoadedDocIdsForTasks) ? state.__tmLoadedDocIdsForTasks : [])
+    async function __tmProbeCurrentGroupTaskFreshness(scope = {}) {
+        const ids = scope.docIds ?? state.__tmLoadedDocIdsForTasks;
+        const tree = scope.taskTree ?? state.taskTree;
+        const docIds = Array.from(new Set((Array.isArray(ids) ? ids : [])
             .map((id) => String(id || '').trim())
             .filter((id) => __tmIsLikelyBlockId(id)))).sort();
         if (!docIds.length || !API || typeof API.getTaskFreshnessByDocuments !== 'function') {
             return { status: 'unknown', changed: false, unavailable: true, docCount: docIds.length };
         }
-        const taskTreeByDocId = new Map((Array.isArray(state.taskTree) ? state.taskTree : [])
+        const taskTreeByDocId = new Map((Array.isArray(tree) ? tree : [])
             .map((doc) => [String(doc?.id || '').trim(), doc])
             .filter(([id]) => !!id));
         const allDocumentsById = new Map((Array.isArray(state.allDocuments) ? state.allDocuments : [])
             .map((doc) => [String(doc?.id || '').trim(), doc])
             .filter(([id]) => !!id));
         const localMap = new Map();
-        let visited = 0;
+        const clock = () => globalThis.performance?.now?.() ?? Date.now();
+        let sliceStarted = clock(), visited = 0;
         for (const docId of docIds) {
             const doc = taskTreeByDocId.get(docId) || allDocumentsById.get(docId) || null;
             const seenTaskIds = new Set();
@@ -3994,7 +4019,11 @@ return Number(state.contextInteractionQuietUntil || 0);
                 if (Array.isArray(task.children)) {
                     for (const child of task.children) stack.push(child);
                 }
-                if (++visited % 512 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+                // Yield on elapsed work, not on every fixed batch of a fast scan.
+                if (++visited % 256 === 0 && clock() - sliceStarted >= 6) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    sliceStarted = clock();
+                }
             }
             localMap.set(docId, {
                 docUpdated: String(doc?.updated || doc?.docUpdated || allDocumentsById.get(docId)?.updated || '').trim(),
@@ -4034,47 +4063,65 @@ return Number(state.contextInteractionQuietUntil || 0);
         const groupId = String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
         const activeDocId = String(state.activeDocId || 'all');
         const viewMode = String(state.viewMode || '');
-        const isCurrent = () => token === (Number(state.openToken) || 0)
+        const boardId = viewMode === 'comboBoard' ? SettingsStore.data.activeCustomBoardSetId : null;
+        const loadedScope = state.__tmLoadedDocIdsForTasks;
+        const generation = state.__tmDocumentLoadGeneration;
+        const isContextCurrent = () => token === (Number(state.openToken) || 0)
             && (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') === groupId
             && String(state.activeDocId || 'all') === activeDocId
             && String(state.viewMode || '') === viewMode
+            && (viewMode !== 'comboBoard' || boardId === SettingsStore.data.activeCustomBoardSetId)
+            && generation === state.__tmDocumentLoadGeneration
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
-        const key = `${token}:${groupId}:${activeDocId}:${viewMode}`;
+        const isCurrent = () => isContextCurrent() && loadedScope === state.__tmLoadedDocIdsForTasks;
+        const key = JSON.stringify([token, groupId, activeDocId, viewMode, boardId, generation]);
         const previous = state.__tmCachedScopeVerifyInFlight;
-        if (previous?.key === key) return await previous.promise;
+        if (previous?.key === key && previous.loadedScope === loadedScope) {
+            return await previous.promise;
+        }
         const request = Promise.resolve().then(async () => {
             if (!isCurrent()) return { complete: false };
+            const probeRead = options.freshness ? null : globalThis.__tmTaskStore?.captureRead?.(loadedScope);
             const freshness = options.freshness || await __tmProbeCurrentGroupTaskFreshness();
-            if (!isCurrent()) return { complete: false };
+            if (!isCurrent() || (probeRead && globalThis.__tmTaskStore?.isReadCurrent?.(probeRead) !== true)) return { complete: false };
             if (freshness?.status === 'unchanged') {
                 // Block freshness does not describe which custom attributes
                 // an older snapshot/index actually loaded. Repair that coverage
                 // independently, including a tab group's aggregate context.
                 const plan = typeof __tmBuildRuntimeCustomFieldLoadPlan === 'function'
                     ? __tmBuildRuntimeCustomFieldLoadPlan() : null;
+                const changedFieldDocIds = new Set();
                 let changed = false;
                 let complete = true;
                 if (plan?.bulkFieldIds?.length) {
                     const meta = await __tmHydrateMissingRuntimeCustomFields(plan.bulkFieldIds, { isCurrent });
+                    meta?.changedDocIds?.forEach(id => changedFieldDocIds.add(id));
                     complete = meta?.queryComplete !== false;
-                    changed = Number(meta?.taskCount || 0) > 0;
+                    changed = Number(meta?.changedTaskCount ?? meta?.taskCount ?? 0) > 0;
                 }
                 if (!isCurrent()) return { complete: false };
                 if (plan?.deferredListFieldIds?.length && String(state.viewMode || '') === 'list') {
                     const meta = await __tmHydrateVisibleListCustomFields(plan.deferredListFieldIds, { onlyMissing: true, isCurrent });
+                    meta?.changedDocIds?.forEach(id => changedFieldDocIds.add(id));
                     complete = complete && meta?.queryComplete !== false;
-                    changed = Number(meta?.taskCount || 0) > 0 || changed;
+                    changed = Number(meta?.changedTaskCount ?? meta?.taskCount ?? 0) > 0 || changed;
                 }
                 if (!isCurrent()) return { complete: false };
                 if (changed) __tmRecomputeTaskProjection({ reason: source });
-                return { complete, changed, incremental: true };
+                return { complete, changed, incremental: true, changedFieldDocIds };
             }
             // A failed lightweight read must not cause a heavier full-scope read.
-            if (freshness?.readFailure) return { complete: false };
+            if (freshness?.readFailure) {
+                return { complete: false };
+            }
             if (freshness?.status === 'changed') {
                 const docIds = Array.from(new Set((freshness.changedDocIds || []).filter(__tmIsLikelyBlockId)));
-                if (!docIds.length) return { complete: false };
+                if (!docIds.length) {
+                    return { complete: false };
+                }
                 const refreshedDocIds = [];
+                const indexReads = new Map();
+                let recentRepairs = null;
                 let complete = true;
                 try {
                     for (let i = 0; i < docIds.length; i += 12) {
@@ -4089,24 +4136,32 @@ return Number(state.contextInteractionQuietUntil || 0);
                             preserveRenderWindow: true,
                             commitView: false,
                             persistCaches: false,
+                            indexReads,
                             docFreshnessMap: freshness.docFreshnessMap,
+                            onRepairRead: docIds.length <= 2 ? data => { recentRepairs = data; } : null,
                             withFilters: false,
                             reason: source,
                             isCurrent,
                         });
                         if (!refreshed || !isCurrent()) { complete = false; break; }
                         refreshedDocIds.push(...batch);
+                        // The authoritative refresh itself advances the document revision.
+                        recentRepairs?.forEach((record, id) => { record.readToken = globalThis.__tmTaskStore?.captureRead?.([id]); });
                         await new Promise((resolve) => setTimeout(resolve, 0));
                     }
                 } catch (e) { complete = false; }
                 if (!isCurrent()) return { complete: false };
                 if (refreshedDocIds.length) {
                     __tmRecomputeTaskProjection({ reason: source });
-                    __tmSchedulePersistTaskIndex({ docIds: refreshedDocIds, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT, delayMs: 300 });
+                    __tmSchedulePersistTaskIndex({ docIds: refreshedDocIds, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT, delayMs: 300 }, indexReads);
                     __tmSchedulePersistTaskSnapshot({
                         docIds: state.__tmLoadedDocIdsForTasks, changedDocIds: refreshedDocIds,
                         groupId, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT, delayMs: 420,
                     });
+                }
+                if (complete && refreshedDocIds.length && ['kanban', 'checklist', 'comboBoard'].includes(viewMode) && activeDocId === 'all'
+                    && typeof __tmRememberGroupRepairCandidate === 'function') {
+                    __tmRememberGroupRepairCandidate(groupId, loadedScope, recentRepairs);
                 }
                 return { complete, changed: refreshedDocIds.length > 0, incremental: true };
             }
@@ -4116,7 +4171,9 @@ return Number(state.contextInteractionQuietUntil || 0);
             const fallbackAtByGroup = state.__tmDocGroupFreshnessFallbackAtByGroup
                 || (state.__tmDocGroupFreshnessFallbackAtByGroup = {});
             const lastFallbackAt = Number(fallbackAtByGroup[groupId] || 0);
-            if (lastFallbackAt && now - lastFallbackAt < 60000) return { complete: false };
+            if (lastFallbackAt && now - lastFallbackAt < 60000) {
+                return { complete: false };
+            }
             fallbackAtByGroup[groupId] = now;
             const loaded = await loadSelectedDocuments({
                 skipRender: true, showInlineLoading: false, preferFastFirstPaint: false,
@@ -4125,11 +4182,15 @@ return Number(state.contextInteractionQuietUntil || 0);
                 skipSessionRestoreFirstPaint: true, skipDocSessionRestoreFirstPaint: true,
                 skipFullLoadAfterFastFirstPaint: true, source: `${source}:freshness-unknown`,
             });
-            return { complete: loaded !== false && isCurrent(), changed: true };
+            // A successful full load replaces the scope array itself.
+            const refreshed = loaded !== false && isContextCurrent();
+            return { complete: refreshed, changed: refreshed };
         });
-        const entry = { key, promise: request };
+        const entry = { key, loadedScope, promise: request };
         state.__tmCachedScopeVerifyInFlight = entry;
-        try { return await request; }
+        try {
+            return await request;
+        }
         finally { if (state.__tmCachedScopeVerifyInFlight === entry) state.__tmCachedScopeVerifyInFlight = null; }
     }
 
@@ -4137,15 +4198,18 @@ return Number(state.contextInteractionQuietUntil || 0);
         const opts = (options && typeof options === 'object') ? options : {};
         const token = Number(state.openToken) || 0;
         const groupId = String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+        const generation = state.__tmDocumentLoadGeneration;
         const source = String(opts.source || 'switch-doc-group:snapshot-verify').trim() || 'switch-doc-group:snapshot-verify';
         const delayMs = Math.max(240, Number(opts.delayMs || 1700) || 1700);
+        const stale = () => token !== (Number(state.openToken) || 0)
+            || (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId
+            || generation !== state.__tmDocumentLoadGeneration;
         try {
             if (state.__tmDocGroupSwitchVerifyTimer) clearTimeout(state.__tmDocGroupSwitchVerifyTimer);
         } catch (e) {}
         const run = async () => {
             state.__tmDocGroupSwitchVerifyTimer = 0;
-            if (token !== (Number(state.openToken) || 0)) return;
-            if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
+            if (stale()) return;
             const gate = __tmGetBackgroundRefreshGateMeta(source);
             if (!gate.allowRun) {
                 if (gate.parkUntilVisible) return;
@@ -4158,11 +4222,19 @@ return Number(state.contextInteractionQuietUntil || 0);
                     scopeVerifyTtlMs: Math.max(5000, Number(opts.scopeVerifyTtlMs || 60000) || 60000),
                 });
             } catch (e) {}
-            if (token !== (Number(state.openToken) || 0)) return;
-            if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
+            if (stale()) return;
+            const loadedScope = state.__tmLoadedDocIdsForTasks;
+            const probeRead = globalThis.__tmTaskStore?.captureRead?.(loadedScope);
             const freshness = await __tmProbeCurrentGroupTaskFreshness();
+            if (stale()) return;
+            if (loadedScope !== state.__tmLoadedDocIdsForTasks || (probeRead && globalThis.__tmTaskStore?.isReadCurrent?.(probeRead) !== true)) {
+                schedule(480);
+                return;
+            }
             const freshnessStatus = String(freshness?.status || (freshness?.changed ? 'changed' : 'unknown')).trim() || 'unknown';
-            if (freshness?.readFailure) return;
+            if (freshness?.readFailure) {
+                return;
+            }
             const refreshGate = __tmGetBackgroundRefreshGateMeta(`${source}:task-refresh`);
             if (!refreshGate.allowRun) {
                 if (refreshGate.parkUntilVisible) return;
@@ -4177,10 +4249,27 @@ return Number(state.contextInteractionQuietUntil || 0);
                 isCurrent: () => token === (Number(state.openToken) || 0)
                     && (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') === groupId,
             });
-            if (!verified.complete && !verified.changed) return;
+            if (stale()) return;
+            if (verified.complete) {
+                state.__tmCacheFirstPaintNeedsVerify = false;
+                state.__tmCacheFirstPaintVerifyGroupId = '';
+                state.__tmLastCacheVerifyAt = Date.now();
+                if (opts.persistVerifiedIndex && loadedScope?.length && loadedScope === state.__tmLoadedDocIdsForTasks) {
+                    try {
+                        if (!verified.changed) {
+                            globalThis.__tmTaskSnapshotService?.schedulePersist?.({ docIds: loadedScope, groupId, source, delayMs: 260 });
+                        } else if (verified.changedFieldDocIds?.size) {
+                            // Only repair index entries whose document coverage was verified in this scope.
+                            const docIds = loadedScope.filter(id => verified.changedFieldDocIds.has(id)
+                                && freshness.docFreshnessMap?.get(id)?.exists === true);
+                            if (docIds.length) __tmSchedulePersistTaskIndex({
+                                docIds, taskCountMap: new Map(docIds.map(id => [id, freshness.docFreshnessMap.get(id).taskCount])),
+                            });
+                        }
+                    } catch (e) {}
+                }
+            }
             if (!verified.changed) return;
-            if (token !== (Number(state.openToken) || 0)) return;
-            if ((String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all') !== groupId) return;
             try { recalcStats(); } catch (e) {}
             try {
                 const modal = state.modal instanceof Element ? state.modal : null;
@@ -11232,7 +11321,6 @@ return Number(state.contextInteractionQuietUntil || 0);
             matchedForTabs = matchedForTabs.filter((task) => dateFilter.matches(task));
             matched = taskScopeMatchesTabs ? matchedForTabs : matched.filter((task) => dateFilter.matches(task));
         }
-
         const filteredDocIdsForTabs = new Set();
         const loadedDocById = new Map((Array.isArray(state.taskTree) ? state.taskTree : [])
             .map((doc) => [String(doc?.id || '').trim(), doc])
@@ -11431,7 +11519,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                 ? visibleAllTasks.slice()
                 : (!hasExplicitSortRule
                     ? stablePinnedFirst(visibleAllTasks)
-                : RuleManager.applyRuleSort(visibleAllTasks, rule, ruleRuntime));
+                    : RuleManager.applyRuleSort(visibleAllTasks, rule, ruleRuntime));
             ordered.push(...sortedVisibleTasks);
         } else if (isDocTabCustomGroupActive) {
             taskTreeForFilter.forEach((doc) => {
@@ -15847,33 +15935,99 @@ return Number(state.contextInteractionQuietUntil || 0);
         __tmScheduleRender({ withFilters: true });
     };
 
-    async function __tmLoadValidatedDocGroupSnapshot({ groupId, isCurrent, runtimeMobileFastPath = false }) {
+    async function __tmLoadValidatedDocGroupSnapshot({ groupId, isCurrent, runtimeMobileFastPath = false, kanbanSwitch = false, fallback = {} }) {
+        const selection = {};
+        const loadGeneration = state.__tmDocumentLoadGeneration;
+        const timeoutMs = runtimeMobileFastPath ? 260 : 220;
+        const repairViewMode = ['kanban', 'checklist'].includes(String(state.viewMode || '').trim()) ? String(state.viewMode || '').trim() : '';
+        const freshnessTimeoutMs = repairViewMode ? 400 : undefined;
         const snapshotService = globalThis.__tmTaskSnapshotService;
-        if (!snapshotService?.loadLatestForGroup) return null;
+        if (state.viewMode === 'comboBoard') {
+            return null;
+        }
+        if (!snapshotService?.load && !snapshotService?.loadLatestForGroup) {
+            return null;
+        }
         let timeout;
         try {
-            const snapshot = await Promise.race([
-                snapshotService.loadLatestForGroup(groupId, { cachedOnly: false, checkRemote: false }),
-                new Promise(resolve => { timeout = setTimeout(() => resolve(null), runtimeMobileFastPath ? 260 : 220); }),
-            ]);
-            if (!isCurrent()) return null;
+            const docIds = __tmNormalizeTaskSnapshotDocIds(await resolveDocIdsFromGroups({
+                groupId, skipPersistedScope: true, verifyCachedScope: false,
+            }));
+            if (!isCurrent() || !docIds.length) {
+                return null;
+            }
+            const readToken = globalThis.__tmTaskStore?.captureRead?.(docIds);
+            const canRestore = () => isCurrent() && state.viewMode !== 'comboBoard' && state.__tmDocumentLoadGeneration === loadGeneration
+                && (!repairViewMode || (state.viewMode === repairViewMode && state.activeDocId === 'all'))
+                && (!readToken || globalThis.__tmTaskStore?.isReadCurrent?.(readToken) === true);
+            const startDeadline = ms => {
+                clearTimeout(timeout);
+                return new Promise(resolve => { timeout = setTimeout(() => resolve(null), ms); });
+            };
+            const deadline = startDeadline(timeoutMs);
+            selection.lookup = snapshotService.load ? 'exact' : 'latest';
+            const options = { groupId, docIds, kanbanSwitch, allowIncrementalDocRepair: repairViewMode === 'checklist', cachedOnly: false, checkRemote: false, groupSelection: selection };
+            let snapshot = await Promise.race([deadline, snapshotService.load
+                ? snapshotService.load(options) : snapshotService.loadLatestForGroup(groupId, options)]);
+            if (!canRestore()) {
+                if (isCurrent()) fallback.forceFresh = true;
+                return null;
+            }
             if (snapshot) {
-                const docIds = __tmNormalizeTaskSnapshotDocIds(await resolveDocIdsFromGroups({
-                    groupId, skipPersistedScope: true, verifyCachedScope: false,
-                }));
-                if (!isCurrent()) return null;
                 const expectedDocs = new Set(docIds);
                 const snapshotGroupId = String(snapshot.groupId || String(snapshot.scopeKey || '').split('|')[0] || 'all').trim();
-                const scopeMatches = snapshotGroupId === groupId
-                    && __tmValidateTaskSnapshotForScope(snapshot, { groupId, docIds })
-                    && __tmNormalizeTaskSnapshotDocIds(snapshot.docIds).join(',') === docIds.join(',')
-                    && (Array.isArray(snapshot.taskTree) ? snapshot.taskTree : [])
-                        .every(doc => expectedDocs.has(String(doc?.id || '').trim()));
-                if (scopeMatches) return { snapshot, docIds };
+                const groupMatches = snapshotGroupId === groupId;
+                const validScope = groupMatches && __tmValidateTaskSnapshotForScope(snapshot, { groupId, docIds });
+                const actualIds = __tmNormalizeTaskSnapshotDocIds(snapshot.docIds);
+                const docIdsMatch = actualIds.join(',') === docIds.join(',');
+                const tree = Array.isArray(snapshot.taskTree) ? snapshot.taskTree : [];
+                const outsideTreeDocCount = tree.reduce((n, doc) => n + Number(!expectedDocs.has(String(doc?.id || '').trim())), 0);
+                if (validScope && docIdsMatch && !outsideTreeDocCount) {
+                    let taskCountMap = null;
+                    let repairedDocIds = null;
+                    let recentRepairs = null;
+                    if (selection.needsFreshness) {
+                        if (repairViewMode) fallback.forceFresh = true;
+                        // A completed snapshot read shouldn't consume the metadata query's budget.
+                        let meta = await Promise.race([startDeadline(kanbanSwitch ? freshnessTimeoutMs : timeoutMs),
+                            __tmProbeCurrentGroupTaskFreshness({ docIds, taskTree: tree })]);
+                        const changed = meta?.changedDocIds;
+                        if (repairViewMode && canRestore() && meta?.status === 'changed' && changed?.length > 0 && changed.length <= 12
+                            && changed.every(id => expectedDocs.has(id) && meta.docFreshnessMap?.get(id)?.exists === true)
+                            && !globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
+                            && !globalThis.__tmTaskStore?.listPendingStructural?.().some(op => expectedDocs.has(op.expectedDocId) || expectedDocs.has(op.previousDocId))) {
+                            // The lookup deadline is not a budget for the actual document read.
+                            clearTimeout(timeout);
+                            const repaired = await __tmRefreshAffectedDocsIncrementally({
+                                docIds: changed, snapshotTree: tree, docFreshnessMap: meta.docFreshnessMap,
+                                onRepairRead: data => { recentRepairs = data; },
+                                forceDocRefresh: true, forcePositionRank: true, allowUnloadedDocIds: true,
+                                commitView: false, persistCaches: false, isCurrent: canRestore, reason: 'group-switch-snapshot',
+                            });
+                            if (canRestore() && repaired?.taskTree) {
+                                // Recheck the entire candidate after the SQL flush and before committing it.
+                                meta = await Promise.race([startDeadline(freshnessTimeoutMs),
+                                    __tmProbeCurrentGroupTaskFreshness({ docIds, taskTree: repaired.taskTree })]);
+                                if (meta?.status === 'unchanged') {
+                                    repairedDocIds = changed;
+                                    snapshot = { ...snapshot, taskTree: repaired.taskTree };
+                                    delete snapshot.viewState;
+                                    delete snapshot.viewStates;
+                                    delete snapshot.customTaskOrderView;
+                                }
+                            }
+                        }
+                        if (!canRestore() || meta?.status !== 'unchanged') {
+                            if (!canRestore()) fallback.forceFresh = true;
+                            return null;
+                        }
+                        taskCountMap = new Map(docIds.map(id => [id, meta.docFreshnessMap.get(id).taskCount]));
+                    }
+                    return { snapshot, docIds, taskCountMap, canRestore, repairedDocIds, recentRepairs, repairBase: selection.repairBase,
+                        sessionHit: selection.lookup === 'session', pendingDocIds: selection.pendingDocIds };
+                }
             }
-        } catch (e) {
-            // Unavailable or stale snapshots fall back to the existing document loader.
-        } finally {
+        } catch (e) {} finally {
             clearTimeout(timeout);
         }
         try { if (isCurrent()) snapshotService.warm?.(); } catch (e) {}
@@ -15936,23 +16090,28 @@ return Number(state.contextInteractionQuietUntil || 0);
 
         try {
             const snapshotService = globalThis.__tmTaskSnapshotService || null;
+            const fallback = {};
+            const readGeneration = state.__tmDocumentLoadGeneration;
             const cached = await __tmLoadValidatedDocGroupSnapshot({
-                groupId: nextGroupId, isCurrent: isSwitchCurrent, runtimeMobileFastPath,
+                groupId: nextGroupId, isCurrent: isSwitchCurrent, runtimeMobileFastPath, fallback,
+                kanbanSwitch: state.viewMode === 'kanban',
             });
-            if (!isSwitchCurrent()) {
+            if (!isSwitchCurrent() || readGeneration !== state.__tmDocumentLoadGeneration) {
                 return;
             }
             const snapshot = cached?.snapshot || null;
             const switchDocIds = cached?.docIds || null;
             let snapshotRendered = false;
-            if (isSwitchCurrent()) {
-                state.otherBlocks = [];
+            if (cached && !cached.canRestore()) fallback.forceFresh = true;
+            else if (cached) {
                 const snapshotMeta = snapshotService?.restore?.(snapshot, {
                     groupId: nextGroupId,
                     docIds: switchDocIds,
-                    taskCountMap: null
+                    consumeMaterialized: true,
+                    taskCountMap: cached.taskCountMap
                 });
                 if (snapshotMeta) {
+                    cached.recentRepairs?.forEach((record, id) => { record.readToken = globalThis.__tmTaskStore?.captureRead?.([id]); });
                     try { recalcStats(); } catch (e) {}
                     let viewSnapshotMeta = null;
                     try {
@@ -15983,6 +16142,15 @@ return Number(state.contextInteractionQuietUntil || 0);
                 }
             }
             if (snapshotRendered) {
+                if (cached.repairedDocIds || cached.sessionHit) {
+                    const scope = { groupId: nextGroupId, docIds: switchDocIds };
+                    try {
+                        if (cached.repairedDocIds) __tmRememberGroupRepairCandidate(nextGroupId, switchDocIds, cached.recentRepairs);
+                        __tmSchedulePersistTaskSnapshot({ ...scope, changedDocIds: cached.repairedDocIds || cached.pendingDocIds,
+                            repairBase: cached.repairBase, repairedDocIds: cached.repairedDocIds, sessionHit: cached.sessionHit,
+                            taskCountMap: cached.taskCountMap, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT });
+                    } catch (e) {}
+                }
                 try {
                     const snapshotDocIds = Array.from(new Set((Array.isArray(snapshot?.taskTree) ? snapshot.taskTree : [])
                         .map((doc) => String(doc?.id || '').trim())
@@ -16004,32 +16172,16 @@ return Number(state.contextInteractionQuietUntil || 0);
                     scopeVerifyTtlMs: 60000,
                 });
             } else {
-                const loadPromise = loadSelectedDocuments(runtimeMobileFastPath
-                    ? {
+                const loadPromise = loadSelectedDocuments({
+                    forceFreshTasks: fallback.forceFresh === true,
                     showInlineLoading: true,
                     loadingStyleKind: 'topbar',
                     loadingDelayMs: 900,
                     preferFastFirstPaint: true,
                     forceFastFirstPaintBudget: false,
                     forceShellRender: true,
-                    switchGroupRenderCap: 96,
-                    fullLoadAfterFastFirstPaintDelayMs: 2200,
-                    skipSnapshotFirstPaint: true,
-                    skipSessionRestoreFirstPaint: true,
-                    skipDocSessionRestoreFirstPaint: true,
-                    taskIndexFirstPaintCachedOnly: false,
-                    refreshAfterTaskIndexFirstPaint: false,
-                    source: 'switch-doc-group',
-                }
-                    : {
-                    showInlineLoading: true,
-                    loadingStyleKind: 'topbar',
-                    loadingDelayMs: 900,
-                    preferFastFirstPaint: true,
-                    forceFastFirstPaintBudget: false,
-                    forceShellRender: true,
-                    switchGroupRenderCap: 1200,
-                    fullLoadAfterFastFirstPaintDelayMs: 1600,
+                    switchGroupRenderCap: runtimeMobileFastPath ? 96 : 1200,
+                    fullLoadAfterFastFirstPaintDelayMs: runtimeMobileFastPath ? 2200 : 1600,
                     skipSnapshotFirstPaint: true,
                     skipSessionRestoreFirstPaint: true,
                     skipDocSessionRestoreFirstPaint: true,
@@ -16037,20 +16189,9 @@ return Number(state.contextInteractionQuietUntil || 0);
                     refreshAfterTaskIndexFirstPaint: false,
                     source: 'switch-doc-group',
                 });
-                await loadPromise;
-                try {
-                    if (Array.isArray(state.__tmLoadedDocIdsForTasks) && state.__tmLoadedDocIdsForTasks.length > 0) {
-                        globalThis.__tmTaskSnapshotService?.schedulePersist?.({
-                            docIds: state.__tmLoadedDocIdsForTasks,
-                            groupId: nextGroupId,
-                            activeDocId: state.activeDocId,
-                            queryLimit: __TM_TASK_INDEX_QUERY_LIMIT,
-                            delayMs: 260,
-                            idleDelayMs: 160,
-                            source: 'switch-doc-group-full-load',
-                        });
-                    }
-                } catch (e) {}
+                const loadGeneration = state.__tmDocumentLoadGeneration;
+                const loaded = await loadPromise;
+                if (loaded === false || !isSwitchCurrent() || loadGeneration !== state.__tmDocumentLoadGeneration) return;
             }
             try {
                 if (typeof __tmFlushPendingCreatedTaskSnapshotRefreshesAfterGroupSwitch === 'function') {

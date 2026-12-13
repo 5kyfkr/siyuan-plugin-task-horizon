@@ -219,15 +219,17 @@ for (const options of [{ persistSnapshot: false }, { skipSnapshotPersist: true }
 test('silent verification repaints stale priority after a fresh read', async () => {
     const { context, task } = createContext();
     const timers = [];
+    const projectionReasons = [];
     let renders = 0;
     Object.assign(context, {
+        __tmRecomputeTaskProjection: options => { projectionReasons.push(options.reason); return { applied: true }; },
         setTimeout: (callback) => { timers.push(callback); return timers.length; },
         clearTimeout: () => {},
         __tmScheduleIdleTask: (callback) => { timers.push(callback); },
         __tmShouldDeferMainViewRefreshForActiveScroll: () => false,
         __tmVerifyCachedTaskScope: async () => {
             context.state.filteredTasks = [{ ...task, priority: 'high', custom_priority: 'high' }];
-            return { complete: true, changed: true, incremental: true };
+            return { complete: true, changed: false, incremental: true };
         },
         recalcStats: () => {},
         Element: class Element {},
@@ -238,6 +240,31 @@ test('silent verification repaints stale priority after a fresh read', async () 
     while (timers.length) await timers.shift()();
     assert.equal(renders, 1);
     assert.equal(context.state.__tmCacheFirstPaintNeedsVerify, false);
+    assert.deepEqual(projectionReasons, ['snapshot-cache:verify-fingerprint']);
+});
+
+test('the visible fingerprint detects changes to membership, duplicates and order', () => {
+    const { context, task } = createContext();
+    const a = { ...task, id: 'a' }, b = { ...task, id: 'b' }, c = { ...task, id: 'c' };
+    const fingerprint = tasks => {
+        context.state.filteredTasks = tasks;
+        return context.__tmGetVisibleTaskFingerprint();
+    };
+    const before = fingerprint([a, b, c]);
+    assert.notEqual(before, fingerprint([b, c, c]));
+    assert.notEqual(before, fingerprint([c, b, a]));
+});
+
+test('visible fields and scope changes invalidate the fingerprint', () => {
+    const { context, task } = createContext();
+    context.state.filteredDocIdsForTabs = ['old-tab'];
+    const before = context.__tmGetVisibleTaskFingerprint();
+    context.state.filteredTasks = [{ ...task, updated: 'new-stamp', customStatus: 'doing', startDate: '2026-09-12',
+        level: 3, parentTaskId: 'new-parent', customFieldValues: { project: 'private-value' } }];
+    context.state.__tmLoadedDocIdsForTasks.push('new-doc');
+    context.state.filteredDocIdsForTabs = ['new-tab'];
+    context.state.activeDocId = 'new-doc';
+    assert.notEqual(before, context.__tmGetVisibleTaskFingerprint());
 });
 
 test('structured field key order does not cause a false cache change', () => {
@@ -269,4 +296,13 @@ test('SQL aliases, structured JSON and explicit clears participate in verificati
         customFieldValues: { project: 'old' }, __customFieldRawValues: {} }, { raw: true }));
     assert.equal(context.buildVerifyTaskFieldSignature({ ...task, repeatRule: { enabled: true } }),
         context.buildVerifyTaskFieldSignature({ ...task, repeat_rule: '{"enabled":true}' }));
+});
+
+test('task loads have no temporary console tracer or board sampling hooks', () => {
+    const base = path.resolve(__dirname, '../src/task-horizon');
+    const files = JSON.parse(fs.readFileSync(path.join(base, 'manifest.main.json'), 'utf8')).scripts;
+    for (const file of files) {
+        const source = fs.readFileSync(path.join(base, file), 'utf8');
+        assert.doesNotMatch(source, /__tmTaskLoadPerf|__tmCreateIndexReloadTrace|\[Task Horizon\]\[perf\]|onBoardCommit/, file);
+    }
 });

@@ -20,7 +20,7 @@ const segment = (source, start, end) => {
 
 const kanbanColumnRender = segment(
     kanban,
-    'const colsHtml = cols.map(c => {',
+    'const colsHtml = cols.map((c, index) => {',
     'const kanbanBoardNavHtml = renderKanbanBoardNavHtml',
 );
 assert.match(

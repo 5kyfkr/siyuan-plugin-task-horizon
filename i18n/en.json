@@ -4226,7 +4226,7 @@
   "settings.autoSyncParentStatusFromSubtasks": "Auto-sync parent status from subtasks",
   "settings.whenEnabledCompletingAllDirectSubtasksCompletesTheParent": "When enabled, completing all direct subtasks completes the parent task automatically; restoring any direct subtask to unfinished also restores the parent.",
   "settings.keepRecurringTasksCheckedInNotesAfterCompletion": "Keep recurring tasks checked in notes after completion",
-  "settings.whenEnabledThisCompletionStaysCheckedInTheNote": "When enabled, this completion stays checked in the note; the plugin still advances to the next occurrence and restores it to unfinished on the next repeat date.",
+  "settings.whenEnabledThisCompletionStaysCheckedInTheNote": "Keep the note checked until the next occurrence. If it is due today or overdue, the note is unchecked immediately. Turning this off releases held checkmarks as tasks load and keeps completion history.",
   "settings.targetRetention": "Target retention",
   "settings.higherValuesScheduleMoreFrequentReviewsIsRecommended": "Higher values schedule more frequent reviews; 90% is recommended.",
   "settings.maximumReviewInterval": "Maximum review interval",

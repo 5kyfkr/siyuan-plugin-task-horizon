@@ -70,7 +70,7 @@ test('mixed SQL/content/attribute reads share three slots; writes bypass read ba
         requests.push({ url, options, finish: () => { active--; job.resolve({ ok: true, status: 200, text: async () => '{"code":0}' }); } });
         return job.promise;
     });
-    const paths = ['/api/query/sql', '/api/block/getBlockDOM', '/api/block/getBlockKramdown', '/api/attr/batchGetBlockAttrs'];
+    const paths = ['/api/query/sql', '/api/block/getBlockDOM', '/api/block/getBlockKramdown', '/api/block/getDocBlocksOrders', '/api/attr/batchGetBlockAttrs'];
     const jobs = Array.from({ length: 60 }, (_, i) => h.api.call(paths[i % paths.length], { id: i, stmt: `SELECT ${i}` }));
     await tick();
     assert.equal(requests.length, 3);
@@ -213,6 +213,19 @@ test('documents without siblings to compare need no order reads', async () => {
     assert.equal(calls, 0);
 });
 
+test('speculative document order never replaces or evicts a shared cache entry', async () => {
+    const h = harness();
+    const opts = { needH2: false, needFlow: true };
+    h.api.getBlockDOM = async () => '';
+    const initial = await h.api.getDocEnhanceSnapshot('doc', 'h2', opts);
+    const transient = { ...opts, forceFresh: true, transient: true };
+    assert.notEqual(await h.api.getDocEnhanceSnapshot('doc', 'h2', transient), initial);
+    assert.equal(await h.api.getDocEnhanceSnapshot('doc', 'h2', opts), initial);
+    h.api.getBlockDOM = async () => { throw Object.assign(new Error('timeout'), { readFailure: true }); };
+    await assert.rejects(h.api.getDocEnhanceSnapshot('doc', 'h2', transient), /timeout/);
+    assert.equal(await h.api.getDocEnhanceSnapshot('doc', 'h2', opts), initial);
+});
+
 test('transport failure stops document enhancement without legacy fallback or caching empty success', async () => {
     const h = harness();
     const failure = Object.assign(new Error('timeout'), { readFailure: true });
@@ -226,6 +239,78 @@ test('transport failure stops document enhancement without legacy fallback or ca
     await assert.rejects(h.api.fetchTaskEnhanceBundle(ids, { taskDocMap: new Map(ids.map((id, i) => [id, `doc-${i}`])) }), /timeout/);
     assert.ok(calls <= 3);
     assert.equal(fallback, 0);
+});
+
+test('mobile document order keeps task-only ranks and heading context without parsing HTML', async () => {
+    const h = harness();
+    h.context.__tmNormalizeHeadingText = line => line.replace(/^#+\s*/, '');
+    const calls = [];
+    h.api.call = async (url, { id }) => {
+        calls.push([url, id]);
+        return { code: 0, data: ['heading', 'list', 'parent', 'p', 'nested-list', 'child', 'other', 'last'] };
+    };
+    h.api.getBlockKramdown = async () => '## A\n{: id="heading"}\n{: id="child"}\n{: id="parent"}\n{: id="last"}';
+    const ids = ['last', 'child', 'parent'];
+    const bundle = await h.api.fetchTaskEnhanceBundle(ids, {
+        taskDocMap: new Map(ids.map(id => [id, 'doc'])), needH2: true, needFlow: true,
+        preferBlockOrder: true, forceFresh: true,
+    });
+    assert.deepEqual(calls, [['/api/block/getDocBlocksOrders', 'doc']]);
+    assert.deepEqual(ids.map(id => bundle.taskFlowRankMap.get(id)), [3, 2, 1]);
+    assert.equal(bundle.h2ContextMap.get('child').id, 'heading');
+    assert.equal(h.context.__tmDocEnhanceSnapshotCache.size, 0);
+});
+
+test('mobile order refresh retires stale whole-document ranks without evicting a newer read', async () => {
+    const h = harness();
+    const cache = h.context.__tmDocEnhanceSnapshotCache;
+    const key = 'doc:h2:0:1';
+    const old = { t: Date.now(), snapshot: { flowRankMap: new Map([['a', 4]]) } };
+    const newer = { t: Date.now(), snapshot: { flowRankMap: new Map([['a', 2]]) } };
+    for (const concurrent of [false, true]) {
+        cache.set(key, old);
+        h.api.call = async () => {
+            if (concurrent) cache.set(key, newer);
+            return { code: 0, data: ['a'] };
+        };
+        const bundle = await h.api.fetchTaskEnhanceBundle(['a'], { taskDocMap: new Map([['a', 'doc']]),
+            needH2: false, needFlow: true, preferBlockOrder: true, forceFresh: true });
+        assert.equal(bundle.taskFlowRankMap.get('a'), 1);
+        assert.equal(cache.get(key), concurrent ? newer : undefined);
+    }
+});
+
+test('incomplete, ambiguous or failed mobile order reads fall back to the entire DOM order', async () => {
+    const h = harness();
+    let reads = 0;
+    const node = (id, children = []) => ({ children, getAttribute(key) {
+        return { 'data-type': 'NodeListItem', 'data-subtype': 't', 'data-node-id': id }[key];
+    } });
+    h.context.DOMParser = class {
+        parseFromString() { return { body: { firstElementChild: node('b', [node('a')]) } }; }
+    };
+    h.api.getBlockDOM = async () => { reads++; return '<div></div>'; };
+    const ids = ['a', 'b'];
+    const opts = { taskDocMap: new Map(ids.map(id => [id, 'doc'])), needH2: false, needFlow: true,
+        preferBlockOrder: true, forceFresh: true };
+    for (const result of [{ code: 0, data: ['a'] }, { code: 0, data: ['a', 'a', 'b'] },
+        { code: 0, data: ['a', null, 'b'] }, { code: 0, data: ids, truncated: true }, { code: -1, readFailure: true }]) {
+        h.api.call = async () => result;
+        const { taskFlowRankMap } = await h.api.fetchTaskEnhanceBundle(ids, opts);
+        assert.deepEqual(ids.map(id => taskFlowRankMap.get(id)), [2, 1]);
+    }
+    h.api.call = async () => { throw new Error('unavailable'); };
+    const fallback = await h.api.fetchTaskEnhanceBundle(ids, opts);
+    assert.deepEqual(ids.map(id => fallback.taskFlowRankMap.get(id)), [2, 1]);
+    assert.equal(reads, 6);
+    assert.equal(h.context.__tmDocEnhanceSnapshotCache.size, 0);
+    let current = true;
+    h.api.call = async () => { current = false; return { code: 0, data: ['a'] }; };
+    const stale = await h.api.fetchTaskEnhanceBundle(ids, { ...opts, isCurrent: () => current });
+    assert.equal(stale.taskFlowRankMap.size, 0);
+    assert.equal(reads, 6, 'cancelled opens must not start another DOM read');
+    h.api.getBlockDOM = async () => { throw Object.assign(new Error('unavailable'), { readFailure: true }); };
+    await assert.rejects(h.api.fetchTaskEnhanceBundle(ids, opts), /unavailable/);
 });
 
 test('H2-only enhancement preserves higher-level heading boundaries and all tasks', async () => {

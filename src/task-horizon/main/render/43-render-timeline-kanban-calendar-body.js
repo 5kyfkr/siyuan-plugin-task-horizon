@@ -142,6 +142,7 @@
     }
 
     function __tmBuildRenderSceneTimelineBodyHtml(options = {}) {
+        const titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
         const bodyAnimClass = String(opts.bodyAnimClass || '');
         const rowModel = Array.isArray(opts.rowModel) ? opts.rowModel : null;
@@ -352,7 +353,7 @@
                             ${toggle}
                         </span>
                         <span class="tm-task-text ${taskDone ? 'tm-task-done' : ''}" data-level="${row.depth}">
-                            <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${task.id}', event, { surface: 'timeline' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, task.content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}">${API.renderTaskContentHtml(task.markdown, task.content || '')}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}</span>
+                            <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${task.id}', event, { surface: 'timeline' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, task.content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}">${API.renderTaskContentHtml(task.markdown, task.content || '')}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}</span>
                         </span>
                     </div>`;
                 const taskId = String(task.id || '').trim();
@@ -480,6 +481,7 @@
     }
 
     function __tmBuildRenderSceneKanbanBodyHtml(options = {}) {
+        const titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
         const bodyAnimClass = String(opts.bodyAnimClass || '');
         const columnPatch = opts.columnPatch || null;
@@ -1117,7 +1119,7 @@
             if (progressiveKanbanRender) {
                 kanbanProgressiveJob.columns = [];
             }
-            const isInitialColumnVisible = __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56);
+            const initialWindow = keys => __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
             const renderKanbanBoardNavHtml = (items) => {
                 const list = Array.isArray(items) ? items : [];
                 if (list.length <= 1) return '';
@@ -1140,7 +1142,7 @@
             if (!isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
                 const cachedNavHtml = String(__tmKanbanColsHtmlCache.navHtml || '');
                 return `
-                    <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${cachedNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
+                    <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${cachedNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
                         ${cachedNavHtml}
                         <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">
                             ${__tmKanbanColsHtmlCache.html}
@@ -1369,31 +1371,35 @@
                 const taskClosed = __tmIsTaskClosedForDisplay(task);
                 const docId = String(task?.root_id || '').trim();
                 const docName = docNameById.get(docId) || '';
-                const opt = __tmResolveTaskStatusDisplayOption(task, statusOptions, {
-                    fallbackColor: taskDone ? '#9e9e9e' : '#757575',
-                    fallbackName: taskDone ? __tmT("quickbar.done") : (defaultUndoneOpt?.name || __tmT("homepage.toDo")),
-                });
-                const timeTxt = __tmGetTaskCardDateValue(task, 'kanban');
-                const dateTxt = timeTxt ? __tmFormatTaskCardDateValue(task, 'kanban') : '';
                 const isTaskOverdue = __tmIsTaskCardDateOverdue(task, completedTodayKey);
                 const directChildStats = getDirectChildStats(task);
                 const totalChildren = directChildStats.total;
                 const hasSubtasks = totalChildren > 0;
                 const isParent = isSub ? isCustomBoard && hasVisibleChildren : hasSubtasks;
-                const statusChipStyle = __tmBuildStatusChipStyle(opt.color || '#757575');
-                let statusChip = '';
-                if (!taskDone) {
-                    statusChip = `<span class="tm-status-tag" style="${statusChipStyle}" onclick="tmKanbanOpenStatusSelect('${id}', this, event)">${esc(opt.name || '')}</span>`;
-                } else if (keepCompletedStatusChip) {
-                    statusChip = `<span class="tm-status-tag" style="${statusChipStyle};cursor:default;">${esc(opt.name || __tmT("quickbar.done"))}</span>`;
-                }
-                const priorityChipStyle = __tmBuildPriorityChipStyle(task?.priority);
-                const priorityChip = `<span class="tm-kanban-priority-chip" style="${priorityChipStyle}" onclick="tmPickPriority('${id}', this, event)">${__tmRenderPriorityJira(task?.priority, false)}</span>`;
                 const metaParts = [];
-                if (kanbanCardFields.has('priority') && __tmShouldRenderTaskCardPriority(task)) metaParts.push(priorityChip);
-                if (kanbanCardFields.has('status') && __tmShouldRenderTaskCardStatus(task) && statusChip) metaParts.push(statusChip);
+                if (kanbanCardFields.has('priority') && __tmShouldRenderTaskCardPriority(task)) {
+                    const priorityChipStyle = __tmBuildPriorityChipStyle(task?.priority);
+                    const priorityChip = `<span class="tm-kanban-priority-chip" style="${priorityChipStyle}" onclick="tmPickPriority('${id}', this, event)">${__tmRenderPriorityJira(task?.priority, false)}</span>`;
+                    metaParts.push(priorityChip);
+                }
+                if (kanbanCardFields.has('status') && (!taskDone || keepCompletedStatusChip) && __tmShouldRenderTaskCardStatus(task)) {
+                    const opt = __tmResolveTaskStatusDisplayOption(task, statusOptions, {
+                        fallbackColor: taskDone ? '#9e9e9e' : '#757575',
+                        fallbackName: taskDone ? __tmT("quickbar.done") : (defaultUndoneOpt?.name || __tmT("homepage.toDo")),
+                    });
+                    const statusChipStyle = __tmBuildStatusChipStyle(opt.color || '#757575');
+                    let statusChip = '';
+                    if (!taskDone) {
+                        statusChip = `<span class="tm-status-tag" style="${statusChipStyle}" onclick="tmKanbanOpenStatusSelect('${id}', this, event)">${esc(opt.name || '')}</span>`;
+                    } else if (keepCompletedStatusChip) {
+                        statusChip = `<span class="tm-status-tag" style="${statusChipStyle};cursor:default;">${esc(opt.name || __tmT("quickbar.done"))}</span>`;
+                    }
+                    if (statusChip) metaParts.push(statusChip);
+                }
                 if (kanbanCardFields.has('startDate')) metaParts.push(__tmRenderTaskCardStartDateHtml(task, 'kanban'));
-                if (kanbanCardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'kanban')) {
+                const timeTxt = kanbanCardFields.has('date') ? __tmGetTaskCardDateValue(task, 'kanban') : '';
+                if (kanbanCardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'kanban', timeTxt)) {
+                    const dateTxt = timeTxt ? __tmFormatTaskCardDateValue(task, 'kanban', timeTxt) : '';
                     const dateChipClass = `${timeTxt ? ' tm-kanban-chip--date-has-value' : ' tm-kanban-chip--date-empty'}${isTaskOverdue ? ' tm-kanban-chip--date-overdue' : ''}`;
                     metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--date${dateChipClass}" data-tm-task-time-field="date" onclick="tmKanbanPickDate('${id}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToPickADate")}">${esc(dateTxt || __tmT("calendar.due"))}</span>`);
                 }
@@ -1407,21 +1413,21 @@
                     metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="remainingTime" title="${esc(remainingLabel)}">${__tmRenderTaskRemainingTimeInfoHtml(remainingInfo)}</span>`);
                 }
                 if (kanbanCardFields.has('tomatoSummary')) {
-                    const text = __tmGetTaskTomatoSummaryText(task);
-                    if (text) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoSummary" onclick="tmEditFocusSummaryInline('${id}', this)" title="${globalThis.__taskHorizonHostBridge.i18n.html("quickbar.durationPomodoro")}">${__tmGetTaskTomatoSummaryHtml(task)}</span>`);
+                    const html = __tmGetTaskTomatoSummaryHtml(task);
+                    if (html) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoSummary" onclick="tmEditFocusSummaryInline('${id}', this)" title="${globalThis.__taskHorizonHostBridge.i18n.html("quickbar.durationPomodoro")}">${html}</span>`);
                 }
                 if (kanbanCardFields.has('tomatoEstimateCount')) {
-                    const text = __tmGetTomatoCountDisplay(__tmGetTaskTomatoEstimateCount(task));
-                    if (text) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoEstimateCount">${__tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task))}</span>`);
+                    const html = __tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task));
+                    if (html) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoEstimateCount">${html}</span>`);
                 }
                 if (kanbanCardFields.has('tomatoCount')) {
-                    const text = __tmGetTomatoCountDisplay(__tmGetTaskTomatoCount(task));
-                    if (text) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoCount">${__tmGetActualTomatoCountDisplayHtml(__tmGetTaskTomatoCount(task))}</span>`);
+                    const html = __tmGetActualTomatoCountDisplayHtml(__tmGetTaskTomatoCount(task));
+                    if (html) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="tomatoCount">${html}</span>`);
                 }
                 const customFieldChips = __tmRenderTaskCardCustomFieldChips(task, kanbanCardFields);
                 if (customFieldChips) metaParts.push(customFieldChips);
                 if (kanbanCardFields.has('h2') && task?.h2) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" style="cursor:default;">${__tmRenderHeadingLevelInlineIcon(task.headingLevel || SettingsStore.data.taskHeadingLevel || 'h2', { size: 14 })} ${esc(__tmNormalizeHeadingText(task.h2))}</span>`);
-                const docChipHtml = (isAllTabsView && !headingMode && docName)
+                const docChipHtml = (!isSub && isAllTabsView && !headingMode && docName)
                     ? `<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--doc" style="cursor:default;" title="${esc(docName)}"><span class="tm-icon-label">${__tmRenderDocIcon(docId, { fallbackText: '📄', size: 14 })}<span>${esc(docName)}</span></span></span>`
                     : '';
                 const remarkSearchSnippetHtml = typeof __tmBuildTaskSearchSnippet === 'function'
@@ -1464,13 +1470,14 @@
                     extraClass: isGloballyLocked ? 'tm-operating' : '',
                     collapsed: !!(isParent && totalChildren > 0 && __tmKanbanGetCollapsedSet().has(id) && !hasFocusDescendant),
                 });
-                const taskTitleHtml = API.renderTaskContentHtml(task.markdown, content || __tmT("kernel.noContent"));
+                const presentation = API.getTaskTitlePresentation(task.markdown, content || __tmT("kernel.noContent"));
+                const taskTitleHtml = presentation.html;
                 const titleInnerHtml = `${taskTitleHtml}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}`;
-                const titleAttrs = `onclick="tmTaskTitleClick('${id}', event, { surface: 'kanban' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task)}"`;
+                const titleAttrs = `onclick="tmTaskTitleClick('${id}', event, { surface: 'kanban' })"${__tmBuildTooltipAttrs(presentation.text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}"`;
                 const parentTaskTitleCls = !isSub ? ' tm-parent-task-title' : '';
-                const cardMetaParts = docChipHtml ? [...metaParts, docChipHtml] : metaParts;
-                const cardMetaHtml = cardMetaParts.length ? `<div class="tm-kanban-card-meta">${cardMetaParts.join('')}</div>` : '';
-                const subtaskMetaHtml = metaParts.length ? `<div class="tm-kanban-subtask-meta">${metaParts.join('')}</div>` : '';
+                if (docChipHtml) metaParts.push(docChipHtml);
+                const cardMetaHtml = !isSub && metaParts.length ? `<div class="tm-kanban-card-meta">${metaParts.join('')}</div>` : '';
+                const subtaskMetaHtml = isSub && metaParts.length ? `<div class="tm-kanban-subtask-meta">${metaParts.join('')}</div>` : '';
                 const hasSubtaskDisclosure = hasSubtasks || (isSub && hasVisibleChildren);
                 const subtaskToggleTitle = isChildrenCollapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks");
                 const subtaskToggleAttrs = `type="button" data-tm-kanban-collapse-owner="${id}" aria-expanded="${!isChildrenCollapsed}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${subtaskToggleTitle}"`;
@@ -1496,7 +1503,7 @@
                     const titleWrap = typeof __tmGetTaskTitleWrapPresentation === 'function'
                         ? __tmGetTaskTitleWrapPresentation('kanban', task.id, taskTitleHtml)
                         : { key: '', className: '' };
-                    return `
+                    const cardHtml = `
                         <div class="${cardClass}" ${cardAttrs}${pinnedCardStyle}>
                             <div class="tm-kanban-subtask-row-main${titleWrap.className}" data-tm-title-wrap-key="${titleWrap.key}">
                                 ${checkboxHtml}
@@ -1510,6 +1517,7 @@
                             ${nestedSubtasksHtml}
                         </div>
                     `;
+                    return cardHtml;
                 }
 
                 const subtasksSectionHtml = hasSubtaskDisclosure
@@ -1617,7 +1625,7 @@
 
             if (isCustomBoard) {
                 if (state.__tmCustomBoardLoading === true && !customBoardColumns.length) {
-                    return `<div class="tm-body tm-body--kanban tm-body--custom-board tm-body--custom-board-loading${bodyAnimClass}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
+                    return `<div class="tm-body tm-body--kanban tm-body--custom-board tm-body--custom-board-loading${bodyAnimClass}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
                         <div class="tm-inline-loading-overlay tm-inline-loading-overlay--skeleton" data-tm-loading-mode="kanban" data-tm-loading-style="skeleton" role="status" aria-live="polite">
                             ${typeof __tmBuildInlineLoadingSkeletonMarkup === 'function'
                                 ? __tmBuildInlineLoadingSkeletonMarkup()
@@ -1903,10 +1911,12 @@
                     ? customBoardColumns
                     : customBoardColumns.filter((column) => column?.hideWhenEmpty !== true
                         || (Array.isArray(column?.tasks) && column.tasks.length > 0));
-                const customColumnsHtml = visibleCustomBoardColumns.map((column) => {
+                const customKeys = visibleCustomBoardColumns.map(column => 'custom:' + String(column?.id || '').trim());
+                const isInitialColumnVisible = initialWindow(customKeys);
+                const customColumnsHtml = visibleCustomBoardColumns.map((column, index) => {
                     const boardId = String(column?.id || '').trim();
                     const boardGroupMode = __tmNormalizeCustomBoardGroupMode(column?.groupMode);
-                    const columnKey = `custom:${boardId}`;
+                    const columnKey = customKeys[index];
                     const color = __tmNormalizeHexColor(column?.color, '') || 'var(--tm-primary-color)';
                     const colTintBg = getKanbanColumnTint(color);
                     const ruleLabel = column?.rule
@@ -2122,7 +2132,7 @@
                 </div>`;
                 const customBoardNavHtml = renderKanbanBoardNavHtml(customBoardNavItems);
                 const customBoardLoadingClass = state.__tmCustomBoardLoading === true ? ' tm-body--custom-board-loading' : '';
-                return `<div class="tm-body tm-body--kanban tm-body--custom-board${bodyAnimClass}${customBoardLoadingClass}${isCompact ? ' tm-body--kanban-compact' : ''}${customBoardNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
+                return `<div class="tm-body tm-body--kanban tm-body--custom-board${bodyAnimClass}${customBoardLoadingClass}${isCompact ? ' tm-body--kanban-compact' : ''}${customBoardNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
                     ${customBoardNavHtml}
                     <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">${customColumnsHtml}${emptyHtml}</div>
                     ${kanbanDetailHtml}
@@ -2130,7 +2140,26 @@
             }
 
             const kanbanBoardNavItems = [];
-            const colsHtml = cols.map(c => {
+            const columnInfo = cols.map(c => {
+                const isDoneCol = String(c?.id || '').trim() === '__done__';
+                const kind = isDoneCol
+                    ? 'status'
+                    : (quadrantBoardMode ? 'quadrant' : (timeBoardMode ? 'time' : (headingMode ? (String(c?.kind || '').trim() || (isAllTabsView ? 'doc' : 'heading')) : 'status')));
+                const columnKey = isDoneCol
+                    ? `done:${boardMode || 'status'}`
+                    : (quadrantBoardMode
+                        ? `quadrant:${String(c?.id || '').trim()}`
+                        : (timeBoardMode
+                            ? `time:${String(c?.id || '').trim()}`
+                            : (headingMode
+                                ? (kind === 'doc'
+                                    ? `doc:${String(c?.id || '').trim()}`
+                                    : `heading:${String(c?.docId || '').trim()}:${String(c?.headingId || '__none__').trim() || '__none__'}`)
+                                : `status:${String(c?.id || '').trim()}`)));
+                return { kind, columnKey };
+            });
+            const isInitialColumnVisible = initialWindow(columnInfo.map(col => col.columnKey));
+            const colsHtml = cols.map((c, index) => {
                 const list0 = tasksByStatus.get(c.id) || [];
                 const isDoneCol = String(c?.id || '').trim() === '__done__';
                 const isCompletedStatusCol = isDoneCol || (!headingMode && !quadrantBoardMode && __tmDoesStatusIdResolveToDone(String(c?.id || '').trim(), statusOptions));
@@ -2649,20 +2678,7 @@
                 };
                 // 列头和分组徽标统一只统计根卡片，嵌套子任务由父任务进度表示。
                 const count = roots.length + completedRoots.length;
-                const kind = isDoneCol
-                    ? 'status'
-                    : (quadrantBoardMode ? 'quadrant' : (timeBoardMode ? 'time' : (headingMode ? (String(c?.kind || '').trim() || (isAllTabsView ? 'doc' : 'heading')) : 'status')));
-                const columnKey = isDoneCol
-                    ? `done:${boardMode || 'status'}`
-                    : (quadrantBoardMode
-                        ? `quadrant:${String(c?.id || '').trim()}`
-                        : (timeBoardMode
-                            ? `time:${String(c?.id || '').trim()}`
-                            : (headingMode
-                                ? (kind === 'doc'
-                                    ? `doc:${String(c?.id || '').trim()}`
-                                    : `heading:${String(c?.docId || '').trim()}:${String(c?.headingId || '__none__').trim() || '__none__'}`)
-                                : `status:${String(c?.id || '').trim()}`)));
+                const { kind, columnKey } = columnInfo[index];
                 const isColumnCollapsed = kanbanCollapsedColumnKeys.has(columnKey);
                 // Use the renderer's own membership rules for the destination;
                 // the caller supplies source columns from the mounted cards.
@@ -3015,7 +3031,7 @@
             }
 
             return `
-                <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${kanbanBoardNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
+                <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${kanbanBoardNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
                     ${kanbanBoardNavHtml}
                     <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">
                         ${colsHtml}

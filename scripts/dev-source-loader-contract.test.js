@@ -29,3 +29,39 @@ assert.match(aiSettings, /const previousMode[\s\S]*__taskHorizonSetAiExperienceM
 assert.match(aiSettings, /catch \(e\) \{[\s\S]*SettingsStore\.data\.aiExperienceMode = previousMode[\s\S]*return false/, 'settings must report a failed mode switch and retain the previous mode');
 
 console.log('development source loader contract tests passed');
+
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+test('early fullscreen retries and startup share one main load, then release it even on failure or unload', async () => {
+    const start = index.indexOf('const ensureTaskMainLoaded =');
+    const end = index.indexOf('const loadScriptText =', start);
+    const readers = [];
+    let ready = false, fallbacks = 0;
+    const context = vm.createContext({
+        console: { error() {} }, __tmDeferredScriptLoaders: new Map(), taskScriptController: new AbortController(),
+        hasTaskMainRuntime: () => ready, resetStaleTaskMainRuntimeFlag() {}, TASK_SCRIPT_PATH: 'task.js',
+        loadTaskDevManifestScripts: () => new Promise(resolve => readers.push(resolve)),
+        loadScriptText: async () => { fallbacks++; return false; },
+    });
+    vm.runInContext(index.slice(start, end) + 'globalThis.load = ensureTaskMainLoaded;', context);
+    const first = [context.load(), context.load(), context.load()];
+    assert.equal(readers.length, 1);
+    readers.shift()({ status: 'missing' });
+    assert.deepEqual(await Promise.all(first), [false, false, false]);
+    assert.equal(fallbacks, 1);
+    const stale = context.load();
+    context.taskScriptController.abort();
+    context.__tmDeferredScriptLoaders.clear();
+    context.taskScriptController = new AbortController();
+    const retry = context.load();
+    readers.shift()({ status: 'error' });
+    assert.equal(await stale, false);
+    assert.equal(fallbacks, 1, 'do not load bundled scripts after unloading');
+    const tap = context.load();
+    assert.equal(readers.length, 1, 'old cleanup must not release the new load');
+    ready = true;
+    readers.shift()({ status: 'loaded' });
+    assert.deepEqual(await Promise.all([retry, tap]), [true, true]);
+    assert.equal(context.__tmDeferredScriptLoaders.size, 0);
+});

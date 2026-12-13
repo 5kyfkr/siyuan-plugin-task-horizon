@@ -2637,9 +2637,10 @@
         };
         if (intent.source === 'task-repeat-native-reset') {
             const resetDateKey = __tmGetRecurringNativeDoneResetDateKey(task);
-            if (!recurring || !__tmIsRecurringNativeDoneHeld(task)
+            const lastEntry = history.find(entry => entry.id && entry.id === repeatState.lastCompletionId);
+            if (!recurring || task.isRecurringInstance || (lastEntry && !lastEntry.nextDue && !lastEntry.nextStart)
                 || !__tmIsSameTaskOccurrenceRound(requestedOccurrence, occurrenceId)
-                || !resetDateKey || __tmNormalizeDateOnly(new Date(context.now)) < resetDateKey) {
+                || !resetDateKey || (context.keepNativeDone !== false && __tmNormalizeDateOnly(new Date(context.now)) < resetDateKey)) {
                 return { patch: {}, receipt: { ...receipt, outcome: 'alreadyApplied' } };
             }
             return { patch: {
@@ -2730,9 +2731,12 @@
         }
         const completedAt = String(context.completedAt || '').trim();
         const sameMarker = (intent.nativeObserved?.taskMarker || context.previousMarker) === (intent.nativeObserved?.targetMarker || context.targetMarker);
+        // The host resolves customStatus before done. A new recurring completion
+        // selects its final status only after computing the next round.
+        const completingRound = recurring && intent.done && !previousDone;
         const patch = {
             ...((intent.additionalPatch && typeof intent.additionalPatch === 'object') ? intent.additionalPatch : {}),
-            ...(intent.done ? context.doneStatus : context.undoneStatus),
+            ...(completingRound ? {} : (intent.done ? context.doneStatus : context.undoneStatus)),
             done: intent.done === true,
             taskCompleteAt: context.targetClosed
                 ? (sameMarker ? task.taskCompleteAt || completedAt : completedAt)
@@ -2753,7 +2757,10 @@
             && !__tmBuildTaskRepeatAdvancePatch(task, { ...rule, until: '', maxOccurrences: 0 }, { completedAt })) {
             throw new Error(__tmT("task.theRepeatRuleHasNoValidNextDateCheck"));
         }
-        const keepNativeDone = !!next && context.keepNativeDone === true;
+        // Catching up advances just one round. An already due next round must
+        // be actionable in the note immediately, including on the same day.
+        const todayKey = __tmNormalizeDateOnly(new Date(context.now)) || __tmGetTaskCompletionDateKey(completedAt);
+        const keepNativeDone = !!next && context.keepNativeDone === true && !!todayKey && __tmGetRecurringOccurrenceDateKey(next) > todayKey;
         const focus = __tmGetTaskTomatoFocusValues(task);
         const cumulative = __tmGetTaskTomatoCumulativeValues(task);
         const beforeTask = intent.nativeObserved ? { ...task, ...intent.nativeObserved } : task;
@@ -2908,17 +2915,13 @@
         ]));
     }
 
-    function __tmGetRecurringNativeDoneResetDateKey(taskLike) {
-        const task = (taskLike && typeof taskLike === 'object') ? taskLike : {};
+    function __tmGetRecurringNativeDoneResetDateKey(task) {
         if (!__tmIsRecurringNativeDoneHeld(task)) return '';
-        const repeatState = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state || '');
-        const completedDate = __tmGetTaskCompletionDateKey(repeatState.lastCompletedAt || __tmResolveTaskCompletedAtRaw(task, { completedOnly: false }));
-        if (!completedDate) return '';
-        const earliestResetDate = __tmShiftTaskRepeatDateKey(completedDate, 1);
-        const nextOccurrenceDate = __tmNormalizeDateOnly(task?.completionTime || '')
-            || __tmNormalizeDateOnly(task?.startDate || '');
-        if (!nextOccurrenceDate) return earliestResetDate;
-        return nextOccurrenceDate < earliestResetDate ? earliestResetDate : nextOccurrenceDate;
+        const nextDate = __tmGetRecurringOccurrenceDateKey(task);
+        if (nextDate) return nextDate;
+        // Older held tasks may have no scheduled date left.
+        const repeatState = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
+        return __tmShiftTaskRepeatDateKey(__tmGetTaskCompletionDateKey(repeatState.lastCompletedAt), 1);
     }
 
     function __tmIsRecurringNativeDoneHeld(taskLike) {
@@ -3012,12 +3015,15 @@
         return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}T${pad(dt.getUTCHours())}:${pad(dt.getUTCMinutes())}:${pad(dt.getUTCSeconds())}.${pad(dt.getUTCMilliseconds(), 3)}${__TM_CHINA_TZ_SUFFIX}`;
     }
 
-    function __tmGetTaskCompletionDateKey(value) {
-        const raw = String(value || '').trim();
-        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-        const normalized = __tmNormalizeTaskCompleteAtValue(raw);
-        const date = /^\d{4}-\d{2}-\d{2}[T\s]/.test(normalized) ? new Date(normalized) : null;
-        return date && !Number.isNaN(date.getTime()) ? __tmFormatDateKeyFromDate(date) : __tmNormalizeDateOnly(normalized);
+    function __tmGetRecurringOccurrenceDateKey(task) {
+        return __tmNormalizeDateOnly(task?.completionTime) || __tmNormalizeDateOnly(task?.startDate);
+    }
+
+    function __tmShiftTaskRepeatDateKey(dateKey, days) {
+        const date = __tmBuildLocalNoonDateFromKey(dateKey);
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+        date.setDate(date.getDate() + Number(days || 0));
+        return __tmFormatDateKeyFromDate(date);
     }
 
     function __tmFormatDateKeyFromDate(date) {
@@ -3026,11 +3032,12 @@
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     }
 
-    function __tmShiftTaskRepeatDateKey(dateKey, days) {
-        const date = __tmBuildLocalNoonDateFromKey(dateKey);
-        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
-        date.setDate(date.getDate() + Number(days || 0));
-        return __tmFormatDateKeyFromDate(date);
+    function __tmGetTaskCompletionDateKey(value) {
+        const raw = String(value || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+        const normalized = __tmNormalizeTaskCompleteAtValue(raw);
+        const date = /^\d{4}-\d{2}-\d{2}[T\s]/.test(normalized) ? new Date(normalized) : null;
+        return date && !Number.isNaN(date.getTime()) ? __tmFormatDateKeyFromDate(date) : __tmNormalizeDateOnly(normalized);
     }
 
     function __tmIsSameTaskOccurrenceRound(left, right) {

@@ -185,6 +185,7 @@
         let savedCalendarScrollTop = 0;
         let savedCalendarScrollLeft = 0;
         let savedKanbanScrollLeft = 0;
+        let savedKanbanGroupId = '';
         let savedKanbanColScrollTopByStatus = {};
         let savedKanbanDetailScrollSnapshot = null;
         let savedWhiteboardSidebarScrollTop = 0;
@@ -194,6 +195,9 @@
         let savedHomepageScrollLeft = 0;
         let savedDocTabsScrollLeft = Number(state.docTabsScrollLeft) || 0;
         let savedDocTabsScrollTop = Number(state.docTabsScrollTop) || 0;
+        const savedShortcutScrollTop = prevModalSnapshot?.querySelector('.tm-shortcut-list')?.scrollTop || 0;
+        // Read with the outgoing scroll geometry, before replacing the whole shell.
+        const savedShortcutWidth = prevModalSnapshot?.querySelector('.tm-shortcut-layout')?.clientWidth || 0;
         if (prevModalSnapshot) {
             prevModalEl = prevModalSnapshot;
             const docTabsPane = prevModalSnapshot.querySelector('.tm-doc-tabs-scroll');
@@ -218,7 +222,10 @@
                 if (ganttBody) savedTimelineScrollLeft = ganttBody.scrollLeft;
             } else if (prevWasKanban) {
                 const kbBody = prevModalSnapshot.querySelector('.tm-body.tm-body--kanban');
-                if (kbBody) savedKanbanScrollLeft = Number(kbBody.scrollLeft) || 0;
+                if (kbBody) {
+                    savedKanbanScrollLeft = Number(kbBody.scrollLeft) || 0;
+                    savedKanbanGroupId = kbBody.dataset.tmBoardGroup || '';
+                }
                 savedKanbanDetailScrollSnapshot = __tmCaptureKanbanDetailScrollSnapshot(prevModalSnapshot);
                 const map = {};
                 try {
@@ -285,7 +292,7 @@
             state.viewScroll = state.viewScroll && typeof state.viewScroll === 'object' ? state.viewScroll : {};
             if (prevModalSnapshot) {
                 if (prevWasTimeline) state.viewScroll.timeline = { top: Number(savedTimelineScrollTop) || 0, left: Number(savedTimelineScrollLeft) || 0 };
-                else if (prevWasKanban) state.viewScroll[prevWasCustomBoard ? 'comboBoard' : 'kanban'] = { left: Number(savedKanbanScrollLeft) || 0, cols: savedKanbanColScrollTopByStatus || {} };
+                else if (prevWasKanban) state.viewScroll[prevWasCustomBoard ? 'comboBoard' : 'kanban'] = { groupId: savedKanbanGroupId, left: Number(savedKanbanScrollLeft) || 0, cols: savedKanbanColScrollTopByStatus || {} };
                 else if (prevWasWhiteboard) state.viewScroll.whiteboard = {
                     sidebarTop: Number(savedWhiteboardSidebarScrollTop) || 0,
                     top: Number(savedWhiteboardBodyScrollTop) || 0,
@@ -609,7 +616,6 @@
         }
         const kanbanModeMenuOptions = __tmBuildKanbanModeMenuOptions();
         const {
-            mainBodyHtml,
             showCalendarSideDock,
             showAiSideDock,
             calendarSideDockWidth,
@@ -2075,7 +2081,11 @@
             __tmPruneMountedManagerShells(finalMountRoot, keepMountedShell);
         } catch (e) {}
         finalMountRoot.appendChild(state.modal);
-        __tmShortcutSidebar.mount(state.modal);
+        // Share the phase output but keep the sidebar's lastAt separate from the total.
+        __tmShortcutSidebar.mount(state.modal, {
+            scrollTop: savedShortcutScrollTop,
+            widthHint: prevMountRoot === finalMountRoot ? savedShortcutWidth : 0,
+        });
         // Lane backgrounds paint synchronously and need a connected, sized
         // board. Initial/reload renders build the shell off-document above.
         try { if (isKanbanRenderMode) __tmBindKanbanPan(state.modal); } catch (e) {}
@@ -2303,7 +2313,7 @@
             const calendarTop = pickNum(state.viewScroll?.calendar?.top, 0);
             const calendarLeft = pickNum(state.viewScroll?.calendar?.left, 0);
             const kanbanScrollKey = renderMode === 'comboBoard' ? 'comboBoard' : 'kanban';
-            const kanbanScrollState = state.viewScroll?.[kanbanScrollKey] || {};
+            const kanbanScrollState = isKanban ? __tmGetKanbanGroupScroll(kanbanScrollKey) : {};
             const kanbanLeft = pickNum(kanbanScrollState.left, 0);
             const kanbanCols = (kanbanScrollState.cols && typeof kanbanScrollState.cols === 'object')
                 ? kanbanScrollState.cols
@@ -2535,7 +2545,7 @@
                     };
                     const applyColumnScrolls = () => {
                         try {
-                            state.modal.querySelectorAll('.tm-kanban-col').forEach((col) => {
+                            kbBody?.querySelectorAll('.tm-kanban-col').forEach((col) => {
                                 const colKey = __tmGetKanbanColScrollKey(col);
                                 if (!colKey) return;
                                 const colBody = col.querySelector('.tm-kanban-col-body');
@@ -3142,6 +3152,7 @@
             state.viewScroll = state.viewScroll && typeof state.viewScroll === 'object' ? state.viewScroll : {};
             const scrollKey = String(state.viewMode || '').trim() === 'comboBoard' ? 'comboBoard' : 'kanban';
             state.viewScroll[scrollKey] = {
+                groupId: body.dataset.tmBoardGroup || '',
                 left: Number(body.scrollLeft || 0) || 0,
                 cols,
             };
@@ -7688,7 +7699,7 @@
         const source = String(opts.source || 'doc-parent-links').trim() || 'doc-parent-links';
         const yieldEvery = Math.max(0, Math.round(Number(opts.yieldEvery || 0) || 0));
         const shouldYield = yieldEvery > 0;
-        const yieldToBrowser = () => new Promise((resolve) => {
+        const yieldToBrowser = typeof opts.yieldToBrowser === 'function' ? opts.yieldToBrowser : () => new Promise((resolve) => {
             try { setTimeout(resolve, 0); } catch (e) { resolve(); }
         });
         const parentLookupDepth = __tmNormalizeTaskParentLookupDepth(
@@ -8401,6 +8412,7 @@
         if (currentGroupId) {
             try { await __tmMigrateLegacyOtherBlockRefsToGroups({ groupId: currentGroupId, persist: options.persist }); } catch (e) {}
         }
+        if (options.isCurrent && !options.isCurrent()) return [];
         const normalizedRefs = __tmGetOtherBlockRefsByGroup(currentGroupId);
         const rawCount = Array.isArray(__tmGetDocGroupById(currentGroupId)?.otherBlockRefs) ? __tmGetDocGroupById(currentGroupId).otherBlockRefs.length : 0;
         let changed = normalizedRefs.length !== rawCount;
@@ -8421,6 +8433,7 @@
 
         let rows = [];
         try { rows = await API.getOtherBlocksByIds(normalizedRefs.map((item) => item.id)); } catch (e) { rows = []; }
+        if (options.isCurrent && !options.isCurrent()) return [];
         const rowMap = new Map();
         (Array.isArray(rows) ? rows : []).forEach((row) => {
             const id = String(row?.id || '').trim();

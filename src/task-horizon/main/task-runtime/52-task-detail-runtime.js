@@ -1156,29 +1156,32 @@
             }
         } catch (e) {}
         const readToken = globalThis.__tmTaskStore?.captureRead?.([task.root_id || task.docId].filter(Boolean));
+        const isCurrent = () => (!opts.isCurrent || opts.isCurrent())
+            && (!readToken || globalThis.__tmTaskStore?.isReadCurrent?.(readToken) !== false);
         try {
             if (typeof __tmApplyTaskAttrHostOverrides === 'function') {
                 await __tmApplyTaskAttrHostOverrides([task], {
                     preferExistingSelf: shouldForce ? false : true,
                     applyBlankSelfAttrs: shouldForce,
+                    isCurrent,
                 });
             }
         } catch (e) {}
         try {
             if (typeof __tmAttachCustomFieldAttrsToTasks === 'function'
-                && hasCustomFieldDefs) {
-                let customFieldResult = await __tmAttachCustomFieldAttrsToTasks([task], {
-                    forceFresh: shouldForce,
+                && hasCustomFieldDefs && isCurrent()) {
+                const customFieldResult = await __tmAttachCustomFieldAttrsToTasks([task], {
+                    forceFresh: shouldForce, isCurrent,
                 });
-                if (shouldForce && customFieldResult?.queryComplete === false) {
+                if (shouldForce && customFieldResult?.queryComplete === false && isCurrent()) {
                     await new Promise((resolve) => setTimeout(resolve, 120));
-                    customFieldResult = await __tmAttachCustomFieldAttrsToTasks([task], {
-                        forceFresh: true,
+                    if (isCurrent()) await __tmAttachCustomFieldAttrsToTasks([task], {
+                        forceFresh: true, isCurrent,
                     });
                 }
             }
         } catch (e) {}
-        if (readToken && globalThis.__tmTaskStore?.isReadCurrent?.(readToken) === false) {
+        if (!isCurrent()) {
             return globalThis.__tmTaskStore?.getProjected?.(tid)
                 || globalThis.__tmTaskBoundary?.getTask?.(tid) || sourceTask;
         }
@@ -1282,7 +1285,11 @@
         const opts = (options && typeof options === 'object') ? options : {};
         const source = String(opts.source || 'visible-detail-field-attrs').trim() || 'visible-detail-field-attrs';
         const mode = String(opts.mode || '').trim();
-        const key = `${mode || 'detail'}:${tid}:${source}`;
+        // A late detail read must never repopulate the next group's flat task map.
+        const token = state.openToken;
+        const generation = state.__tmDocumentLoadGeneration;
+        const isCurrent = () => token === state.openToken && generation === state.__tmDocumentLoadGeneration;
+        const key = `${mode || 'detail'}:${tid}:${source}:${token}:${generation}`;
         const now = Date.now();
         const last = Number(__tmTaskDetailFieldAttrHydrateMarks.get(key) || 0);
         if (opts.force !== true && now - last < 2500) return false;
@@ -1292,6 +1299,7 @@
             if (oldestKey !== undefined) __tmTaskDetailFieldAttrHydrateMarks.delete(oldestKey);
         }
         Promise.resolve().then(async () => {
+            if (!isCurrent()) return;
             const task = (taskLike && typeof taskLike === 'object')
                 ? taskLike
                 : ((mode === 'checklist'
@@ -1303,7 +1311,9 @@
                 taskId: tid,
                 source,
                 force: true,
+                isCurrent,
             }) || task;
+            if (!isCurrent()) return;
             const after = __tmBuildTaskDetailFieldAttrSignature(hydrated);
             if (before === after) return;
             let beforeState = {};
@@ -2372,6 +2382,7 @@
             try {
                 const result = await window.tmUpdateTaskDates(getEffectiveTaskId() || taskId, patch, {
                     source,
+                    allowMountedInactive: opts.allowMountedInactive === true,
                     refresh: opts.refresh !== false,
                     broadcast: opts.broadcast !== false,
                     skipNoopCheck: opts.skipNoopCheck === true,
@@ -2463,11 +2474,11 @@
             try {
                 setBusy(true);
                 if (!nextType || nextType === 'none') {
-                    await window.tmClearTaskRepeatRule?.(getEffectiveTaskId() || taskId, { source: 'task-time-hub' });
+                    await window.tmClearTaskRepeatRule?.(getEffectiveTaskId() || taskId, { source: 'task-time-hub', allowMountedInactive: opts.allowMountedInactive });
                 } else {
                     const current = getRepeatRule();
                     const anchorDate = readTaskDate('completionTime') || readTaskDate('startDate') || todayKey;
-                    await window.tmSetTaskRepeatRule?.(getEffectiveTaskId() || taskId, __tmBuildTaskTimeHubRepeatPresetRule(current, rawType, anchorDate), { source: 'task-time-hub' });
+                    await window.tmSetTaskRepeatRule?.(getEffectiveTaskId() || taskId, __tmBuildTaskTimeHubRepeatPresetRule(current, rawType, anchorDate), { source: 'task-time-hub', allowMountedInactive: opts.allowMountedInactive });
                 }
                 await refreshTask();
                 await notifyChange({}, { kind: 'repeat' });
@@ -2509,7 +2520,7 @@
                     until,
                     maxOccurrences,
                     anchorDate: readTaskDate('completionTime') || readTaskDate('startDate') || todayKey,
-                }, { source: 'task-time-hub-until' });
+                }, { source: 'task-time-hub-until', allowMountedInactive: opts.allowMountedInactive });
                 await refreshTask();
                 await notifyChange({}, { kind: 'repeat' });
                 hubState.editor = '';
@@ -2762,7 +2773,7 @@
                     }
                     return;
                 }
-                const result = await window.tmEditTaskRepeatRule?.(getEffectiveTaskId() || taskId, { task, title: __tmT("task.customRepeat"), initialTrigger, customOnly: true });
+                const result = await window.tmEditTaskRepeatRule?.(getEffectiveTaskId() || taskId, { task, title: __tmT("task.customRepeat"), initialTrigger, customOnly: true, allowMountedInactive: opts.allowMountedInactive });
                 if (result) {
                     await refreshTask();
                     await notifyChange({}, { kind: 'repeat' });
@@ -5022,282 +5033,6 @@
             } catch (e) {
                 return false;
             }
-        };
-        const applyQuickbarAttrUpdateToDetail = (attrKey, attrValue) => {
-            const key = String(attrKey || '').trim();
-            if (!key) return false;
-            const task = getBoundTask();
-            if (!task) return false;
-            const value = String(attrValue ?? '').trim();
-            let nextTask = task;
-            let handled = true;
-            const taskMetaField = typeof __tmResolveTaskMetaFieldByAttrKey === 'function'
-                ? __tmResolveTaskMetaFieldByAttrKey(key)
-                : '';
-            if (taskMetaField) {
-                const meta = typeof __tmBuildMetaPatchFromAttrUpdate === 'function'
-                    ? __tmBuildMetaPatchFromAttrUpdate(key, attrValue, nextTask)
-                    : null;
-                const patch = (meta?.patch && typeof meta.patch === 'object') ? meta.patch : {};
-                Object.entries(patch).forEach(([field, nextValue]) => {
-                    if (field === 'taskCompleteAt') {
-                        const normalized = __tmNormalizeTaskCompleteAtValue(nextValue);
-                        nextTask.taskCompleteAt = normalized;
-                        nextTask.task_complete_at = normalized;
-                    } else if (field === 'milestone') {
-                        const milestone = nextValue === true || String(nextValue || '').trim() === '1';
-                        nextTask.milestone = milestone;
-                        nextTask.custom_milestone = milestone ? '1' : '';
-                    } else if (field === 'pinned') {
-                        const pin = String(nextValue || '').trim() === '1';
-                        nextTask.pinned = pin ? '1' : '';
-                        nextTask.custom_pinned = pin ? '1' : '';
-                    } else if (field === 'allDayBottom') {
-                        const bottom = String(nextValue || '').trim() === '1';
-                        nextTask.allDayBottom = bottom ? '1' : '';
-                        nextTask.custom_all_day_bottom = bottom ? '1' : '';
-                    } else if (typeof __tmApplyTaskMetaAttrValueToTask === 'function') {
-                        __tmApplyTaskMetaAttrValueToTask(nextTask, field, nextValue);
-                    }
-                });
-                nextTask = __tmCacheTaskInState(nextTask, {
-                    docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                }) || nextTask;
-                if (taskMetaField === 'customStatus') {
-                    const input = root.querySelector('input[type="hidden"][data-tm-detail="status"]');
-                    if (input instanceof HTMLInputElement) input.value = __tmResolveTaskStatusId(nextTask);
-                    refreshStatusSelectUi();
-                } else if (taskMetaField === 'priority') {
-                    const input = root.querySelector('input[type="hidden"][data-tm-detail="priority"]');
-                    if (input instanceof HTMLInputElement) input.value = String(nextTask.priority || '').trim();
-                    refreshPrioritySelectUi();
-                } else if (taskMetaField === 'startDate') {
-                    setHiddenInputValue('startDate', String(nextTask.startDate || '').trim());
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                } else if (taskMetaField === 'completionTime') {
-                    setHiddenInputValue('completionTime', String(nextTask.completionTime || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                } else if (taskMetaField === 'duration') {
-                    setHiddenInputValue('duration', String(nextTask.duration || '').trim());
-                    syncMetaChipFaces();
-                } else if (taskMetaField === 'remark') {
-                    const normalizedRemarkValue = __tmNormalizeRemarkMarkdown(nextTask.remark || '');
-                    const textarea = getRemarkTextarea();
-                    if (textarea instanceof HTMLTextAreaElement) {
-                        const isActiveRemarkEditor = __tmIsTaskDetailRemarkDraftActive(root);
-                        if (!isActiveRemarkEditor) {
-                            __tmSetRemarkTextareaExternalValue(textarea, normalizedRemarkValue);
-                            syncAutoHeight(textarea, 34);
-                        }
-                        syncRemarkSavedState(normalizedRemarkValue);
-                    }
-                    const preview = root.querySelector('[data-tm-detail-remark-preview]');
-                    const remarkShell = root.querySelector('[data-tm-detail-remark-shell]');
-                    const isEditingRemark = remarkShell instanceof HTMLElement && remarkShell.classList.contains('is-editing');
-                    const isDraftActive = __tmIsTaskDetailRemarkDraftActive(root);
-                    if (preview instanceof HTMLElement && !isEditingRemark && !isDraftActive) preview.innerHTML = __tmRenderRemarkMarkdown(normalizedRemarkValue, { blockRefs: true });
-                } else if (taskMetaField === 'pinned') {
-                    setHiddenInputValue('pinned', nextTask.pinned ? '1' : '');
-                    syncMetaChipFaces();
-                } else {
-                    syncMetaChipFaces();
-                }
-                return true;
-            }
-            switch (key) {
-                case 'custom-status':
-                    nextTask.custom_status = value;
-                    nextTask.customStatus = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    {
-                        const input = root.querySelector('input[type="hidden"][data-tm-detail="status"]');
-                        if (input instanceof HTMLInputElement) {
-                            input.value = __tmResolveTaskStatusId(nextTask);
-                        }
-                    }
-                    refreshStatusSelectUi();
-                    break;
-                case 'custom-priority':
-                    nextTask.custom_priority = value;
-                    nextTask.priority = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    {
-                        const input = root.querySelector('input[type="hidden"][data-tm-detail="priority"]');
-                        if (input instanceof HTMLInputElement) {
-                            input.value = String(nextTask.priority || '').trim();
-                        }
-                    }
-                    refreshPrioritySelectUi();
-                    break;
-                case 'custom-start-date':
-                    nextTask.start_date = value;
-                    nextTask.startDate = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    setHiddenInputValue('startDate', String(nextTask.startDate || '').trim());
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                case 'custom-completion-time':
-                    nextTask.completion_time = value;
-                    nextTask.completionTime = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    setHiddenInputValue('completionTime', String(nextTask.completionTime || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                case 'custom-duration':
-                    nextTask.duration = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    setHiddenInputValue('duration', String(nextTask.duration || '').trim());
-                    syncMetaChipFaces();
-                    break;
-                case __tmGetTomatoEstimateAttrKey():
-                case 'custom-tomato-estimate-count':
-                    nextTask.tomatoEstimateCount = __tmNormalizeTomatoCountValue(value);
-                    nextTask.tomato_estimate_count = nextTask.tomatoEstimateCount;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    setHiddenInputValue('tomatoEstimateCount', nextTask.tomatoEstimateCount);
-                    syncMetaChipFaces();
-                    break;
-                case __tmGetTomatoCountAttrKey():
-                case 'custom-tomato-count':
-                    nextTask.tomatoCount = __tmNormalizeTomatoCountValue(value);
-                    nextTask.tomato_count = nextTask.tomatoCount;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    syncMetaChipFaces();
-                    try {
-                        __tmRefreshVisibleTaskDetailForTask(String(nextTask.id || taskId || '').trim(), {
-                            patch: { tomatoCount: true },
-                        });
-                    } catch (e) {}
-                    break;
-                case __TM_TASK_REPEAT_RULE_ATTR:
-                    nextTask.repeatRule = __tmNormalizeTaskRepeatRule(value, {
-                        startDate: nextTask?.startDate,
-                        completionTime: nextTask?.completionTime,
-                    });
-                    nextTask.repeat_rule = nextTask.repeatRule;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                case __TM_TASK_REPEAT_STATE_ATTR:
-                    nextTask.repeatState = __tmNormalizeTaskRepeatState(value);
-                    nextTask.repeat_state = nextTask.repeatState;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    syncMetaChipFaces();
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                case 'custom-tomato-reminder':
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                case 'custom-remark':
-                    nextTask.remark = __tmNormalizeRemarkMarkdown(value);
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    const normalizedRemarkValue = __tmNormalizeRemarkMarkdown(nextTask.remark || '');
-                    {
-                        const textarea = getRemarkTextarea();
-                        if (textarea instanceof HTMLTextAreaElement) {
-                            const isActiveRemarkEditor = __tmIsTaskDetailRemarkDraftActive(root);
-                            if (!isActiveRemarkEditor) {
-                                __tmSetRemarkTextareaExternalValue(textarea, normalizedRemarkValue);
-                                syncAutoHeight(textarea, 34);
-                            }
-                            syncRemarkSavedState(normalizedRemarkValue);
-                        }
-                    }
-                    {
-                        const preview = root.querySelector('[data-tm-detail-remark-preview]');
-                        const remarkShell = root.querySelector('[data-tm-detail-remark-shell]');
-                        const isEditingRemark = remarkShell instanceof HTMLElement && remarkShell.classList.contains('is-editing');
-                        const isDraftActive = __tmIsTaskDetailRemarkDraftActive(root);
-                        if (preview instanceof HTMLElement && !isEditingRemark && !isDraftActive) {
-                            preview.innerHTML = __tmRenderRemarkMarkdown(normalizedRemarkValue, { blockRefs: true });
-                        }
-                    }
-                    break;
-                case 'custom-pinned':
-                    nextTask.custom_pinned = value;
-                    nextTask.pinned = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    setHiddenInputValue('pinned', nextTask.pinned ? '1' : '');
-                    syncMetaChipFaces();
-                    break;
-                case 'bookmark':
-                    nextTask.bookmark = value;
-                    nextTask = __tmCacheTaskInState(nextTask, {
-                        docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                    }) || nextTask;
-                    __tmClearReminderSnapshotCache(String(nextTask.id || taskId || '').trim());
-                    syncReminderChipFace();
-                    scheduleReminderButtonStateRefresh();
-                    break;
-                default:
-                    {
-                        const customField = __tmGetCustomFieldDefByAttrStorageKey(key);
-                        const customFieldId = String(customField?.id || '').trim();
-                        if (customField) {
-                            __tmApplyTaskCustomFieldValueLocally(nextTask, customField, value);
-                            nextTask = __tmCacheTaskInState(nextTask, {
-                                docNameFallback: nextTask.doc_name || nextTask.docName || __tmT("kernel.untitledDocument")
-                            }) || nextTask;
-                            if (String(customField?.type || '').trim() === 'text') {
-                                const textarea = root.querySelector(`textarea[data-tm-detail-custom-text-field="${customFieldId}"]`);
-                                if (textarea instanceof HTMLTextAreaElement) {
-                                    const isActiveTextField = document.activeElement === textarea || textarea.matches(':focus');
-                                    if (!isActiveTextField) {
-                                        textarea.value = String(__tmNormalizeCustomFieldValue(customField, __tmGetTaskCustomFieldValue(nextTask, customFieldId)) || '').trim();
-                                        syncAutoHeight(textarea, 34);
-                                    }
-                                }
-                            } else {
-                                const valueWrap = root.querySelector(`[data-tm-detail-custom-field="${customFieldId}"] .tm-task-detail-custom-field-value`);
-                                if (valueWrap instanceof HTMLElement) {
-                                    valueWrap.innerHTML = __tmBuildCustomFieldDisplayHtml(customField, __tmGetTaskCustomFieldValue(nextTask, customFieldId), {
-                                        emptyText: __tmT("common.notSet"),
-                                        maxTags: String(customField?.type || '').trim() === 'multi' ? 3 : 1
-                                    });
-                                }
-                            }
-                            break;
-                        }
-                        handled = false;
-                    }
-                    break;
-            }
-            if (!handled) return false;
-            try { root.__tmTaskDetailTask = nextTask; } catch (e) {}
-            syncSerializedSnapshot();
-            return true;
         };
         on(root.querySelector('[data-tm-detail="more"]'), 'click', (ev) => {
             try { ev.preventDefault(); } catch (e) {}
@@ -10256,28 +9991,31 @@
         });
         on(window, 'tm-task-attr-updated', async (ev) => {
             const rawTaskId = String(ev?.detail?.taskId || '').trim();
-            if (!rawTaskId) return;
-            const boundTask = getBoundTask();
-            const currentId = String(boundTask?.id || taskId || '').trim();
-            if (!currentId) return;
-            if (__tmMutationEngine.isTaskSuppressed(currentId)) {
-                try {
-
-                } catch (e) {}
-                return;
-            }
+            const key = String(ev?.detail?.attrKey || '').trim();
+            if (!rawTaskId || !key || !isSessionActive()) return;
+            const currentId = getBoundTaskId();
+            if (!currentId || __tmMutationEngine.isTaskSuppressed(currentId)) return;
             let resolvedId = rawTaskId;
-            if (resolvedId !== currentId) {
+            if (!__tmAreTaskDetailIdsEquivalent(resolvedId, currentId)) {
+                if (ev.detail.localMutation === true) return;
                 try {
                     const nextId = await __tmResolveTaskIdFromAnyBlockId(rawTaskId);
                     if (nextId) resolvedId = nextId;
                 } catch (e) {}
             }
-            if (!__tmAreTaskDetailIdsEquivalent(resolvedId, currentId)) return;
-            try {
-
-            } catch (e) {}
-            applyQuickbarAttrUpdateToDetail(ev?.detail?.attrKey, ev?.detail?.value);
+            if (!isSessionActive(currentId) || !__tmAreTaskDetailIdsEquivalent(resolvedId, currentId)) return;
+            // The mutation service / change feed owns the write. A detail panel
+            // can hold an older snapshot; never upsert that snapshot on a field event.
+            const patch = __tmBuildMetaPatchFromAttrUpdate(key, ev.detail.value, getBoundTask())?.patch;
+            if (patch && (ev.detail.localMutation !== true || !embedded)) {
+                __tmPatchTaskDetailPanelInPlace(root, currentId, patch);
+            }
+            if (key === 'bookmark' || key === 'custom-tomato-reminder' || key === 'custom-reminder'
+                || patch && ['startDate', 'completionTime', 'repeatRule', 'repeatState'].some(field => field in patch)) {
+                __tmClearReminderSnapshotCache(currentId);
+                if (key === 'bookmark') syncReminderChipFace();
+                scheduleReminderButtonStateRefresh();
+            }
         });
         root.querySelectorAll('[data-tm-detail]').forEach((el) => {
             if (!(el instanceof HTMLElement)) return;

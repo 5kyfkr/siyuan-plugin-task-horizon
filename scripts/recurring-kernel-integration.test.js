@@ -29,7 +29,8 @@ async function run() {
         __tmNormalizeTaskCompleteAtValue: value => String(value || ''),
         __tmCreateMutationOperationId: () => 'integration-' + (++sequence),
         __tmNormalizeTaskAttachmentPaths: value => value || [], __tmGetCustomFieldDefs: () => [], __tmNormalizeCustomFieldValue: (_field, value) => value,
-        __tmBuildCheckboxStatusPatch: (_task, done) => ({ customStatus: done ? 'done' : 'todo' }),
+        __tmResolveCheckboxLinkedStatusId: done => done ? 'done' : 'todo',
+        __tmNormalizeQueueTaskValue: (_key, value) => value,
         __tmFindStatusOptionById: id => ({ marker: id === 'done' ? 'X' : ' ' }), __tmIsTaskMarkerClosed: marker => marker === 'X',
         __tmResolveTaskMarker: value => value.done ? 'X' : ' ', __tmGetActiveTaskMutationLaneId: id => id,
         __tmSettleTomatoAfterTaskDone: async () => {}, __tmTaskStore: { upsertLocal: task => local.push(task) },
@@ -37,7 +38,7 @@ async function run() {
         __tmPushUndoRecord: record => undos.push(record), __tmDispatchTaskAttrPatchUpdated() {}, __tmScheduleViewRefresh() {},
     });
     vm.runInContext(model.slice(model.indexOf('    function __tmNormalizeDateOnly('), model.indexOf('    function __tmRenderRecurringInstanceBadge(')), context);
-    vm.runInContext(fn(api, '__tmNormalizeQueuedKernelTaskSnapshot'), context);
+    vm.runInContext(fn(api, '__tmNormalizeQueuedKernelTaskSnapshot') + '\n' + fn(api, '__tmBuildCheckboxStatusPatch'), context);
     vm.runInContext(['__tmGetTaskRepeatRule', '__tmBuildTaskTomatoBaselinePatch', '__tmGetTaskRepeatScheduleSignature', '__tmBuildRecurringTaskRollbackPatch', '__tmBuildTaskCompletionPlan', '__tmExecuteTaskCompletion'].map(name => fn(recurring, name)).join('\n'), context);
     context.__tmReadTaskMutationBaseline = async () => {
         const response = await host.call('taskHorizonGetTask', IDS.firstTask);
@@ -51,14 +52,28 @@ async function run() {
         return response.data;
     };
     const transactionCount = () => host.apiCalls.filter(call => call.pathname === '/api/transactions').length;
+    const checkDocumentMarker = done => {
+        const transaction = host.apiCalls.findLast(call => call.pathname === '/api/transactions');
+        const dom = transaction.body.transactions.flatMap(item => item.doOperations)
+            .find(op => op.action === 'update' && op.id === IDS.firstTask).data;
+        assert.equal(dom.match(/data-task="([^"]*)"/)[1], done ? 'X' : ' ');
+        assert.equal(dom.includes('protyle-task--done'), done);
+        assert.equal(dom.match(/xlink:href="(#icon(?:Check|Uncheck))"/)[1], done ? '#iconCheck' : '#iconUncheck');
+    };
     let lastOperation;
     const execute = (id, data = {}) => context.__tmExecuteTaskCompletion(lastOperation = { id, data: { taskId: IDS.firstTask,
         done: true, previousDone: false, completedAt: '2026-10-21T09:00:00.123+08:00', ...data } });
     const initialAttrs = { ...host.attrs.get(IDS.firstTask), 'custom-task-repeat-history': '' };
     const before = transactionCount();
-    const completion = await execute('real-completion');
+    const initialTask = await context.__tmReadTaskMutationBaseline();
+    assert.equal(initialTask.customStatus, 'todo');
+    assert.equal(context.__tmBuildCheckboxStatusPatch(initialTask, false), null, 'unchanged status is normally omitted');
+    const completion = await execute('real-completion', { statusPatch: { customStatus: 'done' } });
     assert.equal(transactionCount() - before, 1, 'the real kernel must commit marker, repeat state and history in one transaction');
-    assert.equal(completion.task.done, false);
+    assert.equal(completion.task.done, false, 'the final status must not override the unchecked next round');
+    assert.equal(completion.task.customStatus, 'todo');
+    checkDocumentMarker(false);
+    assert.match((await context.__tmReadTaskMutationBaseline()).markdown, /\[ \]/, 'the document must also be unchecked');
     assert.equal(completion.task.completionTime, '2026-10-22');
     assert.equal(completion.task.repeatHistory[0].id, 'real-completion');
     assert.equal(undos[0].completionId, 'real-completion');
@@ -106,7 +121,45 @@ async function run() {
     assert.equal(afterConflict.repeatHistory.length, 0);
     assert.equal((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs.length, 0, 'changed dates must not be overwritten');
     assert.equal(records().length, 2, 'failed or conflicting mutations must not be journaled');
-    console.log('real kernel completion, retry, undo, failure and conflict integration passed');
+    // Hold the next round in the actual document and release it through the settings action.
+    context.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [2026, 9, 21, 12])); }
+    };
+    context.SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence = true;
+    const held = await execute('keep-in-note');
+    assert.equal(held.task.repeatState.pendingNativeDoneReset, true);
+    checkDocumentMarker(true);
+    assert.match((await context.__tmReadTaskMutationBaseline()).markdown, /\[X\]/i);
+    context.state.flatTasks = { [IDS.firstTask]: { ...held.task, done: false, taskMarker: ' ' } };
+    context.__tmResolveTaskForRepeat = async id => context.state.flatTasks[id];
+    context.__tmRequireTaskMutation = () => (_id, done, options) => execute('release-in-note', { ...options, previousDone: true, done });
+    const snapshots = [];
+    context.__tmTaskSnapshotService = { scheduleAfterLocalPatch: (_id, patch) => snapshots.push(patch) };
+    context.window = {};
+    context.SettingsStore.save = async () => {};
+    const settings = read('src/task-horizon/main/settings/70-doc-group-and-settings-actions.js');
+    vm.runInContext('const __tmRecurringNativeDoneResetInFlight = new Map();\n' + fn(recurring, '__tmResetRecurringNativeDoneIfDue')
+        + recurring.slice(recurring.indexOf('    let __tmRecurringNativeDoneResetSweepPromise'), recurring.indexOf('    function __tmArmRecurringNativeDoneResetSweepTimer'))
+        + settings.slice(settings.indexOf('    window.updateRecurringTaskKeepNativeDoneUntilNextOccurrence ='), settings.indexOf('    window.updateFsrsDesiredRetentionPercent =')), context);
+    const beforeRelease = transactionCount();
+    const beforeUndoCount = undos.length;
+    assert.equal(await context.__tmRunRecurringNativeDoneResetSweep(), 0, 'a future hold survives the daily check');
+    await context.window.updateRecurringTaskKeepNativeDoneUntilNextOccurrence(false);
+    const released = await context.__tmReadTaskMutationBaseline();
+    assert.equal(transactionCount() - beforeRelease, 1, 'switching off must bypass the daily check once');
+    assert.match(released.markdown, /\[ \]/);
+    assert.equal(released.repeatState.pendingNativeDoneReset, false);
+    checkDocumentMarker(false);
+    assert.equal(released.taskCompleteAt, '');
+    assert.equal(released.completionTime, held.task.completionTime);
+    assert.equal(released.repeatState.occurrenceId, held.task.repeatState.occurrenceId);
+    assert.deepEqual(released.repeatHistory, held.task.repeatHistory);
+    assert.equal(undos.length, beforeUndoCount);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].done, false);
+    assert.equal(await context.__tmRunRecurringNativeDoneResetSweep({ force: true }), 0);
+    assert.equal(transactionCount() - beforeRelease, 1, 'a stale cached hold must not write again');
+    console.log('real kernel completion, retry, undo, failure, conflict and hold release integration passed');
 }
 
 async function testReminderDeletionMarkers() {

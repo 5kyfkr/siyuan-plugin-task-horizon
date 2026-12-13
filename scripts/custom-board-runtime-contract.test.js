@@ -168,6 +168,23 @@ context.SettingsStore.data.customBoardSets = [];
         [['set-first', false], ['set-second', true]],
         'the refreshed board-set menu must reflect the newly active board and preserve all choices',
     );
+    const loadBoard = context.__tmReloadCustomBoardTasks;
+    let reloads = 0;
+    context.__tmReloadCustomBoardTasks = async () => { reloads++; };
+    context.document = { querySelector: () => null };
+    context.state.viewMode = 'comboBoard';
+    assert.equal(context.__tmEnforceCustomBoardSetAccess(), false);
+    assert.equal(reloads, 0, 'unchanged access must not replace the current projection');
+    context.tmGetLicenseState = () => ({ loaded: true, active: false, features: [] });
+    assert.equal(context.__tmEnforceCustomBoardSetAccess(), true);
+    assert.equal(context.SettingsStore.data.activeCustomBoardSetId, 'set-first');
+    assert.equal(reloads, 1, 'a restricted selection must still reload the accessible set');
+    assert.equal(context.__tmEnforceCustomBoardSetAccess(), false);
+    assert.equal(reloads, 1);
+    assert.equal(boardSetTopbarUpdates.at(-1)[3].length, 1);
+    context.__tmReloadCustomBoardTasks = loadBoard;
+    context.tmGetLicenseState = () => ({ loaded: true, active: true, features: ['pro'] });
+    delete context.state.viewMode;
     context.HTMLElement = class HTMLElement {};
     context.document = { getElementById: () => null };
     context.tmOpenCustomBoardSetManager = () => {};
@@ -378,7 +395,7 @@ context.SettingsStore.data.customBoardSets = [];
         'free and expired licenses must expose only the first board set');
     assert.match(loaderSource, /const filterRulesPromise = __tmEnsureFilterRulesLoaded\(\)[\s\S]*const docTabOrderGroupIds = customBoardMode[\s\S]*const docTabOrderEntriesPromise = customBoardMode[\s\S]*__tmResolveCurrentGroupAllDocEntries[\s\S]*Promise\.all\(\[[\s\S]*filterRulesPromise,[\s\S]*docTabOrderEntriesPromise,[\s\S]*state\.__tmDocTabOrderByGroup = docTabOrderByGroup/,
         'custom-board loading must resolve filter rules and every relevant document-group tab order concurrently');
-    assert.match(loaderSource, /const countMetaPromise = ensureTaskCountMapForCacheRestore\('snapshot-cache'\)[\s\S]*Promise\.all\(\[\s*countMetaPromise,[\s\S]*snapshotService\?\.load/,
+    assert.match(loaderSource, /const countMetaPromise = ensureTaskCountMapForCacheRestore\(\)[\s\S]*Promise\.all\(\[\s*countMetaPromise,[\s\S]*snapshotService\?\.load/,
         'snapshot loading must run concurrently with task-count retrieval');
     assert.match(loaderSource, /taskCountMapPromise: countMetaPromise/,
         'task-index restoration must run concurrently with task-count retrieval');
@@ -686,6 +703,40 @@ context.SettingsStore.data.customBoardSets = [];
     const projected = vm.runInContext('__tmBuildCustomBoardProjection()', context);
     assert.deepEqual(Array.from(projected[0].tasks, (task) => task.id), ['root-task', 'matching-child'],
         'matching a child must preserve its parent path, while excluding unrelated siblings');
+    const boards = context.SettingsStore.data.customBoardSets[0].boards;
+    boards.push({ ...boards[0], id: 'empty', ruleId: 'rule-empty' });
+    context.state.__tmCustomBoardSourceDocIdsByBoard.empty = ['doc-a1'];
+    context.state.filterRules.push({ id: 'rule-empty', conditions: [{ field: 'content', value: 'absent' }], sort: [{ field: 'content' }] });
+    let scopeFilters = 0, emptySorts = 0;
+    context.__tmProjectVisibility.filterTasks = tasks => { scopeFilters++; return tasks; };
+    context.RuleManager.applyRuleSort = tasks => { emptySorts++; return tasks; };
+    const shared = vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    assert.equal(scopeFilters, 1, 'equal ordered scopes share project visibility within one pass');
+    assert.equal(shared[1].tasks.length, 0);
+    assert.equal(emptySorts, 0, 'empty matches need neither tree traversal nor sibling sorts');
+    context.state.__tmCustomBoardSourceDocIdsByBoard.empty = ['doc-b', 'doc-a1'];
+    context.state.__tmCustomBoardSourceDocIdsByBoard['board-projection'] = ['doc-a1', 'doc-b'];
+    vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    assert.equal(scopeFilters, 3, 'different document order and later passes do not reuse the previous result');
+    let fingerprints = 0;
+    context.__tmBuildTaskProjectionDataSignature = tasks => { fingerprints++; return JSON.stringify(tasks.map(t => t.id)); };
+    const remember = () => {
+        fingerprints = 0;
+        vm.runInContext('__tmRememberCurrentCustomBoardProjectionCache()', context);
+        return fingerprints;
+    };
+    assert.equal(remember(), 2, 'new sources need complete fingerprints');
+    assert.equal(remember(), 0, 'unchanged projections reuse both fingerprints');
+    taskStoreDocRevisions.set('doc-a1', ++taskStoreGlobalRevision);
+    assert.equal(remember(), 1, 'a field edit only needs the edited document fingerprint');
+    const capture = context.__tmTaskStore.captureRead;
+    context.__tmTaskStore.captureRead = ids => ({ ...capture(ids), unscopedRevision: 1 });
+    assert.equal(remember(), 2, 'unscoped writes must invalidate all fingerprints');
+    context.__tmTaskStore.captureRead = capture;
+    delete context.__tmBuildTaskProjectionDataSignature;
+    context.state.__tmCustomBoardSourceDocIdsByBoard = { 'board-projection': ['doc-a1'] };
+    context.state.filterRules.pop();
+    boards.pop();
     context.state.filterRules[0].conditions = [{ field: 'content', operator: '=', value: 'Parent' }];
     const matchingParentProjected = vm.runInContext('__tmBuildCustomBoardProjection()', context);
     assert.deepEqual(Array.from(matchingParentProjected[0].tasks, (task) => task.id), ['root-task'],
@@ -762,6 +813,15 @@ context.SettingsStore.data.customBoardSets = [];
         'switching to a fresh cached board set must render without invoking the document/task loader');
     taskStoreGlobalRevision += 1;
     taskStoreDocRevisions.set('doc-a1', taskStoreGlobalRevision);
+    let fingerprintChecks = 0;
+    context.__tmBuildTaskProjectionDataSignature = () => { fingerprintChecks++; return 'different'; };
+    context.state.__tmLoadedDocIdsForTasks.push('doc-outside');
+    assert.equal(vm.runInContext('__tmTryRestoreCachedCustomBoardProjection()', context), true);
+    assert.equal(fingerprintChecks, 0, 'a different loaded scope already requires refresh, so first paint needs no fingerprint scan');
+    context.state.__tmLoadedDocIdsForTasks.pop();
+    assert.equal(vm.runInContext('__tmTryRestoreCachedCustomBoardProjection()', context), true);
+    assert.equal(fingerprintChecks, 1, 'same-scope hits must still check revised documents before skipping refresh');
+    delete context.__tmBuildTaskProjectionDataSignature;
     const changedCachedDocs = vm.runInContext(
         "Array.from(__tmGetChangedCachedCustomBoardDocIds(__tmCustomBoardProjectionCache.get('set-projection')))",
         context,
@@ -829,7 +889,7 @@ context.SettingsStore.data.customBoardSets = [];
         'changed cached projections must reuse the existing incremental document refresh');
     assert.match(runtimeSource, /custom-board-cache-refresh[\s\S]*?skipRender: true[\s\S]*?showInlineLoading: false/,
         'the full-load fallback must remain silent for oversized or unsupported incremental changes');
-    assert.match(runtimeSource, /addedDocIds[\s\S]*?__tmRefreshAffectedDocsIncrementally\(\{[\s\S]*?reason: 'custom-board-scope-refresh'/,
+    assert.match(runtimeSource, /addedDocIds[\s\S]*?__tmRefreshCustomBoardDocuments\(\{[\s\S]*?docIds: fresh\.docIds, refreshDocIds: addedDocIds,[\s\S]*?reason: 'custom-board-scope-refresh'/,
         'scope changes must incrementally load only newly added documents');
     assert.match(runtimeSource, /window\.tmSelectCustomBoardSetFromTopbar = async function[\s\S]*?const savePromise = SettingsStore\.save\(\)[\s\S]*?__tmReloadCustomBoardTasks\(\)[\s\S]*?await savePromise/,
         'the topbar selector must render cached content before waiting for settings persistence');

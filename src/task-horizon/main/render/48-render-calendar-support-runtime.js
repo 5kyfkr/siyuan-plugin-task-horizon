@@ -854,6 +854,7 @@
     }
 
     function __tmBuildCalendarTaskTableFallbackHtml() {
+        const titleStyleBatch = {};
         const rawColOrder = Array.isArray(SettingsStore.data.columnOrder) && SettingsStore.data.columnOrder.length
             ? SettingsStore.data.columnOrder
             : ['content', 'tomatoSummary'];
@@ -881,7 +882,7 @@
                         <td style="${tableLayout.cellStyle('content')}">
                             <div class="tm-task-cell" style="padding-left:${depthPad}px;">
                                 <span class="tm-task-text">
-                                    <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${escSq(item.id)}', event, { surface: 'calendar' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(item.task?.markdown, item.title || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(item.task)}">${contentHtml}</span>
+                                    <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${escSq(item.id)}', event, { surface: 'calendar' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(item.task?.markdown, item.title || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(item.task, null, titleStyleBatch)}">${contentHtml}</span>
                                 </span>
                             </div>
                         </td>`;

@@ -41,6 +41,17 @@ async function run() {
     } } };
     const scope = [indexed, empty, unindexed, unknown];
     const counts = new Map([[indexed, 2], [empty, 0], [unindexed, 3]]);
+    vm.runInContext(extract('__tmLoadTaskIndexForScope'), indexContext);
+    let restored = 0;
+    indexContext.__tmLoadTaskIndexStore = async () => indexStore;
+    indexContext.__tmRestoreTaskIndexIntoState = () => ++restored;
+    let current = true;
+    const indexRead = indexContext.__tmLoadTaskIndexForScope({ docIds: scope,
+        taskCountMapPromise: Promise.resolve({ map: counts }), isCurrent: () => current });
+    current = false;
+    assert.equal(await indexRead, null);
+    assert.equal(restored, 0, 'a late index read must not mutate state before checking its owner');
+    assert.equal(await indexContext.__tmLoadTaskIndexForScope({ docIds: scope, isCurrent: () => true }), 1);
     for (const optionName of ['taskCountMap', 'expectedTaskCountMap']) {
         const built = indexContext.build(indexStore, scope, { queryLimit: 20000, [optionName]: counts });
         assert.deepEqual(plain(built.missingDocIds), [unindexed, unknown],
@@ -52,6 +63,81 @@ async function run() {
         [empty, unindexed, unknown], 'without current counts every unindexed document stays missing');
     const outdated = indexContext.build(indexStore, scope, { queryLimit: 20000, taskCountMap: new Map([[indexed, 5], [empty, 0]]) });
     assert.deepEqual(plain(outdated.staleDocIds), [indexed], 'an indexed document with fewer tasks than the current count stays stale');
+    for (const docUpdated of ['20261111100000', '20261111120000', 'unknown']) {
+        const store = { docs: { [indexed]: { ...indexStore.docs[indexed], docUpdated } } };
+        const mismatch = indexContext.build(store, [indexed], {
+            strictDocUpdated: true, docUpdatedMap: new Map([[indexed, '20261111110000']]),
+        });
+        assert.deepEqual(plain(mismatch.staleDocIds), [indexed]);
+        assert.equal(mismatch.taskTree.length, 0, 'no mismatched revision can bypass strict validation');
+    }
+
+    // Reproduce a delayed document list. The real host probe must agree with
+    // every candidate, and its result is scoped to this strict restore only.
+    const foundation = fs.readFileSync(path.join(main, '30-dialogs-and-ui-foundation.js'), 'utf8');
+    const begin = foundation.indexOf('    async function __tmProbeCurrentGroupTaskFreshness(');
+    vm.runInContext(foundation.slice(begin, foundation.indexOf('\n    }', begin) + 6)
+        + '\n' + extract('__tmRecheckNewerTaskIndexDocs') + '\n' + extract('__tmRestoreTaskIndexIntoState'), indexContext);
+    const listed = '20261111110000', newer = '20261111120000';
+    const group = Array.from({ length: 287 }, (_, i) => docId(i + 1));
+    const conflicts = group.slice(0, 3);
+    const currentCounts = new Map(group.map((id, i) => [id, i < 35 ? 1 : 0]));
+    const docUpdatedMap = new Map(group.map(id => [id, listed]));
+    const currentStore = { docs: Object.fromEntries(group.slice(0, 35).map((id, i) => [id, {
+        id, name: id, updatedAt: 1, docUpdated: i < 3 ? newer : listed,
+        blocks: [{ id: docId(i + 400), root_id: id, updated: newer, hash: 'abc', blockSort: '5' }],
+    }])) };
+    let atProbe, pending, remoteChange;
+    const probes = [];
+    Object.assign(indexContext, {
+        state: {}, SettingsStore: { data: {} }, setTimeout, clearTimeout,
+        __tmTaskIndexStoreCache: currentStore,
+        __tmTaskMutations: { hasPending: () => pending },
+        __tmHasExpectedTaskCountCoverage: (_ids, count) => count === 35,
+        __tmRestoreTaskIndexInstances: () => 0, __tmSortDocEntriesByPinned: docs => docs,
+        __tmReplaceFlatTasksThroughTaskStore: () => { restored++; },
+        API: { getTaskFreshnessByDocuments: async ids => {
+            probes.push(Array.from(ids));
+            atProbe?.();
+            if (remoteChange === 'offline') throw new Error('offline');
+            if (remoteChange === 'timeout') return new Promise(() => {});
+            return { map: new Map(ids.map((id, i) => [id, {
+                exists: true, docUpdated: newer, taskCount: 1, taskUpdated: newer,
+                taskFingerprint: `${docId(i + 400)}:abc:5`, ...(i === 1 ? remoteChange : {}),
+            }])) };
+        } },
+    });
+    const readStrict = (overrides = {}) => indexContext.__tmLoadTaskIndexForScope({
+        docIds: group, cachedOnly: true, strictDocUpdated: true, recheckNewerIndexDocs: true,
+        allowPartial: false, docUpdatedMap, taskCountMap: currentCounts, isCurrent: () => current,
+        ...overrides,
+    });
+    current = true;
+    assert.equal((await readStrict()).taskCount, 35);
+    assert.deepEqual(probes, [conflicts]);
+    assert.equal(docUpdatedMap.get(indexed), listed, 'the shared list must never be advanced by a probe');
+    assert.equal(restored, 2);
+    pending = true;
+    assert.equal(await readStrict(), null);
+    pending = false;
+    assert.equal(await readStrict({ recheckNewerIndexDocs: false }), null);
+    assert.equal(await readStrict({ taskCountMap: new Map(currentCounts).set(indexed, 2) }), null);
+    assert.equal(await readStrict({ docUpdatedMap: new Map(docUpdatedMap).set(indexed, '20261111130000') }), null);
+    assert.equal(probes.length, 1, 'older indices, missing coverage and pending edits must bypass the probe');
+    for (remoteChange of [{ exists: false }, { taskCount: 2 }, { taskUpdated: listed }, { docUpdated: listed },
+        { taskFingerprint: `${docId(401)}:xyz:5` }, { taskFingerprint: `${docId(401)}:abc:6` }, 'offline', 'timeout']) {
+        assert.equal(await readStrict(), null);
+    }
+    remoteChange = undefined;
+    atProbe = () => { pending = true; };
+    assert.equal(await readStrict(), null);
+    pending = false;
+    atProbe = () => { current = false; };
+    assert.equal(await readStrict(), null);
+    current = true;
+    atProbe = () => { indexContext.__tmTaskIndexStoreCache = { docs: {} }; };
+    assert.equal(await readStrict(), null);
+    assert.equal(restored, 2, 'no failed probe can publish stale or partial state');
 
     // 2. Zero now means "no tasks", so a failed count read must report unknown.
     const start = api.indexOf('        async getTaskCountsByDocuments(');
@@ -108,16 +194,20 @@ async function run() {
     const refreshContext = vm.createContext({
         console, Date, Promise,
         __tmTaskSnapshotStoreCache: { updatedAt: 1 },
+        __tmTaskSnapshotStoreLoadPromise: null, __tmTaskSnapshotSaveGeneration: 0,
         __tmTaskSnapshotStoreLoadedAt: 0,
         __tmGetTaskSnapshotStoreVersionSignature: () => 'v1',
         __tmGetTaskSnapshotFileMetaSignatureCached: () => 'same',
         __tmScheduleTaskSnapshotFileMetaCacheRefresh: () => {},
         __tmRememberTaskSnapshotFileMeta: () => {},
         __tmPeekTaskSnapshotFileMeta: () => { peeks += 1; return new Promise((resolve) => { releasePeek = () => resolve({ signature: 'same' }); }); },
-        __tmPeekTaskSnapshotStoreVersionMeta: async () => ({}),
-        __tmLoadTaskSnapshotStore: async () => { loads += 1; return { updatedAt: 2 }; },
+        __tmPeekTaskSnapshotStoreVersionMeta: async () => ({ updatedAt: 2, versionSignature: 'v1' }),
+        TASK_SNAPSHOT_FILE_PATH: 'snapshot.json', __tmWithTaskSnapshotWriteLock: fn => fn(),
+        __tmReadDerivedCacheFile: async () => { loads += 1; return { updatedAt: 2 }; },
+        __tmBuildTaskSnapshotStore: raw => raw, __tmCreateEmptyTaskSnapshotStore: () => ({}),
+        __tmTaskSnapshotStoreNeedsCompaction: () => false,
     });
-    vm.runInContext(extract('__tmRefreshTaskSnapshotStoreCacheIfChanged')
+    vm.runInContext(extract('__tmLoadTaskSnapshotStore') + '\n' + extract('__tmRefreshTaskSnapshotStoreCacheIfChanged')
         + '\nthis.refresh = __tmRefreshTaskSnapshotStoreCacheIfChanged;', refreshContext);
     const deferred = await refreshContext.refresh({ source: 'snapshot-first-paint', background: true });
     assert.equal(deferred.deferred, true, 'with a store in memory the check must return without waiting');
@@ -129,11 +219,55 @@ async function run() {
     assert.equal(settled, false, 'other callers keep waiting for the check');
     releasePeek();
     assert.equal((await blocking).fileMetaUnchanged, true);
+    refreshContext.__tmPeekTaskSnapshotFileMeta = async () => null;
     refreshContext.__tmTaskSnapshotStoreCache = null;
-    vm.runInContext('__tmTaskSnapshotStoreCache = null;', refreshContext);
+    vm.runInContext(extract('__tmWarmTaskSnapshotStore') + '\n' + extract('__tmScheduleWarmTaskSnapshotStore'), refreshContext);
+    const loader = fs.readFileSync(path.join(main, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
+    const warmStart = loader.indexOf("        if (sourceLabel === 'openManager' && preferFastFirstPaint");
+    assert.ok(warmStart > 0 && warmStart < loader.indexOf('        const resolveScopeOptions ='));
+    const warm = loader.slice(warmStart, loader.indexOf('        const resolveScopeOptions =', warmStart));
+    Object.assign(refreshContext, {
+        sourceLabel: 'openManager', preferFastFirstPaint: true, skipSnapshotFirstPaint: false, skipRender: false,
+        forceFullLoadBudget: false, forceFreshTasks: false, state: {},
+        __tmGroupSessionTaskCache: new Map(), __tmDocSessionTaskCache: new Map(),
+        __tmTaskSnapshotService: { warm: refreshContext.__tmScheduleWarmTaskSnapshotStore },
+    });
+    for (const [key, value] of Object.entries({ forceFreshTasks: true, skipRender: true, skipSnapshotFirstPaint: true,
+        sourceLabel: 'switch-doc-group', __tmDocSessionTaskCache: new Map([['doc', {}]]) })) {
+        const previous = refreshContext[key];
+        refreshContext[key] = value;
+        vm.runInContext(warm, refreshContext);
+        assert.equal(refreshContext.__tmTaskSnapshotStoreLoadPromise, null, key);
+        refreshContext[key] = previous;
+    }
+    vm.runInContext(warm, refreshContext);
+    const warming = refreshContext.__tmTaskSnapshotStoreLoadPromise;
+    assert.ok(warming, 'cold open must start the locked read synchronously before awaiting the scope');
+    assert.equal(refreshContext.__tmScheduleWarmTaskSnapshotStore(0), false, 'another warm-up must share the read');
     const initial = await refreshContext.refresh({ source: 'snapshot-first-paint', background: true });
     assert.equal(initial.initialized, true, 'without a store in memory the first read is still awaited');
-    assert.equal(loads, 1);
+    assert.equal(initial.sharedRead, true);
+    assert.equal(await warming, refreshContext.__tmTaskSnapshotStoreCache);
+    assert.equal(loads, 1, 'a concurrent warm-up and initial paint must read the file only once');
+    assert.equal((await refreshContext.refresh({ force: true })).changed, true);
+    assert.equal(loads, 2, 'explicit force must still read the file');
+    refreshContext.__tmPeekTaskSnapshotStoreVersionMeta = async () => ({ updatedAt: 3, versionSignature: 'v2' });
+    assert.equal((await refreshContext.refresh()).changed, true);
+    assert.equal(loads, 3, 'a changed remote signature must still force a reload');
+    refreshContext.__tmTaskSnapshotStoreCache = null;
+    refreshContext.__tmReadDerivedCacheFile = async () => { throw new Error('offline'); };
+    const failedWarm = refreshContext.__tmLoadTaskSnapshotStore();
+    const failed = await refreshContext.refresh({ background: true });
+    await failedWarm;
+    assert.equal(failed.sharedRead, true);
+    assert.equal(failed.error, 'store-not-initialized');
+    assert.equal(refreshContext.__tmTaskSnapshotStoreCache, null);
+    refreshContext.__tmReadDerivedCacheFile = async () => { refreshContext.__tmTaskSnapshotSaveGeneration++; return { updatedAt: 4 }; };
+    assert.equal((await refreshContext.refresh()).error, 'store-not-initialized');
+    assert.equal(refreshContext.__tmTaskSnapshotStoreCache, null);
+    refreshContext.__tmReadDerivedCacheFile = async () => ({ updatedAt: 5 });
+    assert.equal((await refreshContext.refresh()).initialized, true, 'the next read can recover after failure or invalidation');
+    assert.equal(refreshContext.__tmTaskSnapshotStoreCache.updatedAt, 5);
 
     console.log('cache first-paint behavior tests passed');
 }

@@ -165,6 +165,68 @@
             const focus = days.includes(focusDate) ? focusDate : days.includes(today()) ? today() : days.includes(month) ? month : days[0];
             const firstDay = Number(SettingsStore.data.calendarFirstDay) === 0 ? 0 : 1;
             const liveCandidates = candidates.map(task => globalThis.__tmTaskBoundary?.getTask?.(task.id) || task);
+            const calendarBusyDayDelta = new Int32Array(days.length + 1);
+            const calendarBusyDays = new Set();
+            const lowerBoundDay = (value) => {
+                let low = 0, high = days.length;
+                while (low < high) {
+                    const middle = (low + high) >>> 1;
+                    if (days[middle] < value) low = middle + 1;
+                    else high = middle;
+                }
+                return low;
+            };
+            const firstCalendarDay = days[0] || '';
+            const lastCalendarDay = days[days.length - 1] || '';
+            liveCandidates.forEach((task) => {
+                if (!task || typeof task !== 'object') return;
+                if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(task)) {
+                    const history = typeof __tmGetTaskCheckinHistory === 'function'
+                        ? __tmGetTaskCheckinHistory(task) : [];
+                    (Array.isArray(history) ? history : []).forEach((entry) => {
+                        const value = String(entry?.scheduledDate || '').trim();
+                        if (value >= firstCalendarDay && value <= lastCalendarDay) calendarBusyDays.add(value);
+                    });
+                    if (typeof __tmGetTaskCheckinNextDate === 'function') {
+                        let cursor = firstCalendarDay;
+                        while (cursor && cursor <= lastCalendarDay) {
+                            const nextDate = String(__tmGetTaskCheckinNextDate(task, cursor) || '').trim();
+                            if (!nextDate || nextDate < cursor || nextDate > lastCalendarDay) break;
+                            const index = lowerBoundDay(nextDate);
+                            if (days[index] === nextDate) calendarBusyDays.add(nextDate);
+                            const nextCursor = shift(nextDate, 1);
+                            if (!nextCursor || nextCursor <= nextDate) break;
+                            cursor = nextCursor;
+                        }
+                    } else {
+                        days.forEach((value) => {
+                            if (matches(task, { from: value, to: value })) calendarBusyDays.add(value);
+                        });
+                    }
+                    return;
+                }
+                const start = day(task.startDate || task.start_date || '');
+                const end = day(task.completionTime || task.completion_time || '');
+                if (!start && !end) return;
+                const from = start && end ? (start < end ? start : end) : start || end;
+                const to = start && end ? (start > end ? start : end) : start || end;
+                const first = lowerBoundDay(from);
+                let afterLast = first, high = days.length;
+                while (afterLast < high) {
+                    const middle = (afterLast + high) >>> 1;
+                    if (days[middle] <= to) afterLast = middle + 1;
+                    else high = middle;
+                }
+                if (first < afterLast) {
+                    calendarBusyDayDelta[first] += 1;
+                    calendarBusyDayDelta[afterLast] -= 1;
+                }
+            });
+            let calendarBusyCount = 0;
+            days.forEach((value, index) => {
+                calendarBusyCount += calendarBusyDayDelta[index];
+                if (calendarBusyCount > 0) calendarBusyDays.add(value);
+            });
             const samePage = dateGrid.firstElementChild?.dataset.tmFilterDate === days[0] && dateGrid.children.length === days.length;
             if (slideDirection || !samePage) stopPageAnimation();
             const departingPage = slideDirection && pageLayer.isConnected
@@ -176,7 +238,7 @@
             toggle.setAttribute('aria-label', toggle.title);toggle.setAttribute('aria-expanded', String(!week));
             pageLayer.querySelector('[data-tm-filter-weekdays]').innerHTML = Array.from({ length: 7 }, (_, i) => `<span>${__tmT('date.weekday.short.' + ((firstDay + i) % 7))}</span>`).join('');
             dateGrid.innerHTML = days.map(value => {
-                const busy = liveCandidates.some(task => matches(task, { from: value, to: value }));
+                const busy = calendarBusyDays.has(value);
                 return `<button type="button" class="tm-date-filter-day${parse(value).getMonth() !== date.getMonth() ? ' is-other' : ''}${value === today() ? ' is-today' : ''}" data-tm-filter-date="${value}" tabindex="${value === focus ? '0' : '-1'}" aria-label="${value}${busy ? __tmT("task.hasTasks") : ''}" aria-pressed="false"${value === today() ? ' aria-current="date"' : ''}><span class="tm-date-filter-number">${parse(value).getDate()}${busy ? '<i class="tm-date-filter-dot" aria-hidden="true"></i>' : ''}</span></button>`;
             }).join('');
             paintSelection();positionPopup();

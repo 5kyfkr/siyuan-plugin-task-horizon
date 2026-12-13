@@ -306,6 +306,7 @@
                     : await __tmApplyCurrentContextViewProfile({ skipLocalSync: true });
                 if (!isCurrent()) return false;
                 let snapshotRestored = false;
+                const fallback = {};
                 if (isComboBoardShortcut) {
                     state.currentRule = null;
                     state.__tmCustomBoardLoading = true;
@@ -320,20 +321,23 @@
                     });
                     if (loaded === false) throw new Error(__tmT("task.failedToLoadTasksTryAgainLater"));
                 } else if (groupChanged && !applied.customFieldReloadNeeded) {
+                    const readGeneration = state.__tmDocumentLoadGeneration;
                     const cached = await __tmLoadValidatedDocGroupSnapshot({
-                        groupId: item.groupId, isCurrent, runtimeMobileFastPath: __tmIsRuntimeMobileClient(),
+                        groupId: item.groupId, isCurrent, runtimeMobileFastPath: __tmIsRuntimeMobileClient(), fallback,
                     });
-                    if (!isCurrent()) return false;
-                    if (cached) snapshotRestored = !!globalThis.__tmTaskSnapshotService?.restore?.(cached.snapshot, {
-                        groupId: item.groupId, docIds: cached.docIds, taskCountMap: null,
+                    if (!isCurrent() || readGeneration !== state.__tmDocumentLoadGeneration) return false;
+                    if (cached && !cached.canRestore()) fallback.forceFresh = true;
+                    else if (cached) snapshotRestored = !!globalThis.__tmTaskSnapshotService?.restore?.(cached.snapshot, {
+                        groupId: item.groupId, docIds: cached.docIds, taskCountMap: cached.taskCountMap,
                     });
                 }
-                if (!snapshotRestored && (groupChanged || applied.customFieldReloadNeeded || !(state.taskTree || []).length)) {
+                if (!isComboBoardShortcut && !snapshotRestored && (groupChanged || applied.customFieldReloadNeeded || !(state.taskTree || []).length)) {
                     const loaded = await loadSelectedDocuments({ source: 'shortcut', showInlineLoading: true,
+                        forceFreshTasks: fallback.forceFresh === true,
                         skipSnapshotFirstPaint: true, skipSessionRestoreFirstPaint: true,
                         skipDocSessionRestoreFirstPaint: true, waitWhiteboardInline: item.viewId === 'whiteboard' });
                     if (loaded === false) throw new Error(__tmT("task.failedToLoadTasksTryAgainLater"));
-                } else {
+                } else if (!isComboBoardShortcut) {
                     if (snapshotRestored) recalcStats();
                     __tmRecomputeTaskProjection({ reason: 'shortcut' });
                     render();

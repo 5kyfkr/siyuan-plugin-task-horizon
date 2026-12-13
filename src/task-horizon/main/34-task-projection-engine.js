@@ -4,7 +4,8 @@
         const getFieldGroup = (name) => Object.freeze(schema?.getGroup?.(name) || []);
         const SCORE_SOURCE_FIELDS = getFieldGroup('scoreSource');
         const COMPLETION_FIELDS = getFieldGroup('completion');
-        const TIME_FIELDS = getFieldGroup('time');
+        // A check-in's displayed date comes from its schedule even when its stored dates are empty.
+        const TIME_FIELDS = [...getFieldGroup('time'), 'repeatRule', 'repeatState'];
         const DOCUMENT_FIELDS = getFieldGroup('document');
         const SEARCH_FIELDS = getFieldGroup('search');
         const CALENDAR_FIELDS = getFieldGroup('calendar');
@@ -119,7 +120,7 @@
                     && !Array.from(changedFields).some((field) => field.startsWith('customField:'))
                     && Array.from(searchFields).some((field) => field.startsWith('customField:')));
             const filter = fieldsIntersect(changedFields, ruleDependencies.filterFields)
-                || (context.dateFilterActive === true && has([...TIME_FIELDS, 'repeatRule', 'repeatState', 'repeatHistory']))
+                || (context.dateFilterActive === true && (has(TIME_FIELDS) || changedFields.has('repeatHistory')))
                 || (context.searchActive === true && searchChanged)
                 || has(COMPLETION_FIELDS);
             const sort = fieldsIntersect(changedFields, ruleDependencies.sortFields)

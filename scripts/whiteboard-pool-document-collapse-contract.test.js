@@ -8,7 +8,7 @@ const vm = require('./i18n-vm-fixture');
 const root = path.resolve(__dirname, '..');
 const stateSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/20-api-and-runtime-services.js'), 'utf8');
 const renderSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/44-render-whiteboard-body.js'), 'utf8');
-const interactionSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/49-render-whiteboard-interactions.js'), 'utf8');
+const interactionSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/49-render-whiteboard-interactions.js'), 'utf8').replace(/\r\n/g, '\n');
 const cssSource = fs.readFileSync(path.join(root, 'task-horizon.css'), 'utf8');
 
 assert.match(stateSource, /whiteboardPoolCollapsedSectionKeys:\s*\[\]/, 'pool section collapse state must be session-local runtime state');

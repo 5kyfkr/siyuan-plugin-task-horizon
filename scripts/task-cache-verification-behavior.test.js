@@ -8,6 +8,11 @@ const vm = require('./i18n-vm-fixture');
 const root = path.join(__dirname, '../src/task-horizon/main');
 const dialog = fs.readFileSync(path.join(root, '30-dialogs-and-ui-foundation.js'), 'utf8');
 const apiSource = fs.readFileSync(path.join(root, '20-api-and-runtime-services.js'), 'utf8');
+const refreshSource = fs.readFileSync(path.join(root, 'render/39-render-doc-group-sync-and-refresh.js'), 'utf8');
+const guardStart = refreshSource.indexOf('    function __tmCaptureRefreshLoadGuard(');
+const guardEnd = refreshSource.indexOf('    const __TM_MANUAL_REFRESH_WRITE_PROTECT_FIELDS', guardStart);
+assert.ok(guardStart >= 0 && guardEnd > guardStart);
+const refreshGuards = refreshSource.slice(guardStart, guardEnd);
 const probeStart = dialog.indexOf('    async function __tmProbeCurrentGroupTaskFreshness(');
 const verifyStart = dialog.indexOf('    async function __tmVerifyCachedTaskScope(');
 const verifyEnd = dialog.indexOf('    function __tmScheduleDocGroupSwitchVerifyAfterFirstPaint(');
@@ -33,6 +38,137 @@ function harness(overrides = {}) {
     vm.runInContext(dialog.slice(verifyStart, verifyEnd), context);
     return { context, calls, verify: (options) => context.__tmVerifyCachedTaskScope(options) };
 }
+
+test('quickbar refresh discards cancelled or superseded reads and projects a successful load once', async () => {
+    const start = apiSource.indexOf('    async function __tmSilentRefreshAfterQuickbarUpdate(');
+    const end = apiSource.indexOf('    function __tmIsPluginVisibleNow(', start);
+    assert.ok(start >= 0 && end > start);
+    for (const scenario of ['cancel', 'switch', 'board', 'generation', 'during-sync', 'view', 'doc', 'rule', 'success']) {
+        const events = [];
+        const state = { openToken: 1, __tmDocumentLoadGeneration: 2, modal: {}, activeDocId: 'doc', viewMode: scenario === 'board' ? 'comboBoard' : 'list' };
+        const data = { currentGroupId: 'first', activeCustomBoardSetId: 'a' };
+        const pending = deferred();
+        const ctx = vm.createContext({
+            state, SettingsStore: { data }, window: {}, document: { body: { contains: () => true } },
+            __tmCaptureRefreshUiState: () => ({ viewMode: state.viewMode, activeDocId: state.activeDocId,
+                session: { currentGroupId: data.currentGroupId, currentRule: null } }),
+            __tmCaptureActiveDocBeforeBackgroundRefresh: () => ({ activeDocId: state.activeDocId }),
+            __tmGetBusyTaskDetailBarrier: () => false, __tmInvalidateAllSqlCaches: () => {},
+            loadSelectedDocuments: () => pending.promise,
+            __tmRestoreRefreshUiState: () => events.push('restore'),
+            __tmRestoreActiveDocAfterBackgroundRefresh: () => events.push('restore-doc'),
+            __tmSyncWhiteboardFrozenTasksWithLiveTasks: async () => {
+                events.push('sync');
+                if (scenario === 'during-sync') state.openToken++;
+            },
+            __tmRecomputeTaskProjection: () => events.push('project'),
+            __tmRerenderCurrentViewInPlace: () => events.push('render'),
+            __tmFlushDeferredViewRefreshAfterTaskFieldWork: () => events.push('cleanup'),
+        });
+        vm.runInContext(refreshGuards + apiSource.slice(start, end), ctx);
+        const refresh = ctx.__tmSilentRefreshAfterQuickbarUpdate();
+        assert.equal(state.isRefreshing, true);
+        if (scenario === 'switch') data.currentGroupId = 'second';
+        if (scenario === 'board') data.activeCustomBoardSetId = 'b';
+        if (scenario === 'generation') state.__tmDocumentLoadGeneration++;
+        if (scenario === 'view') state.viewMode = 'checklist';
+        if (scenario === 'doc') state.activeDocId = 'other';
+        if (scenario === 'rule') data.currentRule = 'today';
+        pending.resolve(scenario === 'cancel' ? false : undefined);
+        await refresh;
+        assert.equal(state.isRefreshing, false);
+        const expected = scenario === 'success' ? ['restore', 'sync', 'project', 'render']
+            : scenario === 'during-sync' ? ['restore', 'sync']
+            : ['view', 'doc', 'rule'].includes(scenario) ? ['sync', 'project', 'render'] : [];
+        assert.deepEqual(events, [...expected, 'cleanup'], scenario);
+    }
+});
+
+test('Quickbar only retries a superseded store read once, while its group still needs it', async () => {
+    const start = apiSource.indexOf('    function __tmScheduleSilentRefreshAfterQuickbarUpdate(');
+    const end = apiSource.indexOf('    function __tmIsPluginVisibleNow(', start);
+    for (const scenario of ['success', 'second-conflict', 'switched', 'already-refreshed', 'newer-request', 'busy', 'failed']) {
+        const state = { openToken: 1, viewMode: 'kanban', modal: {} };
+        let dirty = true, loads = 0, renders = 0;
+        const timers = new Set();
+        const ctx = vm.createContext({
+            state, SettingsStore: { data: { currentGroupId: 'group' } }, window: {}, document: { body: { contains: () => true } },
+            __tmQuickbarSilentRefreshTimer: null, setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn),
+            __tmHasQuickbarModificationsSync: () => dirty, __tmGetBusyTaskDetailBarrier: () => false,
+            __tmCaptureActiveDocBeforeBackgroundRefresh: () => ({}), __tmInvalidateAllSqlCaches: () => {},
+            loadSelectedDocuments: async ({ onStoreChanged }) => {
+                loads++;
+                if (loads === 1 || scenario === 'second-conflict') {
+                    if (scenario !== 'failed') onStoreChanged();
+                    return false;
+                }
+            },
+            __tmSyncWhiteboardFrozenTasksWithLiveTasks: async () => 0, __tmRecomputeTaskProjection: () => {},
+            __tmRerenderCurrentViewInPlace: () => { renders++; },
+        });
+        vm.runInContext(refreshGuards + apiSource.slice(start, end), ctx);
+        await ctx.__tmSilentRefreshAfterQuickbarUpdate();
+        assert.equal(renders, 0);
+        assert.equal(timers.size, scenario === 'failed' ? 0 : 1);
+        if (scenario === 'switched') state.openToken++;
+        if (scenario === 'busy') state.isRefreshing = true;
+        if (scenario === 'already-refreshed') dirty = false;
+        if (scenario === 'newer-request') ctx.__tmScheduleSilentRefreshAfterQuickbarUpdate();
+        for (const run of [...timers]) { timers.delete(run); run(); await tick(); }
+        assert.equal(loads, ['switched', 'already-refreshed', 'busy', 'failed'].includes(scenario) ? 1 : 2, scenario);
+        assert.equal(renders, ['success', 'newer-request'].includes(scenario) ? 1 : 0, scenario);
+        assert.equal(timers.size, 0, 'no retry loop: ' + scenario);
+    }
+});
+
+test('cancelled manual and foreground refresh cannot acknowledge dirty data or save stale snapshots', async () => {
+    const start = refreshSource.indexOf('    async function __tmRefreshCore(');
+    const end = refreshSource.indexOf('    window.tmRefreshCalendarInPlace', start);
+    assert.ok(start >= 0 && end > start);
+    for (const scenario of ['cancel', 'foreground-cancel', 'switch-before-read', 'switch-after-read', 'rule', 'success']) {
+        const events = [];
+        class HTMLElement {}
+        const state = { openToken: 5, viewMode: 'list', activeDocId: 'all', modal: new HTMLElement() };
+        const data = { currentGroupId: 'first', currentRule: null };
+        const switchGroup = () => { state.uiInlineLoadingToken = ++state.openToken; data.currentGroupId = 'next'; };
+        const ctx = vm.createContext({
+            state, SettingsStore: { data }, HTMLElement, document: { body: { contains: () => true } }, window: {},
+            __tmCaptureRefreshUiState: () => ({ viewMode: 'list', activeDocId: 'all', session: { ...data } }),
+            __tmT: key => key, hint: (_, kind) => { events.push(kind); return {}; }, __tmRemoveHint: () => events.push('dismiss'),
+            __tmSetInlineLoading: (active, options) => { state.uiInlineLoadingToken = active ? options.token : 0; },
+            __tmEnsureAllDocumentsLoaded: async () => { if (scenario === 'switch-before-read') switchGroup(); },
+            loadSelectedDocuments: async () => {
+                events.push('load');
+                if (scenario === 'rule') data.currentRule = 'today';
+                return scenario.endsWith('cancel') ? false : undefined;
+            },
+            __tmReconcileCurrentGlobalWhiteboardAuthoritative: async () => { if (scenario === 'switch-after-read') switchGroup(); },
+            __tmApplyManualRefreshMutationProjection: () => events.push('merge'),
+            __tmRestoreRefreshUiState: () => events.push('restore'),
+            __tmRecomputeTaskProjection: () => events.push('project'),
+            __tmRefreshMainViewInPlace: () => events.push('render'),
+            __tmClearAutoRefreshDirtyFlags: () => events.push('clear'),
+            __TM_TASK_INDEX_QUERY_LIMIT: 20000, __tmTaskSnapshotService: { schedulePersist: () => events.push('save') },
+            __tmFlushDeferredViewRefreshAfterTaskFieldWork: () => events.push('cleanup'),
+        });
+        vm.runInContext(refreshGuards + refreshSource.slice(start, end), ctx);
+        const silent = scenario === 'foreground-cancel';
+        const result = await ctx.__tmRefreshCore({ silent, reason: silent ? 'auto:enter' : 'manual', skipSharedStateReload: true });
+        const completed = scenario === 'success' || scenario === 'rule';
+        assert.equal(result, completed, scenario);
+        assert.equal(state.isRefreshing, false);
+        assert.equal(state.uiInlineLoadingToken, scenario.startsWith('switch-') ? 7 : 0, scenario);
+        const expected = silent ? [] : ['info'];
+        if (scenario !== 'switch-before-read') expected.push('load');
+        if (completed) {
+            expected.push('merge');
+            if (scenario !== 'rule') expected.push('restore');
+            expected.push('project', 'render', 'clear', 'save', 'success');
+        }
+        if (!silent) expected.push('dismiss');
+        assert.deepEqual(events, [...expected, 'cleanup'], scenario);
+    }
+});
 
 test('697 unchanged cached documents require no task, DOM, projection or cache rewrite work', async () => {
     const h = harness();
@@ -84,6 +220,239 @@ test('two simultaneous verifications share the same pending metadata request', a
     assert.equal(h.context.state.__tmCachedScopeVerifyInFlight, null);
 });
 
+test('group index paint schedules the shared verifier; a superseded probe cannot refresh or persist', async () => {
+    const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
+    const start = loader.indexOf('        const scheduleSilentVerifyAfterCacheFirstPaint =');
+    const end = loader.indexOf('        let inlineLoadingWatchdogTimer', start);
+    const scheduleEnd = dialog.indexOf('    function __tmScheduleListAutoLoadMoreHydration(', verifyEnd);
+    assert.ok(start > 0 && end > start && scheduleEnd > verifyEnd);
+    for (const superseded of [false, true]) {
+        const pending = deferred(), work = [], saved = [];
+        const h = harness({
+            isSwitchDocGroupLoad: true, skipRender: false, isTokenCurrent: () => true,
+            __tmGetBackgroundRefreshGateMeta: () => ({ allowRun: true }),
+            __tmSyncRemoteDocGroupSettingsIfNeeded: async () => {},
+            __tmProbeCurrentGroupTaskFreshness: () => { h.calls.probe++; return pending.promise; },
+            __tmTaskSnapshotService: { schedulePersist: opts => saved.push(opts) },
+            setTimeout: fn => work.push(fn), __tmScheduleIdleTask: fn => work.push(fn),
+        });
+        vm.runInContext(dialog.slice(verifyEnd, scheduleEnd) + '\n' + loader.slice(start, end)
+            + '\nthis.schedule = scheduleSilentVerifyAfterCacheFirstPaint;', h.context);
+        assert.equal(h.context.schedule('task-index-cache'), true);
+        assert.equal(h.calls.probe, 0);
+        work.shift()();
+        const verify = work.shift()();
+        await tick();
+        assert.equal(h.calls.probe, 1);
+        if (superseded) h.context.SettingsStore.data.currentGroupId = 'other';
+        pending.resolve(superseded ? { status: 'changed', changedDocIds: [id(1)] } : { status: 'unchanged' });
+        await verify;
+        assert.equal(h.calls.batches.length, 0);
+        assert.equal(saved.length, superseded ? 0 : 1);
+        if (!superseded) assert.equal(saved[0].source, 'switch-doc-group:task-index-verify');
+    }
+});
+
+test('a definite session miss overlaps snapshot and count reads; neither can bypass coverage or scope guards', async () => {
+    const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
+    const counts = loader.slice(loader.indexOf('        let taskCountMapLoadPromise ='), loader.indexOf('        let snapshotFirstRenderCommitted ='));
+    const paths = loader.slice(loader.indexOf('        const cacheRead = globalThis.__tmTaskStore'), loader.indexOf('        const canUseTaskIndex ='));
+    for (const scenario of ['cold', 'partial', 'group', 'documents', 'superseded']) {
+        const ids = [id(1), id(2)], result = deferred(), events = [];
+        const map = new Map([[ids[0], 4], [ids[1], 0]]);
+        let current = true;
+        const context = vm.createContext({
+            Map, Date, allDocIds: ids, sourceLabel: 'openManager', currentGroupId: 'all', bulkCustomFieldPlan: { bulkFieldIds: [] },
+            getCurrentViewMode: () => 'kanban', isTokenCurrent: () => current,
+            skipRender: false, forceFreshTasks: false, forceFullLoadBudget: false, preferFastFirstPaint: true,
+            skipSessionRestoreFirstPaint: false, skipDocSessionRestoreFirstPaint: false, stableSwitchNeedsCompleteLoad: false,
+            skipSnapshotFirstPaint: false, snapshotFirstPaintCachedOnly: false, taskIndexDocUpdatedMap: new Map(),
+            __tmGroupSessionTaskCache: new Map([[scenario === 'group' ? 'all' : 'other', {}]]),
+            __tmBuildGroupSessionTaskCacheKey: options => options.groupId,
+            __tmDocSessionTaskCache: new Map((scenario === 'documents' ? ids : scenario === 'partial' ? ids.slice(0, 1) : []).map(key => [key, {}])),
+            API: { getTaskCountsByDocuments: () => { events.push('count'); return result.promise; } },
+            __tmRestoreGroupSessionTaskState: options => {
+                if (scenario === 'group' && options.taskCountMap === map) { events.push('group'); return {}; }
+            },
+            __tmRestoreDocSessionTaskState: options => {
+                if (scenario === 'documents' && options.taskCountMap === map) { events.push('documents'); return {}; }
+            },
+            state: { flatTasks: {} }, prepareSwitchGroupFirstPaintWindow: () => {}, deferProjection: true,
+            getActiveModal: () => ({}), showInlineLoading: false, renderLoadedState: () => events.push('paint'),
+            scheduleDeferredPostLoadWork: () => {}, scheduleSilentVerifyAfterCacheFirstPaint: () => true,
+            __tmTaskSnapshotService: {
+                refreshCache: async () => { events.push('refresh'); }, load: async () => { events.push('read'); return {}; },
+                restore: (_, options) => { events.push(options.taskCountMap === map ? 'checked' : 'unchecked'); return null; },
+            },
+        });
+        const loading = vm.runInContext(`(async () => { ${counts}\n${paths} })()`, context);
+        await tick();
+        const session = scenario === 'group' || scenario === 'documents';
+        assert.deepEqual(events, session ? ['count'] : ['count', 'refresh', 'read'], scenario);
+        current = scenario !== 'superseded';
+        result.resolve({ map, queryTime: 421 });
+        await loading;
+        assert.deepEqual(events, session ? ['count', scenario, 'paint'] : ['count', 'refresh', 'read', ...(current ? ['checked'] : [])]);
+    }
+});
+
+test('checklist, kanban and combination boards await index reload before verification and cancel stale waiters', async () => {
+    const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
+    const schedule = loader.slice(loader.indexOf('        const scheduleSilentVerifyAfterCacheFirstPaint ='), loader.indexOf('        let inlineLoadingWatchdogTimer'));
+    const reloadStart = loader.indexOf('        const schedulePartialIndexReloads =');
+    const reload = loader.slice(reloadStart, loader.indexOf('\n        };', reloadStart) + '\n        };'.length);
+    for (const mode of ['kanban', 'checklist', 'comboBoard']) for (const superseded of [false, true]) {
+        let current = true;
+        const pending = deferred(), work = [], events = [], batches = [];
+        const h = harness({
+            isSwitchDocGroupLoad: false, customBoardMode: mode === 'comboBoard', stabilizeSwitchGroupView: false,
+            isTokenCurrent: () => current, sourceLabel: 'custom-board-change',
+            __tmRefreshAffectedDocsIncrementally: async ({ docIds }) => {
+                batches.push([...docIds]); events.push('reload'); await pending.promise; events.push('done');
+            },
+            __tmShouldDeferMainViewRefreshForActiveScroll: () => false, __tmGetVisibleTaskFingerprint: () => 'same',
+            __tmProbeCurrentGroupTaskFreshness: async () => { events.push('probe'); return { status: 'unchanged' }; },
+            setTimeout: (fn, delay) => delay === 60 ? fn() : work.push(fn), __tmScheduleIdleTask: fn => work.push(fn),
+        });
+        h.context.state.viewMode = mode;
+        h.context.__tmRememberGroupRepairCandidate = () => { events.push('session'); return true; };
+        vm.runInContext(dialog.slice(dialog.indexOf('    function __tmScheduleSilentCacheVerifyAfterFirstPaint('), probeStart)
+            + schedule + reload + '\nthis.start = meta => scheduleSilentVerifyAfterCacheFirstPaint("task-index-cache", { indexReload: schedulePartialIndexReloads(meta) });', h.context);
+        assert.equal(h.context.start({ partial: true, reloadDocIds: [id(1)], softReloadDocIds: [id(1), id(2)] }), true);
+        const loading = work.shift()();
+        work.shift()();
+        const verifying = work.shift()();
+        await tick();
+        assert.deepEqual(events, ['reload']);
+        assert.deepEqual(batches, [[id(1), id(2)]]);
+        current = !superseded;
+        pending.resolve();
+        await Promise.all([loading, verifying]);
+        assert.deepEqual(events, superseded ? ['reload', 'done'] : ['reload', 'done', 'probe', ...(mode === 'comboBoard' ? [] : ['session'])]);
+        assert.equal(h.context.state.__tmCacheFirstPaintNeedsVerify, superseded);
+    }
+});
+
+test('returning to a cached board skips only confirmed empty documents, preserving edits, deletions and unknowns', async () => {
+    const board = fs.readFileSync(path.join(root, '35-custom-board-runtime.js'), 'utf8');
+    const start = board.indexOf('    async function __tmGetEmptyBoardRefreshDocs(');
+    const end = board.indexOf('    async function __tmReloadCustomBoardTasks(', start);
+    const ids = Array.from({ length: 189 }, (_, i) => id(i));
+    for (const scenario of ['normal', 'switched', 'edited', 'late-edit', 'scope-replaced', 'error', 'flush-failed']) {
+        const batches = [], work = [], pending = deferred();
+        const cached = { docFingerprints: Object.fromEntries(ids.map((key, i) => [key, i < 14 ? 'nonempty' : 'empty'])) };
+        let current = true, valid = true, queryCount = 0, fullLoads = 0;
+        const context = vm.createContext({
+            Map, Set, Date, state: { __tmLoadedDocIdsForTasks: [], taskTree: [{ id: id(15) }], flatTasks: { task: { root_id: id(16) } } },
+            __tmCustomBoardProjectionCache: new Map([['a', cached]]), __tmCustomBoardProjectionRefreshTimer: 0,
+            __tmCaptureCustomBoardRefresh: () => () => current,
+            loadSelectedDocuments: async () => { fullLoads++; return true; },
+            __tmGetCachedCustomBoardSourceDocIds: () => ids,
+            __tmGetChangedCachedCustomBoardDocIds: () => [id(14)], __tmGetMissingCachedCustomBoardTaskDocIds: () => ids,
+            __tmBuildTaskProjectionDataSignature: () => 'empty', __tmFlushSqlTransactionsSafe: async () => scenario !== 'flush-failed',
+            __tmTaskStore: { captureRead: () => ({ valid }), isReadCurrent: token => token.valid === valid },
+            __tmMergeLocalTaskPatchIntoTaskTree() {}, __tmBuildFlatTasksFromTaskSnapshotTree: () => ({}),
+            __tmReplaceFlatTasksThroughTaskStore() {}, __tmInvalidateFilteredTaskDerivedStateCache() {},
+            __tmSchedulePersistTaskIndex() {}, recalcStats() {},
+            API: { getTaskCountsByDocuments: () => { queryCount++; return pending.promise; } },
+            __tmRefreshAffectedDocsIncrementally: async ({ docIds, snapshotTree }) => {
+                batches.push([...docIds]); return { taskTree: snapshotTree };
+            },
+            __tmBuildCustomBoardProjection: () => {}, render: () => {},
+            setTimeout: (fn, delay) => delay ? work.push(fn) : fn(),
+        });
+        vm.runInContext(board.slice(start, end) + '\n__tmScheduleCustomBoardProjectionRefresh("a");', context);
+        const loading = work.shift()();
+        await tick();
+        assert.equal(queryCount, scenario === 'flush-failed' ? 0 : 1);
+        current = scenario !== 'switched'; valid = scenario !== 'edited';
+        const map = new Map(ids.map(key => [key, 0]));
+        map.set(id(17), 1); map.delete(id(18));
+        if (scenario === 'scope-replaced') context.state.__tmLoadedDocIdsForTasks = [id(0)];
+        if (scenario === 'late-edit') {
+            // Change the revision between the count helper's last check and the caller's await continuation.
+            map.get = key => {
+                if (key === ids.at(-1)) queueMicrotask(() => { valid = false; });
+                return Map.prototype.get.call(map, key);
+            };
+        }
+        pending.resolve({ map, readFailure: scenario === 'error' });
+        await loading;
+        assert.equal(fullLoads, scenario === 'scope-replaced' ? 1 : 0, scenario);
+        if (!current || scenario === 'scope-replaced') { assert.equal(batches.length, 0); continue; }
+        const kept = scenario === 'normal' ? ids.slice(0, 19) : ids;
+        assert.deepEqual(batches.flat().sort(), kept, scenario);
+        assert.ok(batches.every(batch => batch.length <= 12));
+    }
+});
+
+test('cached board replaces the entire scope once, never publishing a failed, edited or superseded batch', async () => {
+    const board = fs.readFileSync(path.join(root, '35-custom-board-runtime.js'), 'utf8');
+    const stores = fs.readFileSync(path.join(root, '10-stores-rules-and-cache.js'), 'utf8');
+    const extract = (source, name) => {
+        const start = source.search(new RegExp(`    (?:async )?function ${name}\\(`));
+        assert.ok(start >= 0, name);
+        return source.slice(start, source.indexOf('\n    }', start) + 6);
+    };
+    const target = Array.from({ length: 189 }, (_, i) => id(i));
+    const before = Array.from({ length: 61 }, (_, i) => id(i + 300));
+    const doc = key => ({ id: key, tasks: [{ id: 'task-' + key, root_id: key, children: [] }] });
+    for (const scenario of ['success', 'later-batch-failure', 'switched', 'quickbar', 'unexpected', 'pending', 'shrink']) {
+        const oldTree = [doc(before[0]), doc(before[1])];
+        const state = { taskTree: oldTree, __tmLoadedDocIdsForTasks: before, flatTasks: {} };
+        let current = true, revision = 0;
+        const batches = [], snapshots = [], indices = [], receipts = [];
+        const ctx = vm.createContext({
+            state, Set, Map, setTimeout: fn => fn(),
+            __tmTaskStore: {
+                captureRead: () => ({ revision }), isReadCurrent: t => t.revision === revision,
+                listPendingStructural: () => scenario === 'pending' ? [{}] : [],
+                replaceFlat(flat, opts) { receipts.push(opts.authoritative); state.flatTasks = flat; },
+            },
+            __tmTaskSnapshotService: { schedulePersist: opts => snapshots.push(opts.docIds) },
+            __tmSchedulePersistTaskIndex: opts => indices.push(opts.docIds),
+            __tmInvalidateFilteredTaskDerivedStateCache() {}, __tmMergeLocalTaskPatchIntoTaskTree() {}, recalcStats() {},
+            __tmRefreshAffectedDocsIncrementally: async opts => {
+                assert.equal(opts.persistCaches, false);
+                assert.equal(opts.forceDocRefresh, true);
+                assert.equal(state.taskTree, oldTree);
+                assert.equal(state.__tmLoadedDocIdsForTasks, before);
+                batches.push(opts.docIds.length);
+                if (batches.length === 2) {
+                    if (scenario === 'later-batch-failure') return false;
+                    if (scenario === 'switched') current = false;
+                    if (scenario === 'quickbar') revision++;
+                    if (scenario === 'unexpected') return { taskTree: oldTree };
+                }
+                return { taskTree: opts.snapshotTree.concat(opts.docIds.map(doc)) };
+            },
+        });
+        vm.runInContext(extract(stores, '__tmBuildFlatTasksFromTaskSnapshotTree')
+            + extract(stores, '__tmReplaceFlatTasksThroughTaskStore')
+            + extract(board, '__tmCustomBoardScopeIsLoaded')
+            + extract(board, '__tmRefreshCustomBoardDocuments'), ctx);
+        const shrink = scenario === 'shrink';
+        const docIds = shrink ? before.slice(0, 1) : target;
+        const refreshDocIds = shrink ? [] : target.slice(0, 14);
+        const result = await ctx.__tmRefreshCustomBoardDocuments({ docIds, refreshDocIds, isCurrent: () => current });
+        assert.deepEqual(batches, shrink || scenario === 'pending' ? [] : [12, 2]);
+        if (shrink || scenario === 'success') {
+            assert.equal(result, true);
+            assert.deepEqual(receipts, [true]);
+            assert.deepEqual([...state.__tmLoadedDocIdsForTasks], docIds);
+            assert.deepEqual(Array.from(state.taskTree, d => d.id), shrink ? docIds : refreshDocIds);
+            assert.deepEqual(Object.values(state.flatTasks).map(task => task.root_id), shrink ? docIds : refreshDocIds);
+            assert.deepEqual(snapshots, [docIds]);
+            assert.deepEqual(indices, shrink ? [] : [refreshDocIds]);
+        } else {
+            assert.equal(result, false);
+            assert.equal(state.taskTree, oldTree);
+            assert.equal(state.__tmLoadedDocIdsForTasks, before);
+            assert.equal(receipts.length + snapshots.length + indices.length, 0);
+        }
+    }
+});
+
 test('switching group while metadata is pending prevents stale task reads', async () => {
     const pending = deferred();
     const h = harness({ __tmProbeCurrentGroupTaskFreshness: () => pending.promise });
@@ -93,6 +462,19 @@ test('switching group while metadata is pending prevents stale task reads', asyn
     pending.resolve({ status: 'changed', changedDocIds: [id(1)] });
     assert.equal((await result).complete, false);
     assert.equal(h.calls.batches.length + h.calls.full, 0);
+});
+
+test('a new scope on the same open tab gets a separate verification and rejects late metadata', async () => {
+    const pending = deferred();
+    const h = harness({ __tmProbeCurrentGroupTaskFreshness: () => pending.promise });
+    const first = h.verify();
+    await tick();
+    h.context.state.__tmLoadedDocIdsForTasks = [id(8)];
+    const second = h.verify({ freshness: { status: 'unchanged' } });
+    pending.resolve({ status: 'changed', changedDocIds: [id(9)] });
+    assert.equal((await first).complete, false);
+    assert.equal((await second).complete, true);
+    assert.equal(h.calls.batches.length, 0);
 });
 
 test('closing the view during a batch stops dispatch and stale cache persistence', async () => {
@@ -168,6 +550,26 @@ test('metadata probe compares count and update stamps, deduplicates shared child
     assert.equal((await h.context.__tmProbeCurrentGroupTaskFreshness()).status, 'changed', 'sort-only changes must refresh too');
 });
 
+test('a fast freshness scan avoids timer delays and a busy scan yields without dropping changes', async () => {
+    const docId = id(0);
+    const tasks = Array.from({ length: 3072 }, (_, i) => ({ id: id(i + 1), hash: 'a' }));
+    const map = new Map([[docId, { exists: true, taskCount: tasks.length,
+        taskFingerprint: tasks.map(task => task.id + ':a:0').join(',') }]]);
+    let now = 0, pauses = 0;
+    const h = harness({ performance: { now: () => now },
+        setTimeout: fn => { pauses++; now += 15; fn(); },
+        API: { getTaskFreshnessByDocuments: async () => ({ map }) } });
+    vm.runInContext(dialog.slice(probeStart, verifyStart), h.context);
+    const scan = () => h.context.__tmProbeCurrentGroupTaskFreshness({ docIds: [docId], taskTree: [{ id: docId, tasks }] });
+    const fast = await scan();
+    assert.equal(fast.status, 'unchanged');
+    assert.equal(pauses, 0);
+    Object.defineProperty(tasks[3000], 'hash', { get() { now += 8; return 'b'; } });
+    const busy = await scan();
+    assert.equal(busy.status, 'changed');
+    assert.equal(pauses, 1);
+});
+
 function metadataApi(call) {
     const start = apiSource.indexOf('        async getTaskFreshnessByDocuments(');
     const end = apiSource.indexOf('\n        },', start) + 11;
@@ -211,7 +613,8 @@ test('a thrown transport error also stops metadata chunks without a compatibilit
 
 test('task index round-trip retains title formatting and the update stamp needed to reuse unchanged snapshots', () => {
     const source = fs.readFileSync(path.join(root, '10-stores-rules-and-cache.js'), 'utf8');
-    const names = ['__tmBuildTaskIndexBlockEntry', '__tmRestoreTaskIndexBlockEntry'];
+    const names = ['__tmEstimateJsonByteSize', '__tmCloneTaskSnapshotValue', '__tmCompactTaskIndexValue',
+        '__tmBuildTaskIndexBlockEntry', '__tmRestoreTaskIndexBlockEntry'];
     const functions = names.map((name) => {
         const start = source.indexOf(`    function ${name}(`);
         const end = source.indexOf('\n    }', start) + 6;
@@ -223,13 +626,11 @@ test('task index round-trip retains title formatting and the update stamp needed
         __TM_TASK_ATTACHMENT_META_ATTR: 'custom-attachment-meta',
         __tmIsLikelyBlockId: (value) => /^\d{14}-[a-z0-9]{7}$/.test(value),
         __tmCompactTaskIndexText: (value) => String(value || ''),
-        __tmCompactTaskIndexValue: (value) => value,
         __tmGetTaskAttachmentMetaMap: () => new Map(), __tmGetTaskAttachmentPaths: () => [],
         __tmHasTaskAttachmentAttrSnapshot: () => false, __tmNormalizeTomatoCountValue: (value) => value,
         __tmGetTaskBackgroundColor: (task) => String(task?.taskBackgroundColor || task?.task_background_color || ''),
         __tmNormalizeTaskBackgroundColor: (value) => ['pink', 'amber', 'teal', 'blue', 'purple'].includes(String(value || '')) ? String(value) : '',
         __tmNormalizeTaskAttachmentMetaMap: () => new Map(), __tmSerializeTaskAttachmentMeta: () => '',
-        __tmCloneTaskSnapshotValue: (value) => value,
     });
     const helpersStart = apiSource.indexOf('    function __tmGetTaskListItemMarkerPrefixMatch(');
     const helpersEnd = apiSource.indexOf('    function __tmNormalizeTaskListItemMarkdownMarker(', helpersStart);
@@ -245,6 +646,20 @@ test('task index round-trip retains title formatting and the update stamp needed
     assert.equal(restored.content, task.content);
     assert.equal(entry.taskBackgroundColor, 'teal');
     assert.equal(restored.taskBackgroundColor, 'teal', 'task colors must survive the fast task-index round trip used when switching views');
+    const values = { stage: 'working', tags: ['one', 'two'], notes: 'custom note' };
+    const indexed = context.__tmBuildTaskIndexBlockEntry({ ...task, customFieldValues: values,
+        __customFieldRawValues: { stage: 'stale' }, __tmLoadedAllCustomFields: true, __tmLoadedCustomFieldIds: ['stage'] });
+    const fromIndex = context.__tmRestoreTaskIndexBlockEntry(JSON.parse(JSON.stringify(indexed)), { id: id(1) });
+    assert.deepEqual(JSON.parse(JSON.stringify(fromIndex.customFieldValues)), values, 'first paint retains custom values for cards and rules');
+    assert.equal(fromIndex.__tmLoadedCustomFieldIds, undefined, 'a cached hint must still be verified');
+    assert.equal(fromIndex.__tmLoadedAllCustomFields, undefined);
+    assert.equal(indexed.__customFieldRawValues, undefined);
+    fromIndex.customFieldValues.tags.pop();
+    assert.equal(indexed.customFieldValues.tags.length, 2);
+    assert.notEqual(indexed.customFieldValues.tags, values.tags);
+    const cleared = context.__tmBuildTaskIndexBlockEntry({ ...task, customFieldValues: {}, __customFieldRawValues: values });
+    assert.equal(cleared.customFieldValues, undefined, 'clears must not pull a stale raw value back into the index');
+    assert.deepEqual(Object.keys(restored.customFieldValues), [], 'older entries without custom fields remain usable');
     assert.equal(restored.markdown, `- [ ] ${title}`, 'cached list titles retain their link target and tooltip without duplicating descendants');
     for (const sourceTitle of [
         `前 ((20260101000000-abcdefg "静态引用")) 后`,

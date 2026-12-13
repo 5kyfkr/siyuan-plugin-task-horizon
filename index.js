@@ -922,13 +922,29 @@ const loadTaskDevManifestScripts = async () => {
     }
 };
 
+// The mobile fullscreen entry is registered before the main script is ready.
+// Startup, recovery and early taps must share one manifest read and injection.
 const ensureTaskMainLoaded = async () => {
     if (hasTaskMainRuntime()) return true;
+    const key = "task-main";
+    const pending = __tmDeferredScriptLoaders.get(key);
+    if (pending) return await pending;
+    const task = loadTaskMainRuntime(taskScriptController?.signal);
+    __tmDeferredScriptLoaders.set(key, task);
+    try {
+        return await task;
+    } finally {
+        if (__tmDeferredScriptLoaders.get(key) === task) __tmDeferredScriptLoaders.delete(key);
+    }
+};
+
+const loadTaskMainRuntime = async (signal) => {
+    if (signal?.aborted) return false;
     resetStaleTaskMainRuntimeFlag();
 
     const loadBundledMain = async () => {
         const bundledLoaded = await loadScriptText(TASK_SCRIPT_PATH, "task.js");
-        if (!bundledLoaded) return false;
+        if (signal?.aborted || !bundledLoaded) return false;
         if (hasTaskMainRuntime()) return true;
         console.error("[task-horizon] task.js loaded but runtime mount is unavailable");
         resetStaleTaskMainRuntimeFlag();
@@ -938,6 +954,7 @@ const ensureTaskMainLoaded = async () => {
     // Development installations keep src/task-horizon and must load it first.
     // Packaged installations omit src/task-horizon and fall back to task.js.
     const devLoad = await loadTaskDevManifestScripts();
+    if (signal?.aborted) return false;
     if (devLoad.status === "loaded") {
         if (hasTaskMainRuntime()) {
             taskUsesDevSources = true;

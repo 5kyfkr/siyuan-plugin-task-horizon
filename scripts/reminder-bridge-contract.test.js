@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, '..');
 const apiSource = fs.readFileSync(path.join(root, 'src', 'task-horizon', 'main', '20-api-and-runtime-services.js'), 'utf8');
 const lifecycleSource = fs.readFileSync(path.join(root, 'src', 'task-horizon', 'main', 'shell', '80-shell-lifecycle.js'), 'utf8');
 const calendarSource = fs.readFileSync(path.join(root, 'calendar-view.js'), 'utf8');
-const repeatRuntimeSource = fs.readFileSync(path.join(root, 'src', 'task-horizon', 'main', 'task-runtime', '54-recurring-task-runtime.js'), 'utf8');
+const repeatRuntimeSource = fs.readFileSync(path.join(root, 'src', 'task-horizon', 'main', 'task-runtime', '54-recurring-task-runtime.js'), 'utf8').replace(/\r\n/g, '\n');
 const taskDetailSource = fs.readFileSync(path.join(root, 'src', 'task-horizon', 'main', 'task-runtime', '52-task-detail-runtime.js'), 'utf8');
 
 const saveStart = apiSource.indexOf('async function __tmSaveTaskReminderForTask');
@@ -62,7 +62,7 @@ assert.match(lifecycleSource, /attrKey === 'custom-tomato-reminder'[\s\S]*?__tmC
 assert.match(apiSource, /excludedOccurrences:[\s\S]*?raw\.excludedOccurrences/, 'Task Horizon reminder projection must preserve deleted occurrence exceptions');
 assert.match(apiSource, /__tmIsReminderOccurrenceSuppressed[\s\S]*?__tmGetReminderExcludedSet/, 'Task Horizon reminder projection must suppress deleted occurrences');
 assert.match(apiSource, /hasDeletedCurrentOccurrence[\s\S]*?__tmGetNextFollowTaskReminderPreviewDateTime/, 'deleted follow occurrences must project the next task recurrence');
-assert.match(taskDetailSource, /case 'custom-tomato-reminder':[\s\S]*?scheduleReminderButtonStateRefresh\(\)/, 'an open task detail must refresh after a reminder occurrence is deleted');
+assert.match(taskDetailSource, /key === 'custom-tomato-reminder'[^{}]*\{[^{}]*__tmClearReminderSnapshotCache\(currentId\)[^{}]*scheduleReminderButtonStateRefresh\(\)/, 'an open task detail must refresh after a reminder occurrence is deleted');
 
 const calendarDoneStart = calendarSource.indexOf('async function setCalendarReminderOccurrenceDone');
 const calendarDoneEnd = calendarSource.indexOf('\n    function shouldHideCompletedAllDayCalendarEvent', calendarDoneStart);

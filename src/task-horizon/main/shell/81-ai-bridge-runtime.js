@@ -1556,6 +1556,28 @@
         };
     }
 
+    function __tmIsQuickbarLocalFieldEcho(taskId, task, field, expected) {
+        if (field === 'customFieldValues') {
+            // Cleared columns are absent from a projected task. Require a write
+            // for this exact column before interpreting an absent value as empty.
+            const ids = Object.keys(expected || {});
+            return ids.length > 0 && ids.every(id => {
+                const def = __tmGetCustomFieldDefMap().get(id);
+                const key = __tmBuildCustomFieldColumnKey(id);
+                const local = __tmGetLocalTaskPatchWatermarkValue(taskId, key);
+                return def && local.has && local.value !== undefined
+                    && __tmQueuedVerificationValuesMatch(key, local.value, expected[id])
+                    && __tmQueuedVerificationValuesMatch(key, __tmNormalizeCustomFieldValue(def, task.customFieldValues?.[id]), expected[id]);
+            });
+        }
+        const local = __tmGetLocalTaskPatchWatermarkValue(taskId, field);
+        const projected = __tmReadQueuedVerificationField(task, field);
+        if (!local.has || local.value === undefined || projected === undefined) return false;
+        if (field === 'remark') return local.value === expected && projected === expected;
+        return __tmQueuedVerificationValuesMatch(field, local.value, expected)
+            && __tmQueuedVerificationValuesMatch(field, projected, expected);
+    }
+
     __tmNs.quickbarBridge = {
         createCustomFieldOptionSearch(list, onChange) {
             return __tmCreateCustomFieldOptionSearch(list, onChange);
@@ -1616,37 +1638,42 @@
             const value = String(next.value ?? '');
             const source = String(next.source || 'quickbar').trim() || 'quickbar';
             if (!taskId) return false;
+            // The shared field command already owns projection and rollback. Don't
+            // feed its echo back into the store as a confirmed external write.
+            let fields = [];
+            let localMutation = false;
             try {
-                window.dispatchEvent(new CustomEvent('tm-task-attr-updated', {
-                    detail: {
-                        taskId,
-                        requestedTaskId,
-                        attrHostId: attrHostId || taskId,
-                        attrKey,
-                        value,
-                        source,
-                        __relayTransport: 'namespace',
-                        __relaySource: 'quickbar',
-                    }
-                }));
+                const task = globalThis.__tmTaskStore?.getProjected?.(taskId);
+                const patch = __tmBuildMetaPatchFromAttrUpdate(attrKey, value, task)?.patch || {};
+                fields = Object.keys(patch);
+                localMutation = source === 'quickbar' && !!task && fields.length > 0
+                    && fields.every(field => __tmIsQuickbarLocalFieldEcho(taskId, task, field, patch[field]));
+            } catch (e) { /* Unrecognized fields still take the normal refresh path. */ }
+            const eventDetail = {
+                taskId, requestedTaskId, attrHostId: attrHostId || taskId, attrKey, value, source, localMutation,
+                __relayTransport: 'namespace', __relaySource: 'quickbar',
+            };
+            try {
+                window.dispatchEvent(new CustomEvent('tm-task-attr-updated', { detail: eventDetail }));
             } catch (e) {
                 try {
                     if (typeof __tmQuickbarTaskUpdateHandler === 'function') {
-                        __tmQuickbarTaskUpdateHandler({
-                            detail: {
-                                taskId,
-                                requestedTaskId,
-                                attrHostId: attrHostId || taskId,
-                                attrKey,
-                                value,
-                                source,
-                                __relayTransport: 'namespace',
-                                __relaySource: 'quickbar',
-                            }
-                        });
+                        __tmQuickbarTaskUpdateHandler({ detail: eventDetail });
                     }
                 } catch (e2) {}
             }
+            // The field command also patches mounted, inactive views. Only skip
+            // the extra read for an echo in the currently loaded task scope.
+            const loadedTask = state.flatTasks?.[taskId];
+            const inLoadedScope = !!loadedTask && state.__tmLoadedDocIdsForTasks?.includes(loadedTask.root_id) === true;
+            const renderedMode = state.modal?.getAttribute?.('data-tm-render-mode');
+            // Both boards use the same card controller during a view transition.
+            const isBoard = mode => mode === 'kanban' || mode === 'comboBoard';
+            const projected = localMutation && inLoadedScope && !state.homepageOpen
+                && ['kanban', 'comboBoard', 'checklist', 'list', 'timeline', 'whiteboard'].includes(state.viewMode)
+                && state.modal instanceof Element && document.body.contains(state.modal)
+                && (renderedMode === state.viewMode || (isBoard(renderedMode) && isBoard(state.viewMode)));
+            if (projected) return true;
             try { __tmMarkQuickbarModifiedTask(taskId); } catch (e) {}
             try { globalThis.__taskHorizonMarkModified?.(taskId); } catch (e) {}
             const scheduled = typeof globalThis.__taskHorizonScheduleQuickbarRefresh === 'function'

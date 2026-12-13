@@ -71,6 +71,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(normalized)), {
         customStatus: '',
         remark: '',
         duration: '',
+        durationSource: '',
         customTime: '25m',
         tomatoEstimateCount: 0,
         tomatoCount: 0,

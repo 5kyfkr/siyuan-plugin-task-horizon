@@ -22,6 +22,8 @@ const startup = runtime.lastIndexOf("    if (document.readyState === 'loading') 
 runtime = runtime.slice(0, startup) + `
     window.largeBoardTest = { state, SettingsStore, cardRenders: 0,
         cancel: __tmCancelProgressiveViewRender,
+        capture: __tmCaptureBodyOnlyViewScroll,
+        restore: __tmRestoreBodyOnlyViewScroll,
         mount: function(options) {
             __tmCancelProgressiveViewRender();
             const tasks = Array.from({ length: options.count }, (_, i) => ({
@@ -30,8 +32,8 @@ runtime = runtime.slice(0, startup) + `
                 done: options.done, taskMarker: options.done ? 'X' : ' ',
                 taskCompleteAt: new Date(Date.UTC(2026, 10, 16 - (options.dates ? Math.floor(i / 5) : 0))).toISOString(), children: [],
             }));
-            Object.assign(SettingsStore.data, { currentGroupId: 'all', enableTomatoIntegration: false,
-                kanbanBoardMode: 'heading', kanbanShowDoneColumn: true,
+            Object.assign(SettingsStore.data, { currentGroupId: options.groupId || 'all', enableTomatoIntegration: false,
+                kanbanBoardMode: options.board || 'heading', kanbanShowDoneColumn: true,
                 completedTasksInlineInGroups: options.inline !== false && !options.dates, completedTasksGroupBy: 'date',
                 kanbanCardFields: [], kanbanAppearance: 'classic', kanbanFillColumns: false });
             Object.assign(state, { modal: document.getElementById('host'), viewMode: options.combo ? 'comboBoard' : 'kanban',
@@ -41,6 +43,27 @@ runtime = runtime.slice(0, startup) + `
                 listRenderLimit: 1,
                 taskTree: [{ id: 'doc-one', name: 'Tasks', tasks }], allDocuments: [{ id: 'doc-one', name: 'Tasks' }],
                 flatTasks: Object.fromEntries(tasks.map(task => [task.id, task])), filteredTasks: tasks, otherBlocks: [] });
+            if (options.horizontal) {
+                state.groupByDocName = true;
+                state.__tmHighPriorityInteractionUntil = globalThis.__tmTaskHorizonHighPriorityInteractionUntil = 0;
+                if (!options.retainScroll) state.viewScroll = {};
+                if (!options.retainBody) state.modal.innerHTML = '';
+                const perColumn = options.perColumn || 4;
+                state.taskTree = Array.from({ length: options.count / perColumn }, (_, i) => {
+                    const id = '20261213000000-' + String(i).padStart(7,'0');
+                    const rows = tasks.slice(i * perColumn, (i + 1) * perColumn);
+                    rows.forEach(task => { task.root_id = id; });
+                    return { id, name: 'Column ' + i, tasks: rows };
+                });
+                state.allDocuments = state.taskTree.slice();
+                state.__tmLoadedDocIdsForTasks = state.taskTree.map(d => d.id);
+                state.showCompletedTasks = false;
+                SettingsStore.data.kanbanShowDoneColumn = false;
+            }
+            if (options.nested) {
+                tasks[0].children = [tasks[1]];
+                tasks[1].parentTaskId = tasks[0].id;
+            }
             __tmTaskStore.replaceFlat(state.flatTasks, { authoritative: true, mergeOtherBlocks: false });
             state.customBoardProjection = options.combo ? [{ id: 'one', name: 'One', groupMode: options.group || 'doc', tasks }] : [];
             if (options.combo && options.dates) state.expandedCompletedGroups.add(__tmBuildCompletedRootGroupKey('combination:one'));
@@ -52,6 +75,60 @@ runtime = runtime.slice(0, startup) + `
             state.modal.setAttribute('data-tm-render-mode', state.viewMode);
             this.bind();
             return { ms: performance.now() - started, renders: this.cardRenders };
+        },
+        inspectHorizontal() {
+            const body = state.modal.querySelector('.tm-body--kanban');
+            const cols = Array.from(body.querySelectorAll('.tm-kanban-col[data-col-key]'));
+            const rect = body.getBoundingClientRect();
+            const visible = cols.filter(c => c.getBoundingClientRect().left < rect.right - 1 && c.getBoundingClientRect().right > rect.left + 1);
+            const job = state.__tmProgressiveViewRender;
+            return { total: cols.length, deferred: body.querySelectorAll('.tm-kanban-deferred').length,
+                offset: body.scrollLeft, end: body.scrollWidth - body.clientWidth,
+                cards: visible.map(c => c.querySelectorAll('.tm-kanban-card').length),
+                current: __tmIsProgressiveViewRenderCurrent(job, 'kanban'), bound: job?.boundBody === body };
+        },
+        async jump(scenario) {
+            if (scenario === 'verify') {
+                const job = state.__tmProgressiveViewRender;
+                const attach = __tmAttachCustomFieldAttrsToTasks;
+                try {
+                    __tmAttachCustomFieldAttrsToTasks = async () => ({ queryComplete: true });
+                    const result = await __tmHydrateMissingRuntimeCustomFields(['team'], { forceFresh: true });
+                    if (result.changedTaskCount || state.__tmProgressiveViewRender !== job || !this.inspectHorizontal().current) {
+                        throw Error('unchanged custom-field receipt invalidated the active loader');
+                    }
+                } finally { __tmAttachCustomFieldAttrsToTasks = attach; }
+            }
+            if (scenario === 'revision') __tmTaskStore.acceptAuthoritative(Object.values(state.flatTasks), { replaceDocuments: true, docIds: state.__tmLoadedDocIdsForTasks });
+            if (scenario === 'projection') state.filteredTasks = state.filteredTasks.slice();
+            if (scenario === 'refresh-failed') {
+                const load = loadSelectedDocuments, ensure = __tmEnsureAllDocumentsLoaded;
+                const token = state.openToken;
+                try {
+                    __tmEnsureAllDocumentsLoaded = async () => {};
+                    loadSelectedDocuments = async () => false;
+                    const refreshed = await __tmRefreshCore({ silent: true, skipSharedStateReload: true, preserveUi: false });
+                    if (refreshed || token === state.openToken) throw Error('expected a failed refresh with a new token');
+                } finally { loadSelectedDocuments = load; __tmEnsureAllDocumentsLoaded = ensure; }
+            }
+            if (scenario === 'drag') state.draggingTaskId = 'task-1';
+            if (scenario === 'retry') {
+                const entry = state.__tmProgressiveViewRender.columns.at(-1);
+                const load = entry.loadNextBatch;
+                entry.loadNextBatch = (...args) => {
+                    entry.loadNextBatch = load;
+                    return { done: false, retry: true };
+                };
+            }
+            if (scenario === 'interaction') __tmMarkHighPriorityInteraction('kanban-wheel', 1600);
+            const body = state.modal.querySelector('.tm-body--kanban');
+            body.scrollLeft = body.scrollWidth;
+            if (scenario === 'rapid') {
+                for (const ratio of [0.3, 0.75, 0, 1]) {
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                    body.scrollLeft = body.scrollWidth * ratio;
+                }
+            }
         },
         bind: function() { return __tmScheduleProgressiveViewRender(state.viewMode, state.__tmProgressiveViewRender); },
         load: function() {
@@ -203,6 +280,94 @@ runtime = runtime.slice(0, startup) + `
             });
             await page.waitForFunction(n => document.querySelectorAll('.tm-kanban-card').length > n, before, { timeout: 2000 });
         });
+        await page.setViewportSize({ width: 1550, height: 850 });
+        await page.addStyleTag({ content: '#host { width: 1440px; }' });
+        for (const scenario of ['normal', 'verify', 'revision', 'projection', 'refresh-failed', 'drag', 'rapid', 'retry', 'interaction']) {
+            await check('horizontal ' + scenario, async () => {
+                const start = await page.evaluate(() => {
+                    largeBoardTest.mount({ count: 88, horizontal: true });
+                    return largeBoardTest.inspectHorizontal();
+                });
+                assert.ok(start.total === 22 && start.deferred >= 15 && start.end > 0, JSON.stringify(start));
+                await page.evaluate(s => largeBoardTest.jump(s), scenario);
+                if (scenario === 'drag') {
+                    await page.waitForTimeout(160);
+                    const during = await page.evaluate(() => largeBoardTest.inspectHorizontal());
+                    assert.ok(during.cards.every(n => n === 0), 'do not patch while dragging a task');
+                    await page.evaluate(() => { largeBoardTest.state.draggingTaskId = ''; });
+                }
+                try {
+                    await page.waitForFunction(() => {
+                        const v = largeBoardTest.inspectHorizontal();
+                        return v.offset >= v.end - 1 && v.cards.length && v.cards.every(n => n === 4);
+                    }, null, { timeout: 900 });
+                } catch { assert.fail(JSON.stringify(await page.evaluate(() => largeBoardTest.inspectHorizontal()))); }
+                const final = await page.evaluate(() => {
+                    const ids = Array.from(document.querySelectorAll('.tm-kanban-card[data-id]'), node => node.dataset.id);
+                    return { ...largeBoardTest.inspectHorizontal(), unique: new Set(ids).size === ids.length };
+                });
+                assert.ok(final.unique && final.deferred > 0, 'no duplicates or eager loading of the whole board');
+            });
+        }
+        await check('document labels stay on root cards only', async () => {
+            const labels = await page.evaluate(() => ['status', 'heading', 'time'].map(board => {
+                const t = largeBoardTest;
+                t.mount({ count: 6, board, nested: true });
+                const root = t.state.modal.querySelector('[data-id="task-0"].tm-kanban-card');
+                const sub = root.querySelector('.tm-kanban-subtask-row');
+                return [root.querySelectorAll('.tm-kanban-chip--doc').length, sub.querySelectorAll('.tm-kanban-chip--doc').length];
+            }));
+            assert.deepEqual(labels, [[1, 0], [0, 0], [1, 0]]);
+        });
+        await check('saved viewport after leaving the board stays in its own group', async () => {
+            const result = await page.evaluate(() => {
+                const t = largeBoardTest, wide = { count: 88, horizontal: true };
+                t.mount(wide);
+                const body = t.state.modal.querySelector('.tm-body--kanban');
+                body.scrollLeft = body.scrollWidth;
+                t.capture('kanban', t.state.modal);
+                t.mount({ ...wide, retainScroll: true });
+                t.restore('kanban', t.state.modal);
+                const same = t.inspectHorizontal();
+                t.mount({ ...wide, groupId: 'other', retainScroll: true });
+                t.restore('kanban', t.state.modal);
+                return { same, other: t.inspectHorizontal() };
+            });
+            assert.ok(result.same.offset > 0 && result.same.cards.every(n => n > 0), JSON.stringify(result));
+            assert.ok(result.other.offset === 0 && result.other.cards.every(n => n > 0), JSON.stringify(result));
+        });
+        await check('first cards use the target group viewport', async () => {
+            const result = await page.evaluate(() => {
+                const t = largeBoardTest;
+                const wide = { count: 88, horizontal: true };
+                t.mount(wide);
+                const scrollToEnd = () => {
+                    const body = t.state.modal.querySelector('.tm-body--kanban');
+                    body.scrollLeft = body.scrollWidth;
+                    return body.scrollLeft;
+                };
+                const oldLeft = scrollToEnd();
+                t.mount({ ...wide, retainBody: true });
+                const lastCount = t.state.modal.querySelector('.tm-kanban-col:last-child').querySelectorAll('.tm-kanban-card').length;
+                scrollToEnd();
+                const initial = t.mount({ count: 72, horizontal: true, groupId: 'smaller', perColumn: 18, retainBody: true });
+                return { oldLeft, lastCount, initial, ...t.inspectHorizontal() };
+            });
+            console.log('Cross-group first render:', result);
+            assert.ok(result.oldLeft > result.end && result.lastCount === 4, JSON.stringify(result));
+            assert.ok(result.cards.every(n => n > 0) && result.initial.renders < 72, JSON.stringify(result));
+        });
+        await check('horizontal cancelled group', async () => {
+            await page.evaluate(async () => {
+                largeBoardTest.mount({ count: 88, horizontal: true });
+                await largeBoardTest.jump('revision');
+                largeBoardTest.SettingsStore.data.currentGroupId = 'next-group';
+            });
+            await page.waitForTimeout(180);
+            const switched = await page.evaluate(() => largeBoardTest.inspectHorizontal());
+            assert.ok(switched.cards.every(n => n === 0), 'old viewport callbacks must not commit after a group switch');
+        });
+        assert.deepEqual(errors, []);
         const output = path.join(root, 'output/playwright');
         fs.mkdirSync(output, { recursive: true });
         fs.writeFileSync(path.join(output, 'kanban-large-column-' + (baseline ? 'before' : 'after') + '.json'),

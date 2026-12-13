@@ -66,7 +66,7 @@ const createWindow = (host, withLocks = true) => {
     });
     const functions = ['__tmReadJsonFile', '__tmWriteJsonFile', '__tmReadDerivedCacheFile', '__tmWithDerivedCacheWriteLock', '__tmEstimateJsonByteSize',
         '__tmNormalizeTaskIndexBlocksForStore', '__tmNormalizeTaskIndexStore', '__tmPruneTaskIndexStoreToLimits',
-        '__tmWithTaskIndexWriteLock', '__tmPersistTaskIndexEntries', '__tmMergeTaskIndexEntries', '__tmLoadTaskIndexStore'];
+        '__tmWithTaskIndexWriteLock', '__tmTaskIndexEntryIsNewerOrEqual', '__tmPersistTaskIndexEntries', '__tmMergeTaskIndexEntries', '__tmLoadTaskIndexStore'];
     vm.runInContext(functions.map(extract).join('\n'), context);
     context.revision = 0;
     context.__tmTaskStore = {

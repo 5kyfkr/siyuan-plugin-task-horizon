@@ -139,6 +139,36 @@ assert.deepEqual(opened.slice(0, 3), ['task-a', 'team', parentChip]);
     assert.deepEqual(Array.from(context.__tmCollectCustomFieldLoadPlan({ viewMode: 'kanban', colOrder: [] }).bulkFieldIds), ['team'],
         'card fields must load even when absent from table columns');
     assert.deepEqual(Array.from(context.__tmCollectCustomFieldLoadPlan({ viewMode: 'whiteboard', colOrder: [] }).bulkFieldIds), ['tags']);
+    // Read plans must agree for cache verification, initial reads and incremental reads.
+    for (const name of ['__tmGetCustomBoardLoadRules', '__tmBuildTaskEnhanceLoadPlan']) {
+        vm.runInContext(extract(store, name), context);
+    }
+    vm.runInContext(extract(read('35-custom-board-runtime.js'), '__tmBuildCustomBoardProjectionShell'), context);
+    context.SettingsStore.data.columnOrder = ['customField:text'];
+    context.__tmGetTimelineColumnOrder = () => ['h2', 'customField:tags'];
+    context.__tmGetActiveCustomBoardSet = () => ({ boards: [{ ruleId: 'open' }, { ruleId: 'due' }, { ruleId: 'disabled' }] });
+    context.state.filterRules = [
+        { id: 'open', conditions: [{ field: 'customField:tags' }] },
+        { id: 'due', sort: [{ field: 'customField:rank' }] },
+        { id: 'disabled', enabled: false, sort: [{ field: 'customField:text' }] },
+    ];
+    for (const [viewMode, required] of Object.entries({
+        list: [], timeline: ['tags'], kanban: ['team'], whiteboard: ['tags'], calendar: [],
+        comboBoard: ['rank', 'tags', 'team'],
+    })) {
+        const enhanced = context.__tmBuildTaskEnhanceLoadPlan({ viewMode });
+        const runtimePlan = context.__tmBuildRuntimeCustomFieldLoadPlan({ viewMode });
+        for (const plan of [enhanced.customFieldLoadPlan, runtimePlan, context.__tmCollectCustomFieldLoadPlan({ viewMode })]) {
+            assert.deepEqual(Array.from(plan.bulkFieldIds).sort(), required, viewMode);
+            assert.deepEqual(Array.from(plan.deferredListFieldIds), viewMode === 'list' ? ['text'] : [], viewMode);
+        }
+        if (viewMode === 'timeline') assert.equal(enhanced.needH2, true);
+    }
+    const previous = context.__tmBuildRuntimeCustomFieldLoadPlan({ viewMode: 'timeline', colOrder: [] });
+    assert.deepEqual(Array.from(previous.bulkFieldIds), []);
+    assert.equal(context.__tmDoesCustomFieldPlanNeedReload(previous,
+        context.__tmBuildRuntimeCustomFieldLoadPlan({ viewMode: 'timeline' })), true);
+    delete context.SettingsStore.data.columnOrder;
     context.SettingsStore.data = JSON.parse(JSON.stringify(context.SettingsStore.data));
     assert.ok(context.__tmGetTaskCardFieldList('kanban').includes('customField:team'), 'selection must survive reload normalization');
     await toggle('kanban', 'customField:team', false);

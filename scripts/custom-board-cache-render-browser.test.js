@@ -13,10 +13,258 @@ const startup = runtime.lastIndexOf("    if (document.readyState === 'loading') 
 assert.ok(startup > 0);
 runtime = runtime.slice(0, startup) + `
     window.comboTest = { state, SettingsStore, render, setMount: __tmSetMount, project: __tmBuildCustomBoardProjection,
+        async loadBoardShell(docIds, forceShellRender = false) {
+            const project = __tmBuildCustomBoardProjection;
+            let columnsBuilt = 0, restores = 0;
+            const load = this.load;
+            __tmBuildCustomBoardProjection = (...args) => {
+                const columns = project(...args);
+                if (!state.__tmCustomBoardLoading || args[0]?.allowWhileLoading) columnsBuilt += columns.length;
+                return columns;
+            };
+            __tmEnsureFilterRulesLoaded = async () => [];
+            __tmResolveCustomBoardSetDocumentScopes = async () => ({ docIds, boardDocIds: state.__tmCustomBoardSourceDocIdsByBoard, boardSequenceScopes: {} });
+            __tmRestoreGroupSessionTaskState = () => { restores++; return { docCount: docIds.length }; };
+            API.getTaskCountsByDocuments = async () => ({ map: new Map() });
+            state.__tmCustomBoardLoading = true;
+            state.customBoardProjection = __tmBuildCustomBoardProjectionShell();
+            state.filteredTasks = [];
+            render();
+            const shell = state.modal;
+            const wasLoading = !!shell.querySelector('.tm-body--custom-board-loading');
+            const opts = { source: 'custom-board-change', preferFastFirstPaint: true, showInlineLoading: false, forceShellRender };
+            let release, started;
+            const pending = new Promise(resolve => { release = resolve; });
+            const reading = new Promise(resolve => { started = resolve; });
+            API.getTaskCountsByDocuments = async () => { started(); return pending; };
+            const superseded = load(opts);
+            await Promise.race([reading, superseded.then(() => { throw Error('first load never requested counts'); })]);
+            API.getTaskCountsByDocuments = async () => ({ map: new Map() });
+            const latest = load(opts);
+            release({ map: new Map() });
+            await Promise.all([superseded, latest]);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            __tmBuildCustomBoardProjection = project;
+            return { wasLoading, shellPreserved: shell === state.modal, restores,
+                columnsBuilt,
+                cards: state.modal.querySelectorAll('.tm-kanban-card').length, loading: !!state.modal.querySelector('.tm-body--custom-board-loading'),
+                };
+        },
+        realIncremental: __tmRefreshAffectedDocsIncrementally,
+        async testScopeCommit() {
+            const ids = Array.from({ length: 189 }, (_, i) => '20261212000000-' + String(i).padStart(7, '0'));
+            const oldIds = Array.from({ length: 61 }, (_, i) => '20261211000000-' + String(i).padStart(7, '0'));
+            const reads = [], indices = [];
+            const rows = ids.slice(0, 14).map((root_id, i) => ({
+                id: '20261212110000-' + String(i).padStart(7, '0'), root_id, updated: '20261212110000',
+                content: 'Fresh ' + i, markdown: '- [ ] Fresh ' + i, hash: 'new', children: [],
+            }));
+            state.viewMode = 'comboBoard';
+            state.otherBlocks = [];
+            state.__tmLoadedDocIdsForTasks = oldIds;
+            state.taskTree = [{ id: oldIds[0], name: 'Old', tasks: [{ id: 'old', root_id: oldIds[0] }] }];
+            __tmTaskStore.replaceFlat({ old: state.taskTree[0].tasks[0] }, { authoritative: true });
+            state.allDocuments = ids.map(id => ({ id, name: id, updated: '20261212110000' }));
+            __tmRefreshAffectedDocsIncrementally = this.realIncremental;
+            __tmFlushSqlTransactionsSafe = async () => true;
+            API.fetchTaskEnhanceBundle = async () => ({});
+            API.getTasksByDocuments = async (batch, limit, opts) => {
+                reads.push([batch.length, state.__tmLoadedDocIdsForTasks.length, state.taskTree.length, opts.forceFresh]);
+                return { tasks: structuredClone(rows.filter(row => batch.includes(row.root_id))) };
+            };
+            __tmSchedulePersistTaskIndex = opts => indices.push(opts.docIds.length);
+            // Use real snapshot validation, packing and hydration with an in-memory file.
+            let file = null;
+            __tmReadDerivedCacheFile = async () => structuredClone(file);
+            __tmWriteJsonFile = async (name, data) => { if (name === TASK_SNAPSHOT_FILE_PATH) file = structuredClone(data); return true; };
+            const groupId = SettingsStore.data.currentGroupId || 'all';
+            const key = __tmBuildTaskSnapshotScopeKey(ids, groupId);
+            __tmTaskSnapshotLastCheckpointAt = 0;
+            __tmTaskSnapshotPendingDocSaves.set(key + '|' + (state.activeDocId || 'all'), {
+                firstDirtyAt: Date.now() - 46000, changedDocIds: null,
+            });
+            const ok = await __tmRefreshCustomBoardDocuments({ docIds: ids, refreshDocIds: ids.slice(0, 14),
+                reason: 'custom-board-cache-refresh', isCurrent: () => true });
+            // A repeated license notification must not restore the previous 25-document session.
+            window.dispatchEvent(new CustomEvent('tm:task-horizon-license-changed'));
+            for (let i = 0; i < 100 && !file; i++) await new Promise(resolve => setTimeout(resolve, 50));
+            const saved = file && __tmMaterializeTaskSnapshotRecord(file.snapshots[key], file);
+            return { ok, reads, indices, savedScope: saved?.docIds.length,
+                savedTree: saved?.taskTree.length, savedLast: saved?.taskTree.find(doc => doc.id === ids[13])?.tasks[0]?.content,
+                scope: state.__tmLoadedDocIdsForTasks.length, tree: state.taskTree.length,
+                flat: Object.keys(state.flatTasks).length, stale: !!state.flatTasks.old,
+                current: __tmTaskStore.getProjected(rows[13].id)?.content };
+        },
+        load: loadSelectedDocuments,
         restore: __tmTryRestoreCachedCustomBoardProjection,
         changed: () => __tmGetChangedCachedCustomBoardDocIds(__tmCustomBoardProjectionCache.get('set-test')),
         tryRefresh: globalThis.__tmTryRefreshKanbanColumns,
         refreshFields: __tmRefreshTaskFieldsAcrossViews,
+        async testRepeat(row, field) {
+            const taskId = row.dataset.id || row.dataset.taskId;
+            const enqueue = __tmEnqueueQueuedOp;
+            let serial = 0, lastOp;
+            __tmEnqueueQueuedOp = op => {
+                lastOp = { ...op, id: 'repeat-test-' + state.viewMode + '-' + ++serial };
+                return __tmApplyQueuedOpOptimistic(lastOp);
+            };
+            const host = document.getElementById('host');
+            const opts = { source: 'task-repeat-dialog', allowMountedInactive: true, recordUndo: false };
+            const today = __tmNormalizeDateOnly(new Date());
+            const rule = { enabled: true, type: 'daily', trigger: 'checkin', anchorDate: today };
+            const read = () => {
+                const task = __tmTaskStore.getProjected(taskId);
+                const date = row.querySelector('[data-tm-task-time-field="' + field + '"]');
+                return { enabled: task.repeatRule?.enabled, alias: task.repeat_rule?.enabled,
+                    icons: row.querySelectorAll('.tm-recurring-task-icon').length,
+                    date: date?.style.display === 'none' || date?.classList.contains('tm-kanban-chip--date-empty') ? '' : date?.textContent || '',
+                    hint: row.querySelector('.tm-task-checkbox')?.title || '', connected: row.isConnected };
+            };
+            try {
+                host.style.display = 'none';
+                await tmSetTaskRepeatRule(taskId, rule, opts);
+                const on = read();
+                await tmClearTaskRepeatRule(taskId, opts);
+                const off = read();
+                __tmRollbackQueuedOp(lastOp);
+                await Promise.resolve();
+                const rollback = read();
+                await tmClearTaskRepeatRule(taskId, opts);
+                await tmSetTaskRepeatRule(taskId, { ...rule, trigger: 'completion' }, { ...opts, datePatch: { completionTime: today } });
+                const daily = read();
+                await tmClearTaskRepeatRule(taskId, opts);
+                return { on, off, rollback, daily, cleared: read() };
+            } finally {
+                __tmEnqueueQueuedOp = enqueue;
+                host.style.display = '';
+            }
+        },
+        async testQuickbar(taskId) {
+            const pending = [];
+            const enqueue = __tmEnqueueQueuedOp;
+            const schedule = globalThis.__taskHorizonScheduleQuickbarRefresh;
+            globalThis.__taskHorizonScheduleQuickbarRefresh = opts => { pending.push(opts.attrKey); return true; };
+            let serial = 0, lastOp;
+            __tmEnqueueQueuedOp = op => {
+                lastOp = { ...op, id: 'quickbar-test-' + state.viewMode + '-' + ++serial };
+                return __tmApplyQueuedOpOptimistic(lastOp);
+            };
+            try {
+                const host = document.getElementById('host');
+                const find = () => state.modal.querySelector('.tm-kanban-card[data-id="' + taskId + '"]');
+                const card = find();
+                const priority = () => !!card.querySelector('.tm-kanban-priority-chip .tm-priority-jira--high');
+                const time = key => card.querySelector('[data-tm-task-time-field="' + key + '"]')?.textContent;
+                const custom = id => card.querySelector('[data-tm-custom-field-cell="' + id + '"]')?.textContent;
+                const status = () => card.querySelector('.tm-kanban-card-meta > .tm-status-tag')?.textContent;
+                host.style.display = 'none';
+                const before = card && [priority(), time('startDate'), time('date'), status()];
+                const edit = async (attrKey, value) => {
+                    const opts = { allowMountedInactive: true, source: 'quickbar-attr', background: true, wait: false,
+                        skipInteractionGate: true, renderOptimistic: true, recordUndo: false, attrTargetId: taskId };
+                    if (attrKey === 'custom-start-date' || attrKey === 'custom-completion-time') {
+                        await window.tmUpdateTaskDates(taskId, __tmBuildMetaPatchFromAttrUpdate(attrKey, value).patch, opts);
+                    } else {
+                        await __tmApplyTaskAttrUpdateWithUndo(taskId, attrKey, value, opts);
+                    }
+                    await Promise.resolve();
+                    __tmNs.quickbarBridge.notifyAttrUpdated({ taskId, attrKey, value, source: 'quickbar' });
+                };
+                const team = __tmBuildCustomFieldAttrKey('team');
+                if (['list', 'timeline', 'whiteboard'].includes(state.viewMode)) {
+                    const cell = () => state.modal.querySelector('[data-tm-custom-field-cell="team"]').textContent;
+                    await edit(team, 'Design');
+                    const selected = cell();
+                    await edit(team, '');
+                    const cleared = cell();
+                    __tmRollbackQueuedOp(lastOp);
+                    await Promise.resolve();
+                    const restored = cell();
+                    // Even a matching echo must not suppress a reload outside the loaded scope.
+                    const ids = state.__tmLoadedDocIdsForTasks;
+                    try {
+                        state.__tmLoadedDocIdsForTasks = [];
+                        __tmNs.quickbarBridge.notifyAttrUpdated({ taskId, attrKey: team, value: 'Design', source: 'quickbar' });
+                    } finally { state.__tmLoadedDocIdsForTasks = ids; }
+                    return { pending, selected, cleared, restored };
+                }
+                if (state.viewMode === 'checklist') {
+                    const row = () => __tmViewControllers.checklist.findItem(taskId);
+                    const tag = () => row()?.querySelector('[data-tm-custom-field-cell="team"]')?.textContent || '';
+                    const getStatus = () => row()?.querySelector('.tm-status-tag')?.textContent;
+                    if (!row()) throw Error('test checklist item missing');
+                    await edit(team, 'Design');
+                    const selected = tag();
+                    await edit('custom-status', 'in_progress');
+                    const statusText = getStatus();
+                    await edit(team, '');
+                    const cleared = tag();
+                    __tmRollbackQueuedOp(lastOp);
+                    await Promise.resolve();
+                    const restored = tag();
+                    await edit('custom-status', 'done');
+                    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    await settle();
+                    const filtered = !state.filteredTasks.some(task => task.id === taskId);
+                    __tmRollbackQueuedOp(lastOp);
+                    // The filtered task can return before its checklist row is mounted.
+                    // Inspect the first mounted row immediately, without waiting for a field value.
+                    for (let frame = 0; !row() && frame < 8; frame++) await new Promise(requestAnimationFrame);
+                    return { pending, selected, cleared, restored, statusText, filtered,
+                        expected: __tmFindStatusOptionById('in_progress').name, afterRollback: tag() };
+                }
+                const tags = __tmBuildCustomFieldAttrKey('tags');
+                for (const [key, value] of [
+                    ['custom-priority', 'high'], ['custom-start-date', '2031-04-18'],
+                    ['custom-completion-time', '2031-04-23'], ['custom-remark', 'Quickbar note'],
+                    ['custom-duration', '45'], [__tmGetTomatoEstimateAttrKey(), '3'], [__tmGetTomatoCountAttrKey(), '2'],
+                    ['custom-status', 'in_progress'], [team, 'Design'], [tags, 'Red, Green'],
+                ]) await edit(key, value);
+                const task = globalThis.__tmTaskStore.getProjected(taskId);
+                const after = [priority(), time('startDate'), time('date'), status()];
+                const expected = [true, __tmFormatTaskDateFieldDisplayValue(task, 'startDate', true),
+                    __tmFormatTaskCardDateValue(task, 'kanban'), __tmFindStatusOptionById('in_progress').name];
+                const fields = { team: custom('team'), tags: custom('tags'), text: card.textContent,
+                    duration: time('tomatoSummary'), estimate: time('tomatoEstimateCount'), actual: time('tomatoCount') };
+                SettingsStore.data.tomatoActualCountBySpentEnabled = true;
+                await edit(__tmGetTomatoSpentMinutesAttrKey(), String(4 * __tmGetDefaultTomatoTimeMinutes()));
+                fields.fromSpent = time('tomatoCount');
+                await edit(tags, '');
+                await edit('custom-remark', '');
+                const cleared = { team: custom('team'), tags: custom('tags'), text: card.textContent };
+                await edit('custom-priority', 'medium');
+                await edit('custom-priority', 'low');
+                const low = !!card.querySelector('.tm-priority-jira--low');
+                __tmRollbackQueuedOp(lastOp);
+                await Promise.resolve();
+                const rolledBack = !!card.querySelector('.tm-priority-jira--medium');
+                const mounted = card.isConnected;
+                const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await settle();
+                const afterProjection = !!find()?.querySelector('.tm-priority-jira--medium');
+                await edit('custom-status', 'done');
+                await settle();
+                const filteredOut = !state.filteredTasks.some(t => t.id === taskId);
+                const completed = globalThis.__tmTaskStore.getProjected(taskId);
+                const offscreen = __tmViewControllers.kanban.patchTask('20261107000000-absent0', { priority: 'low' });
+                const completion = { filteredOut, shown: !!find(), showCompleted: state.showCompletedTasks,
+                    done: completed.done, status: completed.customStatus, marker: completed.taskMarker,
+                    effectiveDone: __tmIsTaskCompletedForProjection(completed), visible: __tmIsPluginVisibleNow(),
+                    filteredDone: state.filteredTasks.find(t => t.id === taskId)?.done, view: state.viewMode };
+                __tmRollbackQueuedOp(lastOp);
+                await settle();
+                host.style.display = '';
+                const restored = state.filteredTasks.some(t => t.id === taskId)
+                    && !!find()?.querySelector('.tm-priority-jira--medium');
+                __tmNs.quickbarBridge.notifyAttrUpdated({ taskId, attrKey: 'custom-priority', value: 'low', source: 'quickbar' });
+                return { pending, before, after, expected, mounted, fields, cleared, offscreen,
+                    low, rolledBack, afterProjection, completion, restored };
+            } finally {
+                document.getElementById('host').style.display = '';
+                __tmEnqueueQueuedOp = enqueue;
+                globalThis.__taskHorizonScheduleQuickbarRefresh = schedule;
+            }
+        },
         cardFields: () => __tmGetTaskCardFieldList('kanban'),
         returnScope: __tmRememberCustomBoardReturnScope, cancel: __tmCancelProgressiveViewRender,
         html: () => __tmBuildRenderSceneKanbanBodyHtml({ customBoardColumns: state.customBoardProjection }),
@@ -281,6 +529,127 @@ runtime = runtime.slice(0, startup) + `
             return { hit, staleHit: !!comboTest.restoreSnapshotView({ viewState: view }) };
         });
         assert.deepEqual(viewRestore, { hit: true, staleHit: false }, 'cached filtered IDs are reusable only while their task content matches');
+        const shell = await page.evaluate(() => {
+            comboTest.state.viewMode = 'comboBoard';
+            return comboTest.loadBoardShell(docs);
+        });
+        assert.equal(shell.wasLoading, true);
+        assert.equal(shell.restores, 1, 'only the current load can publish');
+        assert.equal(shell.columnsBuilt, 4, 'each column is projected only once for a successful load');
+        assert.ok(shell.shellPreserved && shell.cards > 0 && !shell.loading, JSON.stringify(shell));
+        const fallback = await page.evaluate(() => comboTest.loadBoardShell(docs, true));
+        assert.equal(fallback.columnsBuilt, 4);
+        assert.ok(fallback.cards > 0 && !fallback.loading, 'the full render fallback must also replace the skeleton');
+        const quickbar = await page.evaluate(async () => {
+            comboTest.SettingsStore.data.tomatoActualCountBySpentEnabled = false;
+            comboTest.SettingsStore.data.customFieldDefs = [
+                { id: 'team', name: 'Team', type: 'single', options: [{ id: 'design', name: 'Design' }] },
+                { id: 'tags', name: 'Tags', type: 'multi', options: [{ id: 'r', name: 'Red' }, { id: 'g', name: 'Green' }] },
+            ];
+            comboTest.SettingsStore.data.kanbanCardFields = ['priority', 'startDate', 'date', 'status', 'remark',
+                'tomatoSummary', 'tomatoEstimateCount', 'tomatoCount', 'customField:team', 'customField:tags'];
+            await tmSwitchViewMode('kanban');
+            // The first task was previously selected in the checklist. Its old
+            // detail snapshot must never overwrite a later status or another field.
+            return comboTest.testQuickbar(tasks[0].id);
+        });
+        assert.ok(quickbar.mounted && quickbar.after.every(Boolean), JSON.stringify(quickbar));
+        quickbar.after.forEach((value, index) => assert.notEqual(value, quickbar.before[index]));
+        assert.deepEqual(quickbar.after, quickbar.expected);
+        assert.equal(quickbar.offscreen, false);
+        assert.match(quickbar.fields.text, /Quickbar note/);
+        assert.match(quickbar.fields.duration, /45/);
+        assert.match(quickbar.fields.estimate, /3/);
+        assert.match(quickbar.fields.actual, /2/);
+        assert.match(quickbar.fields.fromSpent, /4/);
+        assert.match(quickbar.fields.team, /Design/);
+        assert.match(quickbar.fields.tags, /Red.*Green/);
+        assert.match(quickbar.cleared.team, /Design/);
+        assert.doesNotMatch(quickbar.cleared.tags, /Red|Green/);
+        assert.doesNotMatch(quickbar.cleared.text, /Quickbar note/);
+        assert.ok(quickbar.low && quickbar.rolledBack && quickbar.afterProjection, JSON.stringify(quickbar));
+        assert.ok(quickbar.completion.filteredOut && !quickbar.completion.visible && quickbar.restored, JSON.stringify(quickbar.completion));
+        assert.deepEqual(quickbar.pending, ['custom-priority'], 'only the mismatched notification should request another read');
+        const checkRepeat = (mode, result) => {
+            const { on, off, rollback, daily, cleared } = result;
+            const label = mode + ' ' + JSON.stringify(result);
+            assert.ok(on.enabled && on.alias && on.date && on.hint && on.icons === 1, label);
+            assert.ok(!off.enabled && !off.alias && !off.date && !off.hint && off.icons === 0, label);
+            assert.deepEqual(rollback, on, label);
+            assert.ok(daily.enabled && daily.icons === 1 && daily.date && !daily.hint, label);
+            assert.ok(!cleared.enabled && cleared.icons === 0 && cleared.date === daily.date, label);
+            assert.ok(Object.values(result).every(snapshot => snapshot.connected), label);
+        };
+        checkRepeat('kanban', await page.evaluate(() => {
+            const row = Array.from(comboTest.state.modal.querySelectorAll('.tm-kanban-card[data-id]'))
+                .find(item => item.dataset.id !== tasks[0].id && !item.querySelector('.tm-kanban-card'));
+            return comboTest.testRepeat(row, 'date');
+        }));
+        const checklist = await page.evaluate(async () => {
+            const fields = ['status', 'customField:team', 'completionTime', 'remainingTime'];
+            Object.assign(comboTest.SettingsStore.data, { checklistCompactMode: true,
+                desktopChecklistCompactMetaFields: fields, dockChecklistCompactMetaFields: fields,
+                mobileChecklistCompactMetaFields: fields });
+            await tmSwitchViewMode('checklist');
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const row = Array.from(comboTest.state.modal.querySelectorAll('.tm-checklist-item[data-id]')).find(item => item.dataset.id !== tasks[0].id);
+            if (!row) throw Error('missing checklist fixture');
+            return comboTest.testQuickbar(row.dataset.id);
+        });
+        assert.match(checklist.selected, /Design/, JSON.stringify(checklist));
+        assert.doesNotMatch(checklist.cleared, /Design/, JSON.stringify(checklist));
+        assert.match(checklist.restored, /Design/);
+        assert.equal(checklist.statusText, checklist.expected);
+        assert.equal(checklist.filtered, true);
+        assert.match(checklist.afterRollback, /Design/);
+        assert.deepEqual(checklist.pending, [], JSON.stringify(checklist));
+        checkRepeat('checklist', await page.evaluate(() => {
+            const row = Array.from(comboTest.state.modal.querySelectorAll('.tm-checklist-item[data-id]'))
+                .find(item => item.dataset.id !== tasks[0].id);
+            return comboTest.testRepeat(row, 'completionTimeCompact');
+        }));
+        for (const mode of ['list', 'timeline', 'whiteboard']) {
+            // Minimal host markup, real command, mutation, view controller and notification bridge.
+            const changes = await page.evaluate(async mode => {
+                const { state } = comboTest;
+                const original = { viewMode: state.viewMode, modal: state.modal };
+                const taskId = tasks[{ list: 3, timeline: 4, whiteboard: 5 }[mode]].id;
+                const modal = document.createElement('div');
+                modal.dataset.tmRenderMode = mode;
+                const table = mode === 'list' ? 'tmTaskTable' : 'tmTimelineLeftTable';
+                modal.innerHTML = mode === 'whiteboard'
+                    ? '<div class="tm-whiteboard-node" data-task-id="' + taskId + '"><span class="tm-task-card-custom-field" data-tm-custom-field-cell="team"></span></div>'
+                    : '<table id="' + table + '"><tbody><tr data-id="' + taskId + '"><td data-tm-custom-field-cell="team"><div class="tm-custom-field-cell"></div></td></tr></tbody></table>';
+                document.getElementById('host').appendChild(modal);
+                Object.assign(state, { viewMode: mode, modal });
+                try {
+                    const quickbar = await comboTest.testQuickbar(taskId);
+                    const row = modal.querySelector('[data-id], .tm-whiteboard-node');
+                    const whiteboard = mode === 'whiteboard';
+                    if (whiteboard) comboTest.SettingsStore.data.whiteboardCardFields = ['date', 'customField:team'];
+                    const title = '<input class="tm-task-checkbox" data-task-id="' + taskId + '" type="checkbox">'
+                        + '<span class="tm-task-content-clickable">Test<span class="tm-pinned-task-icon"></span></span>';
+                    row.insertAdjacentHTML('afterbegin', whiteboard
+                        ? '<div class="tm-kanban-card-top"><div class="tm-kanban-card-text">' + title + '</div></div>'
+                        : '<td>' + title + '</td><td data-tm-task-time-field="completionTime"></td>');
+                    const repeat = await comboTest.testRepeat(row, whiteboard ? 'date' : 'completionTime');
+                    if (!row.querySelector('.tm-pinned-task-icon')) throw Error('title replaced');
+                    return { ...quickbar, repeat };
+                }
+                finally { Object.assign(state, original); modal.remove(); }
+            }, mode);
+            checkRepeat(mode, changes.repeat);
+            assert.match(changes.selected, /Design/, JSON.stringify(changes));
+            assert.doesNotMatch(changes.cleared, /Design/);
+            assert.match(changes.restored, /Design/);
+            assert.equal(changes.pending.length, 1);
+        }
+        const scope = await page.evaluate(() => comboTest.testScopeCommit());
+        assert.deepEqual(scope, {
+            ok: true, reads: [[12, 61, 1, true], [2, 61, 1, true]], indices: [14],
+            scope: 189, tree: 14, flat: 14, stale: false, current: 'Fresh 13',
+            savedScope: 189, savedTree: 14, savedLast: 'Fresh 13',
+        });
         assert.deepEqual(errors, [], 'cache and progressive refresh paths must cause no browser errors');
         console.log('combination-board cache round trips, bounded rendering, partial refresh and batch validation passed');
     } finally {

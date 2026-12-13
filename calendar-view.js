@@ -24188,8 +24188,7 @@
         return { touched, needsRefresh };
     }
 
-    function __tmPatchVisibleSingleScheduleInPlace(item, action = 'upsert') {
-        const settings = getSettings();
+    function __tmPatchVisibleSingleScheduleInPlace(item, action = 'upsert', settings = getSettings()) {
         const runtimeViewMode = (() => {
             try { return String(globalThis.__tmRuntimeState?.getViewMode?.('') || '').trim(); } catch (e) {}
             return '';
@@ -24309,12 +24308,19 @@
             const taskDateQueryComplete = nextEvents?.__tmTaskDateQueryComplete !== false;
             const preserveExistingMissing = !taskDateQueryComplete
                 && hasCalendarSourceEventsInRange(cal, id, range.start, range.end);
+            // An incomplete task snapshot can omit unrelated cards. Only remove
+            // a missing card when the current schedules prove it is hidden.
+            const scheduledDays = preserveExistingMissing && settings.hideScheduledTaskDatesInAllDay && isTimeGridViewType(viewType)
+                ? buildTaskDatePatchScheduleTaskDaySet(cal, settings) : null;
             const apply = () => {
                 existingEvents.forEach((eventApi) => {
                     const eventId = String(eventApi?.id || '').trim();
                     const nextEvent = eventId ? nextById.get(eventId) : null;
                     if (!nextEvent) {
-                        if (!preserveExistingMissing) {
+                        const ext = eventApi.extendedProps || {};
+                        const hiddenBySchedule = scheduledDays && [ext.__tmTaskDateEventTaskId, ext.__tmSourceTaskId].some(taskId =>
+                            hasTaskScheduleOverlapInDateRange(taskId, ext.__tmTaskDateStartKey, ext.__tmTaskDateEndExclusiveKey, scheduledDays));
+                        if (!preserveExistingMissing || hiddenBySchedule) {
                             try { eventApi?.remove?.(); } catch (e) {}
                         }
                         return;
@@ -24395,9 +24401,8 @@
 
     function __tmRefetchTaskDateSources(options = {}) {
         const opt = (options && typeof options === 'object') ? options : {};
-        // A local schedule-to-task date write owns the mounted projection for
-        // a short window. Suppress every task-date source refetch in that
-        // window so it cannot repaint the edited all-day lane.
+        // Suppress background reads during local date writes. Explicit schedule
+        // changes still need to reconcile visibility, even after a recent edit.
         if (opt.allowPendingLocal !== true && shouldSkipTaskDateSourceRefresh({
             ...opt,
             unscoped: true,
@@ -24423,8 +24428,9 @@
 
     function __tmSchedulePostMutationRefresh(item, action, options = {}) {
         const opt = (options && typeof options === 'object') ? options : {};
+        const settings = getSettings();
         if (state.mainCalendarSuspended && opt.main !== false) state.mainCalendarNeedsRefresh = true;
-        const patchSummary = item ? __tmPatchVisibleSingleScheduleInPlace(item, action) : {
+        const patchSummary = item ? __tmPatchVisibleSingleScheduleInPlace(item, action, settings) : {
             touchedMain: false,
             touchedSide: false,
             needsMainRefresh: opt.main !== false,
@@ -24446,9 +24452,17 @@
             if (refetchResult.main) needsMainRefresh = false;
             if (refetchResult.side) needsSideRefresh = false;
         }
+        // All-day visibility follows schedule edits even when task dates don't.
+        // Hosts queued for a full refresh already reload their task dates.
+        if (settings.showTaskDates && settings.hideScheduledTaskDatesInAllDay
+            && (getScheduleLinkedTaskId(item) || getScheduleLinkedBlockId(item))) {
+            const main = patchSummary.mainActive && !needsMainRefresh && isTimeGridViewType(getCalendarView(state.calendar)?.type);
+            const side = patchSummary.sideActive && !needsSideRefresh;
+            if (main || side) __tmRefetchTaskDateSources({ main, side, allowPendingLocal: true });
+        }
         if (!needsMainRefresh && !needsSideRefresh) {
             if (opt.flushTaskPanel !== false && state.wrapEl) {
-                try { scheduleTaskPageRender(state.wrapEl, getSettings()); } catch (e) {}
+                try { scheduleTaskPageRender(state.wrapEl, settings); } catch (e) {}
             }
             return patchSummary;
         }
@@ -24552,8 +24566,13 @@
             const taskPriorityScore = Number(it?.priorityScore ?? taskSnapshot?.priorityScore);
             const taskPinned = [it?.pinned, it?.custom_pinned, taskSnapshot?.pinned, taskSnapshot?.custom_pinned]
                 .some((value) => value === true || value === 1 || ['1', 'true', 'yes'].includes(String(value || '').trim().toLowerCase()));
-            const sourceStartKey = String(it?.sourceStart || '').trim();
-            const sourceCompletionKey = String(it?.sourceCompletion || '').trim();
+            const isCheckin = it?.checkin === true || String(it?.checkinDate || '').trim() !== '';
+            // Use the committed dates for overlap checks before a stale query can
+            // re-add the task on the day it was just scheduled.
+            const pending = !isCheckin && options?.pendingDates?.get(actionTaskId);
+            const local = pending && Date.now() - pending.updatedAt <= CALENDAR_PENDING_TASK_DATE_PATCH_TTL_MS ? pending : null;
+            const sourceStartKey = String(local?.startDate ?? it?.sourceStart ?? '').trim();
+            const sourceCompletionKey = String(local?.completionTime ?? it?.sourceCompletion ?? '').trim();
             const isMilestone = it?.milestone === true;
             const displayRange = (sourceStartKey || sourceCompletionKey)
                 ? resolveTaskDateDisplayRange(sourceStartKey, sourceCompletionKey, isMilestone)
@@ -24561,7 +24580,6 @@
             const startKey = displayRange.startKey || String(it?.start || '').trim();
             const endKey = displayRange.endKey || startKey;
             const endExKey = endKey ? shiftDateKey(endKey, 1) : String(it?.endExclusive || '').trim();
-            const isCheckin = it?.checkin === true || String(it?.checkinDate || '').trim() !== '';
             const checkinDate = String(it?.checkinDate || (isCheckin ? startKey : '')).trim();
             const isFutureCheckin = isCheckin && checkinDate > formatDateKey(new Date());
             // Filter display only: future dates still feed schedule previews and reminders.
@@ -24766,14 +24784,21 @@
             // and refreshes the mounted source when its full snapshot is ready.
             return Array.isArray(initial) ? initial : [];
         };
+        const scheduleVersion = state.calendarMutationVersion;
         const [taskDates, schedules] = await Promise.all([
             queryTaskDates(),
             needsScheduleTaskDaySet ? loadScheduleForRange(start, end).catch(() => []) : Promise.resolve([]),
         ]);
+        // Consecutive edits share an in-flight task query. Its original schedule
+        // snapshot may predate the last edit, so use the updated cache in that case.
+        const currentSchedules = isTimeGridRange && scheduleVersion !== state.calendarMutationVersion ? state.scheduleCache.list : schedules;
         const scheduleTaskDaySet = needsScheduleTaskDaySet
-            ? buildScheduleTaskDayKeySet(schedules, start, end)
+            ? buildScheduleTaskDayKeySet(currentSchedules, start, end)
             : null;
-        const projected = buildEventsFromTaskDates(taskDates, settings, { scheduleTaskDaySet, viewType: view });
+        const projected = buildEventsFromTaskDates(taskDates, settings, {
+            scheduleTaskDaySet, viewType: view,
+            pendingDates: isTimeGridRange && needsScheduleTaskDaySet ? state.pendingTaskDateEventPatches : null,
+        });
         return copyTaskDateQueryMetadata(taskDates, projected);
     }
 

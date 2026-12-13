@@ -334,8 +334,8 @@ async function testRecurringNativeDoneResetIsDateBoundAndIdempotent() {
     const calls = { reset: 0, reconcile: 0, snapshots: [] };
     const context = vm.createContext({
         window: {},
+        SettingsStore: { loaded: true, data: { recurringTaskKeepNativeDoneUntilNextOccurrence: true } },
         __tmResolveTaskForRepeat: async () => task,
-        __tmNormalizeTaskRepeatState: (value) => ({ occurrenceCount: 1, pendingNativeDoneReset: false, ...(value || {}) }),
         __tmGetTaskRepeatRule: (value) => value.repeatRule,
         __tmIsTaskNativeDone: (value) => value?.taskMarker !== ' ',
         __tmIsRecurringNativeDoneHeld: (value) => value?.repeatState?.pendingNativeDoneReset === true
@@ -353,9 +353,12 @@ async function testRecurringNativeDoneResetIsDateBoundAndIdempotent() {
         calls.reset += 1;
         task.done = done;
         task.taskMarker = done ? 'X' : ' ';
-        task.taskCompleteAt = options.additionalPatch.taskCompleteAt;
-        task.repeatState = options.additionalPatch.repeatState;
-        return true;
+        assert.equal(options.additionalPatch, undefined, 'a cached repeatState must never be passed into the writer');
+        assert.equal(options.source, 'task-repeat-native-reset');
+        assert.equal(options.occurrenceId, 'next-round');
+        task.taskCompleteAt = '';
+        task.repeatState = { ...task.repeatState, pendingNativeDoneReset: false };
+        return { completion: { outcome: 'committed' } };
     };
     vm.runInContext(`${resetNativeDoneFunction}\nthis.resetNativeDone = __tmResetRecurringNativeDoneIfDue;`, context);
 
@@ -369,9 +372,7 @@ async function testRecurringNativeDoneResetIsDateBoundAndIdempotent() {
     assert.equal(task.repeatState.pendingNativeDoneReset, false);
     assert.equal(await context.resetNativeDone(task, { todayKey: '2026-07-24' }), false);
     assert.equal(calls.reset, 1, 'a second client-side check must not write the same reset twice');
-    assert.equal(calls.snapshots.length, 1);
-    assert.equal(calls.snapshots[0].options.persistSnapshot, true);
-    assert.equal(calls.snapshots[0].patch.done, false);
+    assert.equal(calls.snapshots.length, 0, 'the sweep must not publish a second snapshot from cached state');
 
     const closedTask = {
         ...task,
@@ -381,9 +382,18 @@ async function testRecurringNativeDoneResetIsDateBoundAndIdempotent() {
         repeatRule: { enabled: false, type: 'none' },
         repeatState: { lastCompletedAt: completedAt, pendingNativeDoneReset: true },
     };
-    assert.equal(await context.resetNativeDone(closedTask, { todayKey: '2026-07-24' }), true);
+    assert.equal(await context.resetNativeDone(closedTask, { todayKey: '2026-07-24' }), false);
     assert.equal(closedTask.done, true, 'closing recurrence must keep the native completed marker');
-    assert.equal(calls.reconcile, 1);
+    assert.equal(calls.reconcile, 0, 'a cached inactive rule must not overwrite newer recurrence metadata');
+    context.SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence = false;
+    for (const guarded of [{ isRecurringInstance: true }, { taskCompleteAt: '2026-07-23T11:00:00.000+08:00' },
+        { repeatRule: { ...task.repeatRule, trigger: 'checkin' } }]) {
+        assert.equal(await context.resetNativeDone({ ...closedTask, repeatRule: task.repeatRule, ...guarded }, { todayKey: '2026-07-23' }), false);
+    }
+    assert.equal(calls.reset, 1);
+    const held = { ...closedTask, repeatRule: task.repeatRule };
+    await Promise.all([context.resetNativeDone(held, { todayKey: '2026-07-23' }), context.resetNativeDone(held, { todayKey: '2026-07-23' })]);
+    assert.equal(calls.reset, 2, 'concurrent attempts to release a future hold share one command');
 }
 
 
@@ -391,6 +401,7 @@ async function testRecurringNativeDoneResetSweepRunsOncePerLocalDay() {
     const tasks = {
         one: { id: 'one', repeatState: { pendingNativeDoneReset: true } },
         two: { id: 'two', repeatState: { pendingNativeDoneReset: true } },
+        history: { id: 'history', isRecurringInstance: true, repeatState: { pendingNativeDoneReset: true } },
     };
     const calls = { reset: [], refresh: 0 };
     const context = vm.createContext({
@@ -417,6 +428,15 @@ async function testRecurringNativeDoneResetSweepRunsOncePerLocalDay() {
     assert.equal(await context.runResetSweep({ todayKey: '2026-07-24' }), 0);
     assert.deepEqual(calls.reset, ['one', 'two'], 'repeated wake events on the same day must not scan again');
     assert.equal(calls.refresh, 1);
+    const idle = [];
+    context.__tmScheduleIdleTask = callback => idle.push(callback);
+    context.__tmScheduleRestoredRecurringNativeDoneReset();
+    context.__tmScheduleRestoredRecurringNativeDoneReset();
+    context.state.flatTasks = { next: { id: 'next', repeatState: { pendingNativeDoneReset: true } } };
+    context.state.taskTree = [];
+    assert.equal(idle.length, 1);
+    await idle[0]();
+    assert.deepEqual(calls.reset, ['one', 'two', 'next'], 'the restored scope needs a same-day check after startup');
 }
 
 

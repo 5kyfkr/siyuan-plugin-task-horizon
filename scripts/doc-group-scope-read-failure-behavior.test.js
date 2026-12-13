@@ -80,12 +80,16 @@ async function managerLoadOptions(hasTasks) {
 }
 
 async function retryScope(readScope, options = {}, isCurrent = () => true) {
-    const start = loader.indexOf('        let allDocIds = [];', loader.indexOf('async function loadSelectedDocuments('));
+    const start = loader.indexOf('        const filterRulesPromise =', loader.indexOf('async function loadSelectedDocuments('));
     const end = loader.indexOf('        const editorOrderSnapshots =', start);
     assert.ok(start >= 0 && end > start);
     const context = vm.createContext({
         options, state: {}, currentGroupId: 'work', isSwitchDocGroupLoad: false, preferFastFirstPaint: true, forceFreshTasks: false,
-        customBoardMode: false,
+        customBoardMode: !!options.board, customBoardSet: { boards: [] }, SettingsStore: { data: {} },
+        __tmBuildTaskEnhanceLoadPlan: () => ({ customFieldLoadPlan: {} }),
+        getCurrentViewMode: () => 'kanban', forceSyncFlowRank: false,
+        __tmResolveCustomBoardSetDocumentScopes: async () => ({ docIds: await readScope() }),
+        __tmResolveCurrentGroupAllDocEntries: async () => [{ id: docId }],
         resolveScopeOptions: {},
         retryEmptyDocScope: options.retryEmptyDocScope === true, waitForDocScopeResolve: false,
         __tmEnsureFilterRulesLoaded: async () => [],
@@ -169,6 +173,10 @@ async function run() {
         return [docId];
     }, coldOptions);
     assert.deepEqual(Array.from(recovered), [docId]);
+    let boardReads = 0;
+    const board = await retryScope(async () => { boardReads++; return [docId]; }, { ...coldOptions, board: true });
+    assert.deepEqual(Array.from(board), [docId]);
+    assert.equal(boardReads, 1);
     assert.equal(attempts.length, 2);
     assert.equal(attempts[1].forceRefreshScope, true);
     assert.equal(attempts[1].skipPersistedScope, true);
@@ -177,7 +185,7 @@ async function run() {
     await assert.rejects(retryScope(async () => { failures++; throw new Error('still unavailable'); }, coldOptions), /still unavailable/);
     assert.equal(failures, 4, 'startup retries are bounded to three retries');
     let cancelledReads = 0;
-    await retryScope(async () => { cancelledReads++; throw new Error('old load'); }, coldOptions, () => false);
+    await retryScope(async () => { cancelledReads++; throw new Error('old load'); }, coldOptions, () => cancelledReads === 0);
     assert.equal(cancelledReads, 1, 'a superseded startup must not start another scope read');
     console.log('Document scope read failures: retry, complete fallback, partial failures and valid empty caching passed.');
 }

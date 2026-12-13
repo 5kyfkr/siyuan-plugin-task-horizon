@@ -53,9 +53,10 @@
         };
         if (intent.source === 'task-repeat-native-reset') {
             const resetDateKey = __tmGetRecurringNativeDoneResetDateKey(task);
-            if (!recurring || !__tmIsRecurringNativeDoneHeld(task)
+            const lastEntry = history.find(entry => entry.id && entry.id === repeatState.lastCompletionId);
+            if (!recurring || task.isRecurringInstance || (lastEntry && !lastEntry.nextDue && !lastEntry.nextStart)
                 || !__tmIsSameTaskOccurrenceRound(requestedOccurrence, occurrenceId)
-                || !resetDateKey || __tmNormalizeDateOnly(new Date(context.now)) < resetDateKey) {
+                || !resetDateKey || (context.keepNativeDone !== false && __tmNormalizeDateOnly(new Date(context.now)) < resetDateKey)) {
                 return { patch: {}, receipt: { ...receipt, outcome: 'alreadyApplied' } };
             }
             return { patch: {
@@ -146,9 +147,12 @@
         }
         const completedAt = String(context.completedAt || '').trim();
         const sameMarker = (intent.nativeObserved?.taskMarker || context.previousMarker) === (intent.nativeObserved?.targetMarker || context.targetMarker);
+        // The host resolves customStatus before done. A new recurring completion
+        // selects its final status only after computing the next round.
+        const completingRound = recurring && intent.done && !previousDone;
         const patch = {
             ...((intent.additionalPatch && typeof intent.additionalPatch === 'object') ? intent.additionalPatch : {}),
-            ...(intent.done ? context.doneStatus : context.undoneStatus),
+            ...(completingRound ? {} : (intent.done ? context.doneStatus : context.undoneStatus)),
             done: intent.done === true,
             taskCompleteAt: context.targetClosed
                 ? (sameMarker ? task.taskCompleteAt || completedAt : completedAt)
@@ -169,7 +173,10 @@
             && !__tmBuildTaskRepeatAdvancePatch(task, { ...rule, until: '', maxOccurrences: 0 }, { completedAt })) {
             throw new Error(__tmT("task.theRepeatRuleHasNoValidNextDateCheck"));
         }
-        const keepNativeDone = !!next && context.keepNativeDone === true;
+        // Catching up advances just one round. An already due next round must
+        // be actionable in the note immediately, including on the same day.
+        const todayKey = __tmNormalizeDateOnly(new Date(context.now)) || __tmGetTaskCompletionDateKey(completedAt);
+        const keepNativeDone = !!next && context.keepNativeDone === true && !!todayKey && __tmGetRecurringOccurrenceDateKey(next) > todayKey;
         const focus = __tmGetTaskTomatoFocusValues(task);
         const cumulative = __tmGetTaskTomatoCumulativeValues(task);
         const beforeTask = intent.nativeObserved ? { ...task, ...intent.nativeObserved } : task;
@@ -225,14 +232,17 @@
             task = await __tmReadTaskMutationBaseline(task.id);
             if (!task) throw new Error(__tmT("task.couldNotConfirmTheTaskStateAfterThePomodoro"));
         }
+        if (rule.enabled && SettingsStore.loaded === false) await __tmEnsureSettingsLoaded();
         const doneStatus = __tmBuildCheckboxStatusPatch(task, true, data.statusPatch) || {};
-        const undoneStatus = __tmBuildCheckboxStatusPatch(task, false, data.done ? null : data.statusPatch) || {};
+        // Explicitly replace the optimistic checked status in mirrors when advancing.
+        const undoneStatus = __tmBuildCheckboxStatusPatch(data.done ? null : task, false, data.done ? null : data.statusPatch) || {};
+        const keepNativeDone = SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence === true;
         const plan = __tmBuildTaskCompletionPlan(task, data, {
             operationId: op.id, now: new Date().toISOString(),
             nextOccurrenceId: __tmCreateMutationOperationId() + '-round',
             completedAt: data.completedAt || data.patch?.taskCompleteAt || (data.done && !data.previousDone ? __tmNowInChinaTimezoneIso() : task.taskCompleteAt) || __tmNowInChinaTimezoneIso(),
             previousDone: data.previousDone,
-            keepNativeDone: SettingsStore?.data?.recurringTaskKeepNativeDoneUntilNextOccurrence === true,
+            keepNativeDone,
             doneStatus, undoneStatus,
             previousMarker: __tmResolveTaskMarker(task),
             targetMarker: data.nativeObserved?.targetMarker || __tmFindStatusOptionById((data.done ? doneStatus : undoneStatus).customStatus)?.marker || (data.done ? 'X' : ' '),
@@ -267,6 +277,10 @@
         data.committedPatch = projection;
         // A confirmed host write is distinct from the eventual linkage result.
         op.primaryWriteConfirmed = true;
+        // The setting may have changed while the transaction was in flight.
+        if (plan.receipt.recurring && confirmed.repeatState?.pendingNativeDoneReset && SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence === false) {
+            __tmScheduleRestoredRecurringNativeDoneReset();
+        }
         if (data.recordUndo !== false && !__tmUndoState.applying) {
             const inverse = {};
             const before = data.nativeObserved ? { ...task, ...data.nativeObserved } : task;
@@ -506,6 +520,7 @@
         }
         const result = await __tmApplyTaskMetaPatchWithUndo(task.id, patch, {
             source: String(opts.source || 'task-repeat').trim() || 'task-repeat',
+            allowMountedInactive: opts.allowMountedInactive === true,
             label: __tmT("task.repeatRule"),
             refresh: opts.refresh !== false,
             refreshCalendar: opts.refreshCalendar !== false,
@@ -665,32 +680,14 @@
         const inFlight = __tmRecurringNativeDoneResetInFlight.get(taskId);
         if (inFlight) return await inFlight;
         const job = (async () => {
-            const currentState = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state || '');
-            if (currentState.pendingNativeDoneReset !== true) return false;
-            const clearedState = __tmNormalizeTaskRepeatState({
-                ...currentState,
-                pendingNativeDoneReset: false,
-            });
+            if (task.isRecurringInstance || !__tmIsRecurringNativeDoneHeld(task)) return false;
             const repeatRule = __tmGetTaskRepeatRule(task);
-            const nativeDone = __tmIsTaskNativeDone(task);
-            const held = __tmIsRecurringNativeDoneHeld(task);
+            if (!repeatRule.enabled || repeatRule.type === 'none' || repeatRule.trigger === 'checkin') return false;
             const resetDateKey = __tmGetRecurringNativeDoneResetDateKey(task);
             const todayKey = __tmNormalizeDateOnly(opts.todayKey || new Date());
-
-            if (!repeatRule.enabled || repeatRule.type === 'none' || !nativeDone || !held || !resetDateKey) {
-                await __tmApplyTaskMetaPatchWithUndo(taskId, { repeatState: clearedState }, {
-                    source: String(opts.source || 'task-repeat-native-reset-reconcile').trim() || 'task-repeat-native-reset-reconcile',
-                    label: __tmT("task.recurrenceStateReconciliation"),
-                    refresh: false,
-                    refreshCalendar: false,
-                    withFilters: true,
-                    hard: false,
-                    recordUndo: false,
-                    broadcast: true,
-                });
-                return true;
-            }
-            if (!todayKey || todayKey < resetDateKey) return false;
+            if (!resetDateKey || !todayKey) return false;
+            if (SettingsStore.loaded === false) await __tmEnsureSettingsLoaded();
+            if (SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence !== false && todayKey < resetDateKey) return false;
             const setDone = globalThis.__tmRequireTaskMutation?.('setDone');
             if (typeof setDone !== 'function') throw new Error(__tmT("task.taskCompletionWriteQueueIsNotReady"));
             // Reset only the held native marker; the UI entry treats unchecking
@@ -705,21 +702,10 @@
                 skipInteractionGate: true,
                 deferProjection: true,
                 refreshAncestorViews: false,
-                additionalPatch: {
-                    repeatState: clearedState,
-                    taskCompleteAt: '',
-                },
             });
             if (resetResult === false) throw new Error(__tmT("task.theRecurringTaskCouldNotBeRestoredToUnfinished"));
-            if (resetResult?.completion?.outcome === 'alreadyApplied') return false;
-            try {
-                globalThis.__tmTaskSnapshotService?.scheduleAfterLocalPatch?.(taskId, {
-                    done: false,
-                    repeatState: clearedState,
-                    taskCompleteAt: '',
-                }, { source: 'task-repeat-native-reset', persistSnapshot: true });
-            } catch (e) {}
-            return true;
+            // Only the confirmed writer may publish repeatState and persist its snapshot.
+            return resetResult?.completion?.outcome !== 'alreadyApplied';
         })();
         __tmRecurringNativeDoneResetInFlight.set(taskId, job);
         try {
@@ -859,11 +845,25 @@
     let __tmRecurringNativeDoneResetSweepTimer = null;
     let __tmRecurringNativeDoneResetLastDateKey = '';
 
+    // Cache-only group switches bypass the full loader. Coalesce restores and
+    // inspect the current scope after first paint, never an abandoned snapshot.
+    let __tmRecurringRestoreCheckScheduled = false;
+    function __tmScheduleRestoredRecurringNativeDoneReset() {
+        if (__tmRecurringRestoreCheckScheduled) return;
+        __tmRecurringRestoreCheckScheduled = true;
+        __tmScheduleIdleTask(() => {
+            __tmRecurringRestoreCheckScheduled = false;
+            return __tmRunRecurringNativeDoneResetSweep({ force: true, source: 'task-repeat-cache-restore' });
+        }, 180);
+    }
+
     function __tmCollectRecurringNativeDoneResetTaskIds() {
         const ids = new Set();
         const collect = (task) => {
-            if (!task?.id) return;
-            const repeatState = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state || '');
+            if (!task?.id || task.isRecurringInstance) return;
+            const raw = task.repeatState || task.repeat_state;
+            if (!raw || (typeof raw === 'object' && !raw.pendingNativeDoneReset && !raw.pending_native_done_reset)) return;
+            const repeatState = __tmNormalizeTaskRepeatState(raw);
             if (repeatState.pendingNativeDoneReset === true) ids.add(String(task.id || '').trim());
         };
         const flatTasks = state?.flatTasks;
@@ -878,8 +878,11 @@
     }
 
     async function __tmRunRecurringNativeDoneResetSweep(options = {}) {
-        if (__tmRecurringNativeDoneResetSweepPromise) return await __tmRecurringNativeDoneResetSweepPromise;
         const opts = (options && typeof options === 'object') ? options : {};
+        while (__tmRecurringNativeDoneResetSweepPromise) {
+            if (opts.force !== true) return await __tmRecurringNativeDoneResetSweepPromise;
+            await __tmRecurringNativeDoneResetSweepPromise;
+        }
         const todayKey = __tmNormalizeDateOnly(opts.todayKey || new Date());
         if (!todayKey) return 0;
         if (opts.force !== true && __tmRecurringNativeDoneResetLastDateKey === todayKey) return 0;
@@ -897,7 +900,7 @@
                     failed = true;
                 }
             }
-            if (!failed) __tmRecurringNativeDoneResetLastDateKey = todayKey;
+            __tmRecurringNativeDoneResetLastDateKey = failed ? '' : todayKey;
             if (changed > 0) {
                 try {
                     __tmRefreshViewsAfterTaskMutation({
@@ -1096,10 +1099,11 @@
         });
         if (nextRule === null) return null;
         if (draftTask) return nextRule;
+        const saveOptions = { source: 'task-repeat-dialog', allowMountedInactive: options?.allowMountedInactive === true };
         if (!nextRule.enabled || nextRule.type === 'none') {
-            return await window.tmClearTaskRepeatRule(task.id, { source: 'task-repeat-dialog' });
+            return await window.tmClearTaskRepeatRule(task.id, saveOptions);
         }
-        return await window.tmSetTaskRepeatRule(task.id, nextRule, { source: 'task-repeat-dialog' });
+        return await window.tmSetTaskRepeatRule(task.id, nextRule, saveOptions);
     };
 
     window.tmReviewFsrsTask = async function(taskId, ratingInput, options = {}) {

@@ -137,7 +137,7 @@ for (const name of [
     '__tmBuildStatusChipStyle', '__tmShouldShowCompactChecklistDocName',
     '__tmGetTaskTomatoSummaryText', '__tmGetTaskTomatoSummaryHtml', '__tmRenderPriorityJira',
     '__tmShouldUseDesktopTaskDragLogic', '__tmShouldUseCustomTouchTaskDrag', '__tmRenderTaskCheckbox',
-    '__tmBuildTooltipAttrs', '__tmBuildTaskTitleOpacityStyle', '__tmRenderGlobalCollectDocTaskInlineIcon',
+    '__tmBuildTooltipAttrs', '__tmBuildTaskTitleOpacityStyle', '__tmTaskBackgroundAttrs', '__tmRenderGlobalCollectDocTaskInlineIcon',
     '__tmRenderRecurringTaskInlineIcon', '__tmRenderPinnedTaskInlineIcon', '__tmRenderRecurringInstanceBadge',
 ]) fixture[name] = () => '';
 const modelContext = vm.createContext(fixture);

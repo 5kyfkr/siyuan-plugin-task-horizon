@@ -9,11 +9,11 @@ const root = path.resolve(__dirname, '..');
 const detailSource = fs.readFileSync(
     path.join(root, 'src/task-horizon/main/task-runtime/52-task-detail-runtime.js'),
     'utf8',
-);
+).replace(/\r\n/g, '\n');
 const attachmentSource = fs.readFileSync(
     path.join(root, 'src/task-horizon/main/task-runtime/51-whiteboard-and-link-runtime.js'),
     'utf8',
-);
+).replace(/\r\n/g, '\n');
 
 const extractFunction = (name, nextName) => {
     const start = detailSource.indexOf(`function ${name}(`);

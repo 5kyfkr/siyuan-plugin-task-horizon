@@ -3044,6 +3044,7 @@
         const left = __tmNormalizeViewRefreshDetail(prev);
         const mode = __tmViewRefreshPriority(right.mode) >= __tmViewRefreshPriority(left.mode) ? right.mode : left.mode;
         const taskIds = Array.from(new Set([...(left.taskIds || []), ...(right.taskIds || [])]));
+        // Several index batches may share one frame while the user is scrolling.
         return {
             mode,
             withFilters: left.withFilters !== false || right.withFilters !== false,
@@ -4006,7 +4007,9 @@ __tmScheduleViewRefresh(pending);
         if (state.viewMode === 'kanban' || state.viewMode === 'comboBoard' || state.viewMode === 'whiteboard') {
             if ((state.viewMode === 'kanban' || state.viewMode === 'comboBoard')
                 && globalThis.__tmTryRefreshKanbanColumns?.(state.modal, options.taskIds, { reason, docIds: options.docIds }) === true) return;
-            if (!__tmRerenderCurrentViewInPlace(state.modal, { taskIds: options.taskIds, reason })) render();
+            if (!__tmRerenderCurrentViewInPlace(state.modal, { taskIds: options.taskIds, reason })) {
+                render();
+            }
             return;
         }
         if (state.viewMode !== 'calendar' && state.viewMode !== 'checklist') {
@@ -5483,6 +5486,15 @@ return false;
         const visible = liveModal && (allowMountedInactive
             || typeof __tmIsPluginVisibleNow !== 'function'
             || __tmIsPluginVisibleNow());
+        // An editor change can reach TaskStore while the task tab is hidden.
+        // Keep one merged redraw for activation even if WS has no reads left.
+        if (liveModal && !visible && projectionRequired) {
+            state.viewRefreshPending = __tmMergeViewRefreshDetail(state.viewRefreshPending, {
+                mode: 'current', withFilters: true, taskIds, docIds: batch.affectedDocumentIds,
+                reason: batch.reason || 'hidden-task-projection',
+            });
+            return true;
+        }
         let filtersApplied = false;
         const filteredProjectionTaskIds = new Set();
         // Priority/status/structural changes also rebuild the projection. Keep
@@ -5632,12 +5644,6 @@ return false;
 
         if (projected && scrollAnchor) __tmRestoreViewScrollAnchor(scrollHost, scrollAnchor);
 
-        if (opts.allowMountedInactive === true) {
-            try {
-
-            } catch (e) {}
-        }
-
         if (visible && projectionRequired && !projected) {
             try {
                 if ((batch.structural === true || checklistCompletionReconcileRequired)
@@ -5767,15 +5773,6 @@ return false;
                 });
             });
         });
-        const detailProjectionChanges = changes.filter((change) => {
-            const taskId = String(change?.taskId || '').trim();
-            return taskId && presentationByTaskId.get(taskId)?.allowMountedInactive === true;
-        });
-        if (detailProjectionChanges.length > 0) {
-            try {
-
-            } catch (e) {}
-        }
         changes.forEach((change, index) => {
             const taskId = String(change?.taskId || '').trim();
             const patch = change?.patch && typeof change.patch === 'object' ? change.patch : {};
@@ -7730,6 +7727,24 @@ return false;
         return touched || !(input instanceof HTMLInputElement);
     }
 
+    function __tmSyncTaskRepeatIconInDOM(root, task) {
+        const html = __tmRenderRecurringTaskInlineIcon(task);
+        const targets = root.querySelectorAll('.tm-task-content-clickable, .tm-checklist-title-button > span, .tm-whiteboard-stream-task-title');
+        targets.forEach((target) => {
+            if (!__tmDoesTaskDomTargetBelongToTask(target, task.id, root)) return;
+            const icon = target.querySelector(':scope > .tm-recurring-task-icon');
+            if (!html) {
+                icon?.remove();
+            } else if (icon) {
+                icon.outerHTML = html;
+            } else {
+                const next = target.querySelector(':scope > .tm-pinned-task-icon, :scope > .tm-recurring-instance-badge--inline');
+                if (next) next.insertAdjacentHTML('beforebegin', html);
+                else target.insertAdjacentHTML('beforeend', html);
+            }
+        });
+    }
+
     function __tmUpdatePinnedInlineIconInDOM(container, task) {
         const root = container instanceof Element ? container : null;
         const taskLike = (task && typeof task === 'object') ? task : null;
@@ -8031,7 +8046,7 @@ return false;
         return touched || fieldIds.length === 0;
     }
 
-    function __tmUpdateTaskDoneInDOM(container, task) {
+    function __tmUpdateTaskDoneInDOM(container, task, repeatChanged = false) {
         const root = container instanceof Element ? container : null;
         const taskLike = (task && typeof task === 'object') ? task : null;
         if (!(root instanceof Element) || !taskLike) return false;
@@ -8052,6 +8067,7 @@ return false;
             } catch (e) {}
         }
         const effectiveTask = projectedTask || taskLike;
+        if (repeatChanged) __tmSyncTaskRepeatIconInDOM(root, effectiveTask);
         const taskDone = __tmIsTaskClosedForDisplay(effectiveTask);
         const taskCanceled = typeof __tmIsTaskCanceled === 'function' && __tmIsTaskCanceled(effectiveTask);
         let touched = false;
@@ -8068,10 +8084,16 @@ return false;
             if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(effectiveTask)) {
                 const checkinDate = __tmNormalizeDateOnly(new Date());
                 checkbox.checked = taskCanceled || __tmIsTaskCheckinChecked(effectiveTask, checkinDate);
-                checkbox.disabled = false;
-                checkbox.title = __tmGetTaskCheckinTodayHint(effectiveTask);
+                if (!checkbox.title || checkbox.hasAttribute('data-tm-checkin-hint')) {
+                    checkbox.title = __tmGetTaskCheckinTodayHint(effectiveTask);
+                    checkbox.setAttribute('data-tm-checkin-hint', '1');
+                }
             } else {
                 checkbox.checked = taskDone;
+                if (repeatChanged && checkbox.hasAttribute('data-tm-checkin-hint')) {
+                    checkbox.removeAttribute('data-tm-checkin-hint');
+                    checkbox.removeAttribute('title');
+                }
             }
             touched = true;
         }
@@ -8414,6 +8436,15 @@ return false;
     }
 
     const __tmViewControllers = {
+        // Clearing a rule can change the displayed date without writing either date field.
+        hasRepeatPatch(patch) {
+            return 'repeatRule' in patch || 'repeatState' in patch || 'repeat_rule' in patch || 'repeat_state' in patch;
+        },
+        hasTimePatch(patch) {
+            return ['startDate', 'completionTime', 'taskCompleteAt', 'duration', 'tomatoEstimateCount',
+                'tomatoCount', 'tomatoMinutes', 'tomatoHours', 'customTime', 'done']
+                .some(key => Object.prototype.hasOwnProperty.call(patch, key));
+        },
         list: {
             findRow(taskId) {
                 const tid = String(taskId || '').trim();
@@ -8425,15 +8456,12 @@ return false;
                 const task = globalThis.__tmTaskStore?.getProjected?.(taskId)
                     || __tmTaskStateKernel.getTask(taskId);
                 if (!(row instanceof HTMLElement) || !task) return false;
+                const repeatChanged = __tmViewControllers.hasRepeatPatch(patch);
                 let touched = false;
                 if (Object.prototype.hasOwnProperty.call(patch, 'content')) touched = !!__tmUpdateTaskContentInDOM(row, task) || touched;
-                if (Object.prototype.hasOwnProperty.call(patch, 'done')) {
-                    touched = !!__tmUpdateTaskDoneInDOM(row, task) || touched;
+                if (repeatChanged || 'done' in patch || 'customStatus' in patch) {
+                    touched = !!__tmUpdateTaskDoneInDOM(row, task, repeatChanged) || touched;
                     touched = !!__tmUpdateTaskStatusTagInDOM(row, task) || touched;
-                }
-                if (Object.prototype.hasOwnProperty.call(patch, 'customStatus')) {
-                    touched = !!__tmUpdateTaskStatusTagInDOM(row, task) || touched;
-                    touched = !!__tmUpdateTaskDoneInDOM(row, task) || touched;
                 }
                 if (Object.prototype.hasOwnProperty.call(patch, 'priority')) touched = !!__tmUpdateTaskPriorityInDOM(row, task) || touched;
                 if (__tmDoesPatchAffectPriorityScore(patch)) touched = !!__tmUpdateTaskScoreInDOM(row, task) || touched;
@@ -8441,16 +8469,7 @@ return false;
                 if (Object.prototype.hasOwnProperty.call(patch, 'remark')) touched = !!__tmUpdateTaskRemarkInDOM(row, task) || touched;
                 if (Object.prototype.hasOwnProperty.call(patch, 'attachments')) touched = !!__tmUpdateTaskAttachmentsInDOM(row, task) || touched;
                 if (Object.prototype.hasOwnProperty.call(patch, 'customFieldValues')) touched = !!__tmUpdateTaskCustomFieldsInDOM(row, task, patch) || touched;
-                if (Object.prototype.hasOwnProperty.call(patch, 'startDate')
-                    || Object.prototype.hasOwnProperty.call(patch, 'completionTime')
-                    || Object.prototype.hasOwnProperty.call(patch, 'taskCompleteAt')
-                    || Object.prototype.hasOwnProperty.call(patch, 'duration')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoEstimateCount')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoCount')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoMinutes')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoHours')
-                    || Object.prototype.hasOwnProperty.call(patch, 'customTime')
-                    || Object.prototype.hasOwnProperty.call(patch, 'done')) {
+                if (repeatChanged || __tmViewControllers.hasTimePatch(patch)) {
                     touched = !!__tmUpdateListTaskTimeInDOM(taskId, row, task) || touched;
                 }
                 return touched;
@@ -8467,6 +8486,7 @@ return false;
                 const task = globalThis.__tmTaskStore?.getProjected?.(taskId)
                     || __tmTaskStateKernel.getTask(taskId);
                 if (!(item instanceof HTMLElement) || !task) return false;
+                const repeatChanged = __tmViewControllers.hasRepeatPatch(patch);
                 let touched = false;
                 let handled = false;
                 let timePatched = null;
@@ -8474,14 +8494,9 @@ return false;
                     touched = !!__tmUpdateTaskContentInDOM(item, task) || touched;
                     handled = true;
                 }
-                if (Object.prototype.hasOwnProperty.call(patch, 'done')) {
-                    touched = !!__tmUpdateTaskDoneInDOM(item, task) || touched;
+                if (repeatChanged || 'done' in patch || 'customStatus' in patch) {
+                    touched = !!__tmUpdateTaskDoneInDOM(item, task, repeatChanged) || touched;
                     touched = !!__tmUpdateTaskStatusTagInDOM(item, task) || touched;
-                    handled = true;
-                }
-                if (Object.prototype.hasOwnProperty.call(patch, 'customStatus')) {
-                    touched = !!__tmUpdateTaskStatusTagInDOM(item, task) || touched;
-                    touched = !!__tmUpdateTaskDoneInDOM(item, task) || touched;
                     handled = true;
                 }
                 if (Object.prototype.hasOwnProperty.call(patch, 'priority')) {
@@ -8504,16 +8519,7 @@ return false;
                     touched = !!__tmUpdateTaskCustomFieldsInDOM(item, task, patch) || touched;
                     handled = true;
                 }
-                if (Object.prototype.hasOwnProperty.call(patch, 'startDate')
-                    || Object.prototype.hasOwnProperty.call(patch, 'completionTime')
-                    || Object.prototype.hasOwnProperty.call(patch, 'taskCompleteAt')
-                    || Object.prototype.hasOwnProperty.call(patch, 'duration')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoEstimateCount')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoCount')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoMinutes')
-                    || Object.prototype.hasOwnProperty.call(patch, 'tomatoHours')
-                    || Object.prototype.hasOwnProperty.call(patch, 'customTime')
-                    || Object.prototype.hasOwnProperty.call(patch, 'done')) {
+                if (repeatChanged || __tmViewControllers.hasTimePatch(patch)) {
                     timePatched = !!__tmUpdateChecklistTaskTimeInDOM(taskId, item, task);
                     touched = timePatched || touched;
                     handled = true;
@@ -8544,6 +8550,7 @@ return false;
                     || __tmTaskStateKernel.getTask(tid);
                 if (!tid || !task || !(state.modal instanceof Element)) return false;
                 if (String(state.viewMode || '').trim() !== 'timeline') return false;
+                const repeatChanged = __tmViewControllers.hasRepeatPatch(patch);
                 let touched = false;
                 const row = state.modal.querySelector(`#tmTimelineLeftTable tbody tr[data-id="${CSS.escape(tid)}"]`);
                 if (row instanceof HTMLElement) {
@@ -8553,9 +8560,8 @@ return false;
                     if (Object.prototype.hasOwnProperty.call(patch, 'content')) {
                         touched = !!__tmUpdateTaskContentInDOM(row, task) || touched;
                     }
-                    if (Object.prototype.hasOwnProperty.call(patch, 'done')
-                        || Object.prototype.hasOwnProperty.call(patch, 'customStatus')) {
-                        touched = !!__tmUpdateTaskDoneInDOM(row, task) || touched;
+                    if (repeatChanged || 'done' in patch || 'customStatus' in patch) {
+                        touched = !!__tmUpdateTaskDoneInDOM(row, task, repeatChanged) || touched;
                         touched = !!__tmUpdateTaskStatusTagInDOM(row, task) || touched;
                     }
                     if (Object.prototype.hasOwnProperty.call(patch, 'priority')) {
@@ -8564,16 +8570,7 @@ return false;
                     if (Object.prototype.hasOwnProperty.call(patch, 'pinned')) touched = !!__tmUpdateTaskPinnedInDOM(row, task) || touched;
                     if (Object.prototype.hasOwnProperty.call(patch, 'remark')) touched = !!__tmUpdateTaskRemarkInDOM(row, task) || touched;
                     if (Object.prototype.hasOwnProperty.call(patch, 'attachments')) touched = !!__tmUpdateTaskAttachmentsInDOM(row, task) || touched;
-                    if (Object.prototype.hasOwnProperty.call(patch, 'startDate')
-                        || Object.prototype.hasOwnProperty.call(patch, 'completionTime')
-                        || Object.prototype.hasOwnProperty.call(patch, 'taskCompleteAt')
-                        || Object.prototype.hasOwnProperty.call(patch, 'duration')
-                        || Object.prototype.hasOwnProperty.call(patch, 'tomatoEstimateCount')
-                        || Object.prototype.hasOwnProperty.call(patch, 'tomatoCount')
-                        || Object.prototype.hasOwnProperty.call(patch, 'tomatoMinutes')
-                        || Object.prototype.hasOwnProperty.call(patch, 'tomatoHours')
-                        || Object.prototype.hasOwnProperty.call(patch, 'customTime')
-                        || Object.prototype.hasOwnProperty.call(patch, 'done')) {
+                    if (repeatChanged || __tmViewControllers.hasTimePatch(patch)) {
                         touched = !!__tmUpdateListTaskTimeInDOM(tid, row, task) || touched;
                     }
                     if (Object.prototype.hasOwnProperty.call(patch, 'startDate')
@@ -8599,16 +8596,16 @@ return false;
                     || __tmTaskStateKernel.getTask(tid);
                 const cards = this.findCards(tid);
                 if (!cards.length || !task) return false;
+                const repeatChanged = __tmViewControllers.hasRepeatPatch(patch);
                 let touched = false;
                 cards.forEach((card) => {
                     if (Object.prototype.hasOwnProperty.call(patch, 'content')) {
                         touched = !!__tmUpdateTaskContentInDOM(card, task) || touched;
                     }
-                    if (Object.prototype.hasOwnProperty.call(patch, 'done')
-                        || Object.prototype.hasOwnProperty.call(patch, 'customStatus')) {
-                        touched = !!__tmUpdateTaskDoneInDOM(card, task) || touched;
+                    if (repeatChanged || 'done' in patch || 'customStatus' in patch) {
+                        touched = !!__tmUpdateTaskDoneInDOM(card, task, repeatChanged) || touched;
                     }
-                    if (__tmDoesPatchAffectTaskCardMetaChips(patch)) {
+                    if (repeatChanged || __tmDoesPatchAffectTaskCardMetaChips(patch)) {
                         touched = !!__tmSyncTaskCardMetaChipsInDOM(card, task, 'kanban') || touched;
                     }
                     if (Object.prototype.hasOwnProperty.call(patch, 'customFieldValues')) {
@@ -8644,22 +8641,23 @@ return false;
                 const task = globalThis.__tmTaskStore?.getProjected?.(tid)
                     || __tmTaskStateKernel.getTask(tid);
                 if (!tid || !task || !(state.modal instanceof Element)) return false;
+                const repeatChanged = __tmViewControllers.hasRepeatPatch(patch);
                 let touched = false;
                 const nodes = state.modal.querySelectorAll(
                     `.tm-whiteboard-stream-task-head[data-task-id="${CSS.escape(tid)}"],` +
                     `.tm-whiteboard-stream-task-node[data-task-id="${CSS.escape(tid)}"],` +
-                    `.tm-whiteboard-node[data-task-id="${CSS.escape(tid)}"]`
+                    `.tm-whiteboard-node[data-task-id="${CSS.escape(tid)}"]` +
+                    (repeatChanged ? `,.tm-whiteboard-pool-item[data-task-id="${CSS.escape(tid)}"]` : '')
                 );
                 nodes.forEach((node) => {
                     if (!(node instanceof HTMLElement)) return;
                     if (Object.prototype.hasOwnProperty.call(patch, 'content')) {
                         touched = !!__tmUpdateTaskContentInDOM(node, task) || touched;
                     }
-                    if (Object.prototype.hasOwnProperty.call(patch, 'done')
-                        || Object.prototype.hasOwnProperty.call(patch, 'customStatus')) {
-                        touched = !!__tmUpdateTaskDoneInDOM(node, task) || touched;
+                    if (repeatChanged || 'done' in patch || 'customStatus' in patch) {
+                        touched = !!__tmUpdateTaskDoneInDOM(node, task, repeatChanged) || touched;
                     }
-                    if (__tmDoesPatchAffectTaskCardMetaChips(patch)) {
+                    if (repeatChanged || __tmDoesPatchAffectTaskCardMetaChips(patch)) {
                         touched = !!__tmSyncTaskCardMetaChipsInDOM(node, task, 'whiteboard') || touched;
                     }
                     if (Object.prototype.hasOwnProperty.call(patch, 'customFieldValues')) {
@@ -8842,7 +8840,10 @@ refreshed = checklistPatched || refreshed;
             }
         }
         if (viewMode === 'timeline' && hasControllerPatch) refreshed = !!__tmViewControllers.timeline.patchTask(tid, controllerPatch) || refreshed;
-        if ((viewMode === 'kanban' || viewMode === 'comboBoard') && hasControllerPatch) refreshed = !!__tmViewControllers.kanban.patchTask(tid, controllerPatch) || refreshed;
+        if ((viewMode === 'kanban' || viewMode === 'comboBoard') && hasControllerPatch) {
+            const cardPatched = __tmViewControllers.kanban.patchTask(tid, controllerPatch);
+            refreshed = !!cardPatched || refreshed;
+        }
         if (viewMode === 'whiteboard' && hasControllerPatch) refreshed = !!__tmViewControllers.whiteboard.patchTask(tid, controllerPatch) || refreshed;
         const fastProjectionApplied = !projectionManaged && needsProjectionRefresh && (
             (viewMode === 'checklist'
@@ -9286,6 +9287,7 @@ return false;
                     docId: String(task?.root_id || task?.docId || '').trim(),
                     source: String(opts.reason || 'change-feed-attr').trim() || 'change-feed-attr',
                     patch: { ...patch },
+                    data: { presentation: { allowMountedInactive: opts.reason === 'quickbar-attr-update' } },
                 });
             } catch (e) {}
             return true;
@@ -9514,7 +9516,7 @@ return false;
         } catch (e) {}
     }
 
-    window.tmEditTaskCompleteAt = function(id, anchorEl) {
+    window.tmEditTaskCompleteAt = function(id, anchorEl, options = {}) {
         const tid = String(id || '').trim();
         if (!tid) return;
         const task = __tmTaskStateKernel.getTask(tid)
@@ -9590,6 +9592,7 @@ return false;
                         taskCompleteAt: nextValue,
                     }, {
                         source: 'inline-task-complete-at',
+                        allowMountedInactive: options?.allowMountedInactive === true,
                         label: __tmT("kernel.completionTime"),
                         background: true,
                         wait: false,
@@ -10484,7 +10487,7 @@ return false;
         });
     };
 
-    window.tmEditFocusSummaryInline = function(id, el) {
+    window.tmEditFocusSummaryInline = function(id, el, options = {}) {
         const tid = String(id || '').trim();
         const task = __tmTaskStateKernel.getTask(tid);
         if (!task || !(el instanceof HTMLElement)) return;
@@ -10501,6 +10504,7 @@ return false;
                 if (typeof patchTask !== 'function') throw new Error(__tmT("task.taskWriteQueueIsNotReadyPatchtask"));
                 return patchTask(tid, nextPatch, {
                     source: 'inline-focus-summary-editor',
+                    allowMountedInactive: options?.allowMountedInactive === true,
                     label: __tmT("quickbar.durationPomodoro"),
                 });
             };

@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('./i18n-vm-fixture');
 
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const PLUGIN_NAME = 'siyuan-plugin-task-horizon';
 const FULLSCREEN_TAB_TYPE = `sidebar-${PLUGIN_NAME}::task-horizon-fullscreen-tab`;

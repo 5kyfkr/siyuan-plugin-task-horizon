@@ -6,6 +6,30 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.0
+
+**Recurring tasks**
+
+- With **Keep recurring tasks checked in notes after completion** on, the checkbox clears immediately if the next occurrence is due today or overdue. You can catch up one occurrence at a time.
+- Turning the setting off clears held checkmarks as tasks load and preserves completion history.
+
+**Calendar**
+
+- Fix **Hide scheduled tasks in the all-day area** sometimes leaving a task visible after you add or move a schedule. Removing the last schedule brings the task back.
+
+**Kanban and board sets**
+
+- Large boards load visible columns first. Switching document groups no longer carries over the previous group's scroll position.
+
+**Loading and sync**
+
+- Reduce repeated reads and writes when opening the workspace, switching document groups, and editing fields in the Quickbar.
+- Quickbar edits to Pomodoro counts now use the attribute names you configured.
+- After you check or uncheck a task in a note, the task view reflects the change when you switch back.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.6.9
 
 **Calendar**
@@ -15,9 +39,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Quickbar**
 
 - Fix always-visible task labels being hidden in documents.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.8
 

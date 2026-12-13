@@ -43,7 +43,10 @@ assert.match(loaderRuntime, /const isSwitchDocGroupLoad =[\s\S]*?'legacy-switch-
 const renderWrapper = segment(loadSelected, 'const renderLoadedState = () => {', 'const isSnapshotCacheVerifyLoad');
 const boardFinalize = loadSelected.slice(loadSelected.lastIndexOf('        } finally {'));
 assert.equal((renderWrapper.match(/\brender\(\)/g) || []).length, 1, 'the source-aware render wrapper must own the normal full render');
-assert.match(boardFinalize, /stillLoading && !skipRender && getCurrentViewMode\(''\) === 'comboBoard'[\s\S]*?requestAnimationFrame\(\(\) => \{\s*if \(isTokenCurrent\(\) && !state\.__tmCustomBoardLoading\) render\(\)/, 'board-set final rendering must be limited to the current completed board load');
+assert.match(loadSelected, /const ownsBoardShell = \(\) => customBoardLoad && state\.__tmCustomBoardLoading === true[\s\S]*?=== token && isTokenCurrent\(\)/, 'only the active foreground board load may finish its shell');
+assert.match(renderWrapper, /finishBoardProjection\(\)[\s\S]*?!forceShellRender && !isSwitchDocGroupLoad[\s\S]*?__tmRerenderCurrentViewInPlace/, 'a board patch cannot bypass a group shell and calendar dock transfer');
+assert.match(boardFinalize, /if \(ownsBoardShell\(\)\)/, 'only the current load may clear its unfinished shell');
+assert.doesNotMatch(boardFinalize, /requestAnimationFrame|__tmBuildCustomBoardProjection/, 'a completed board must not be rebuilt or painted a second time');
 assert.doesNotMatch(loadSelected.replace(renderWrapper, '').replace(boardFinalize, ''), /\brender\(\)/, 'other document loading paths must use the source-aware render wrapper');
 assert.match(legacySwitch, /source: 'legacy-switch-doc-group'[\s\S]*?await savePromise;[\s\S]*?__tmRenderPreservingCalendarSideDock\(\)/, 'legacy group switching must preserve the calendar dock on its final render');
 
