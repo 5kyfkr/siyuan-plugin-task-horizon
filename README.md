@@ -6,6 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.2
+
+**Task filters**
+
+- Filters with multiple conditions run faster across views, including rules that mix AND and OR.
+
+**Board sets**
+
+- Columns that share the same documents and completion settings now check task and parent completion only once per refresh. Each column keeps its own filters and sort order.
+
+**Switching document groups**
+
+- Switching groups stops the previous group from requesting more batches or loading additional fields.
+- Fixed an issue where switching back to a group could show only some tasks or none at all. Interrupted reads now leave the last complete result intact.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.1
 
 **Calendar · DingTalk CalDAV**
@@ -14,9 +32,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Use **Check for missed deletions** to review each event by title and time before deleting it from DingTalk.
 - Fix HTTP 400 errors when creating events and edits that failed to appear in DingTalk. **DingTalk compatibility mode** is on by default and recreates personal, non-recurring events to apply edits. Details added only in DingTalk may be lost.
 - Incremental uploads skip unchanged events. If DingTalk temporarily cannot find an event marked for deletion, Task Horizon retries once in the background after 75 seconds.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.0
 

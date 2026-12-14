@@ -161,6 +161,18 @@
         }
     }
 
+    // Cancellation belongs to the consumer. A later visit to the same group cannot resume this read.
+    function __tmCreateTaskQueryGuard(options) {
+        if (typeof options?.isCurrent !== 'function') return () => true;
+        let current = true;
+        return () => {
+            if (current) {
+                try { current = options.isCurrent() !== false; } catch (e) { current = false; }
+            }
+            return current;
+        };
+    }
+
     const API = {
         // ... 原有的API方法保持不变 ...
         async call(url, body) {
@@ -1219,6 +1231,9 @@
         async getTasksByDocument(docId, limit = 500, options = null) {
             const did = String(docId || '').trim();
             if (!/^[0-9]+-[a-zA-Z0-9]+$/.test(did)) return { tasks: [], queryTime: 0 };
+            const isReadCurrent = __tmCreateTaskQueryGuard(options);
+            const staleResult = (queryTime = 0) => ({ tasks: [], queryTime, stale: true });
+            if (!isReadCurrent()) return staleResult();
             const lim0 = Number(limit);
             const lim = Number.isFinite(lim0) ? Math.max(1, Math.min(__TM_TASK_INDEX_QUERY_LIMIT, Math.round(lim0))) : __TM_TASK_INDEX_QUERY_LIMIT;
             const ignoreExcludeCompleted = !!(options && options.ignoreExcludeCompleted === true);
@@ -1393,27 +1408,33 @@
 
             const startTime = Date.now();
             const res = await this.call('/api/query/sql', { stmt: sql });
-            let queryTime = Date.now() - startTime;
+            const queryTime = Date.now() - startTime;
+            if (!isReadCurrent()) return staleResult(queryTime);
             if (res.code !== 0) {
                 console.error(`[查询] 文档 ${did.slice(0, 8)} 查询失败:`, res.msg);
                 if (res.readFailure) throw Object.assign(new Error(res.msg || __tmT("task.failedToReadTheDocument")), { readFailure: true });
-                return { tasks: [], queryTime };
+                return { tasks: [], queryTime, readFailure: true, msg: res.msg };
             }
             const tasks = __tmDedupeTaskQueryRowsById(Array.isArray(res.data) ? res.data : []).map((row) => ({ ...row }));
             if (skipDocJoin || legacyCompat) {
                 const docInfoMap = await __tmBuildDocQueryInfoMapWithFallback([did]);
                 __tmApplyDocQueryInfoToTasks(tasks, docInfoMap);
             }
+            if (!isReadCurrent()) return staleResult(queryTime);
+            const readState = {};
             let customFieldReadMeta = null;
             const shouldLoadCustomFieldAttrs = !Array.isArray(customFieldIds) || customFieldIds.length > 0;
             try {
                 await __tmApplyTaskAttrHostOverrides(tasks, {
                     onlyAttachmentAttrs: !legacyCompat,
+                    readState, isCurrent: isReadCurrent,
                 });
             } catch (e) {}
+            if (readState.cancelled || !isReadCurrent()) return staleResult(queryTime);
             if (shouldLoadCustomFieldAttrs) {
-                try { customFieldReadMeta = await __tmAttachCustomFieldAttrsToTasks(tasks, { fieldIds: customFieldIds, forceFresh }); } catch (e) { customFieldReadMeta = null; }
+                try { customFieldReadMeta = await __tmAttachCustomFieldAttrsToTasks(tasks, { fieldIds: customFieldIds, forceFresh, isCurrent: isReadCurrent }); } catch (e) { customFieldReadMeta = null; }
             }
+            if (customFieldReadMeta?.cancelled || !isReadCurrent()) return staleResult(queryTime);
             const filteredTasks = doneOnly
                 ? tasks.filter((task) => {
                     try {
@@ -1450,11 +1471,7 @@
             const forceFresh = !!(options && options.forceFresh === true);
             const skipParentTaskJoin = !!(options && options.skipParentTaskJoin === true);
             const skipDocJoin = !!(options && options.skipDocJoin === true);
-            const isReadCurrent = typeof options?.isCurrent === 'function'
-                ? () => {
-                    try { return options.isCurrent() !== false; } catch (e) { return false; }
-                }
-                : () => true;
+            const isReadCurrent = __tmCreateTaskQueryGuard(options);
             const staleResult = (queryTime) => ({
                 tasks: [],
                 queryTime,
@@ -1462,6 +1479,15 @@
                 totalLimit,
                 stale: true,
             });
+            if (!isReadCurrent()) return staleResult(0);
+            // A cancelled part is never an empty document. Only complete aggregates may enter the cache.
+            const acceptPart = (part) => {
+                if (!isReadCurrent() || part?.stale || part?.cancelled) return false;
+                if (part?.readFailure || !Array.isArray(part?.tasks)) {
+                    throw Object.assign(new Error(part?.msg || __tmT("task.batchReadFailed")), { readFailure: true });
+                }
+                return true;
+            };
             const customFieldIds = Array.isArray(options?.customFieldIds) ? options.customFieldIds : null;
             const customFieldIdsKey = Array.isArray(customFieldIds)
                 ? customFieldIds.map((id) => String(id || '').trim()).filter(Boolean).sort().join(',') || '__none__'
@@ -1497,25 +1523,24 @@
                 const limitReachedDocIdSet = new Set();
                 let customFieldRequestedFieldCount = 0;
                 for (const docId of safeDocIds) {
-                    try {
-                        const docRes = await this.getTasksByDocument(docId, perDocLimit, {
-                            ...(options && typeof options === 'object' ? options : {}),
-                            fullTree: true,
-                            disableLegacyPerDocQuery: true,
-                        });
-                        tasks.push(...(Array.isArray(docRes?.tasks) ? docRes.tasks : []));
-                        customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(docRes?.customFieldRequestedFieldCount || 0));
-                        (Array.isArray(docRes?.limitReachedDocIds) ? docRes.limitReachedDocIds : []).forEach((docId0) => {
-                            const did = String(docId0 || '').trim();
-                            if (!did || limitReachedDocIdSet.has(did)) return;
-                            limitReachedDocIdSet.add(did);
-                            limitReachedDocIds.push(did);
-                        });
-                    } catch (e) {
-                        if (e?.readFailure) throw e;
-                    }
+                    if (!isReadCurrent()) return staleResult(Date.now() - legacyStart);
+                    const docRes = await this.getTasksByDocument(docId, perDocLimit, {
+                        ...(options && typeof options === 'object' ? options : {}),
+                        fullTree: true,
+                        disableLegacyPerDocQuery: true,
+                    });
+                    if (!acceptPart(docRes)) return staleResult(Date.now() - legacyStart);
+                    tasks.push(...docRes.tasks);
+                    customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(docRes?.customFieldRequestedFieldCount || 0));
+                    (Array.isArray(docRes?.limitReachedDocIds) ? docRes.limitReachedDocIds : []).forEach((docId0) => {
+                        const did = String(docId0 || '').trim();
+                        if (!did || limitReachedDocIdSet.has(did)) return;
+                        limitReachedDocIdSet.add(did);
+                        limitReachedDocIds.push(did);
+                    });
                     try { await new Promise((resolve) => setTimeout(resolve, 0)); } catch (e) {}
                 }
+                if (!isReadCurrent()) return staleResult(Date.now() - legacyStart);
                 const out = {
                     tasks: __tmCloneTaskQueryRows(tasks),
                     queryTime: Date.now() - legacyStart,
@@ -1541,12 +1566,14 @@
                 let customFieldRequestedFieldCount = 0;
                 let cacheHit = 0;
                 for (let i = 0; i < safeDocIds.length; i += docChunkSize) {
+                    if (!isReadCurrent()) return staleResult(Date.now() - chunkedStart);
                     const chunk = safeDocIds.slice(i, i + docChunkSize);
                     const chunkRes = await this.getTasksByDocuments(chunk, perDocLimit, {
                         ...(options && typeof options === 'object' ? options : {}),
                         disableChunkedQuery: true,
                     });
-                    tasks.push(...(Array.isArray(chunkRes?.tasks) ? chunkRes.tasks : []));
+                    if (!acceptPart(chunkRes)) return staleResult(Date.now() - chunkedStart);
+                    tasks.push(...chunkRes.tasks);
                     (Array.isArray(chunkRes?.limitReachedDocIds) ? chunkRes.limitReachedDocIds : []).forEach((docId0) => {
                         const docId = String(docId0 || '').trim();
                         if (!docId || limitReachedDocIdSet.has(docId)) return;
@@ -1706,43 +1733,45 @@
             const startTime = Date.now();
             const res = await this.call('/api/query/sql', { stmt: sql });
             const queryTime = Date.now() - startTime;
+            if (!isReadCurrent()) return staleResult(queryTime);
             if (res.code !== 0) {
                 console.error(`[查询] 批量查询失败:`, res.msg);
                 if (res.readFailure) throw Object.assign(new Error(res.msg || __tmT("task.batchReadFailed")), { readFailure: true });
-                try {
-                    const fallbackStart = Date.now();
-                    const results = await __tmMapReadLimited(safeDocIds, id => this.getTasksByDocument(id, perDocLimit, options));
-                    const tasks = [];
-                    let customFieldRequestedFieldCount = 0;
-                    const limitReachedDocIds = [];
-                    const limitReachedDocIdSet = new Set();
-                    results.forEach(r => tasks.push(...(r?.tasks || [])));
-                    results.forEach((r) => {
-                        (Array.isArray(r?.limitReachedDocIds) ? r.limitReachedDocIds : []).forEach((docId0) => {
-                            const docId = String(docId0 || '').trim();
-                            if (!docId || limitReachedDocIdSet.has(docId)) return;
-                            limitReachedDocIdSet.add(docId);
-                            limitReachedDocIds.push(docId);
-                        });
-                        customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(r?.customFieldRequestedFieldCount || 0));
+                const fallbackStart = Date.now();
+                let cancelled = false;
+                const results = await __tmMapReadLimited(safeDocIds, async id => {
+                    const part = await this.getTasksByDocument(id, perDocLimit, options);
+                    if (!acceptPart(part)) cancelled = true;
+                    return part;
+                }, 3, () => !cancelled && isReadCurrent());
+                if (cancelled || !isReadCurrent()) return staleResult(Date.now() - startTime);
+                const tasks = [];
+                let customFieldRequestedFieldCount = 0;
+                const limitReachedDocIds = [];
+                const limitReachedDocIdSet = new Set();
+                results.forEach(r => tasks.push(...(r?.tasks || [])));
+                results.forEach((r) => {
+                    (Array.isArray(r?.limitReachedDocIds) ? r.limitReachedDocIds : []).forEach((docId0) => {
+                        const docId = String(docId0 || '').trim();
+                        if (!docId || limitReachedDocIdSet.has(docId)) return;
+                        limitReachedDocIdSet.add(docId);
+                        limitReachedDocIds.push(docId);
                     });
-                    const fallbackTime = Date.now() - fallbackStart;
-                    const out = {
-                        tasks: __tmCloneTaskQueryRows(tasks),
-                        queryTime: queryTime + fallbackTime,
-                        queryLimit: perDocLimit,
-                        totalLimit,
-                        limitReachedDocIds,
-                        limitReached: limitReachedDocIds.length > 0 ? 1 : 0,
-                        customFieldRequestedFieldCount,
-                    };
-                    __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
-                    return out;
-                } catch (e) {
-                    throw e;
-                }
+                    customFieldRequestedFieldCount = Math.max(customFieldRequestedFieldCount, Number(r?.customFieldRequestedFieldCount || 0));
+                });
+                const fallbackTime = Date.now() - fallbackStart;
+                const out = {
+                    tasks: __tmCloneTaskQueryRows(tasks),
+                    queryTime: queryTime + fallbackTime,
+                    queryLimit: perDocLimit,
+                    totalLimit,
+                    limitReachedDocIds,
+                    limitReached: limitReachedDocIds.length > 0 ? 1 : 0,
+                    customFieldRequestedFieldCount,
+                };
+                __tmRememberTaskQueryCache(cacheKey, { t: Date.now(), v: __tmCloneTaskQueryResult(out), docIdSet, ttl: cacheTtlMs }, cacheReadToken);
+                return out;
             }
-            if (!isReadCurrent()) return staleResult(queryTime);
             let tasks = __tmDedupeTaskQueryRowsById(Array.isArray(res.data) ? res.data : []).map((row) => ({ ...row }));
             if (skipDocJoin) {
                 const docInfoMap = await __tmBuildDocQueryInfoMapWithFallback(safeDocIds);

@@ -109,6 +109,31 @@ const tomatoFrom = stores.indexOf('function __tmGetDefaultTomatoTimeMinutes(');
 const tomatoTo = stores.indexOf('function __tmGetMeasureFontFromStyle(', tomatoFrom);
 vm.runInContext(stores.slice(tomatoFrom, tomatoTo), context);
 const now = new Date(2026, 9, 15, 12);
+{
+    const evaluated = [];
+    const tracked = Object.create(manager);
+    tracked.evaluateCondition = function (task, runtime, opts) {
+        evaluated.push(task.id + '/' + runtime.field);
+        return manager.evaluateCondition.call(this, task, runtime, opts);
+    };
+    const mixed = { conditions: [
+        { field: 'pinned', operator: '=', value: true },
+        { field: 'priorityScore', operator: '>', value: 0, join: 'and' },
+        { field: 'customField:text', operator: 'is_not_empty', join: 'or' },
+        { field: 'startDate', operator: 'is_not_empty', join: 'and' },
+    ] };
+    const tasks = [
+        { id: 'a', pinned: false, customFieldValues: { text: 'match' }, startDate: '2026-10-15' },
+        { id: 'b', pinned: true, priorityScore: 5, startDate: '' },
+    ];
+    assert.deepEqual(tracked.applyRuleFilter(tasks, mixed, { nowDate: now }), [tasks[0]],
+        'a later OR can restore a match and a later AND can remove one');
+    assert.deepEqual(evaluated, [
+        'a/pinned', 'a/customField:text', 'a/startDate',
+        'b/pinned', 'b/priorityScore', 'b/startDate',
+    ], 'skip only the redundant operand in a left-to-right mixed rule');
+}
+
 function expectMembership(condition, task, patch, before, after) {
     const rule = { conditions: [condition] };
     const matches = () => manager.applyRuleFilter([task], rule, { nowDate: now }).length > 0;

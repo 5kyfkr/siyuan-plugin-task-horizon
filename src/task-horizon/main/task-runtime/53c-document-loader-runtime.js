@@ -1747,7 +1747,18 @@
             if (abortSnapshotCacheVerifyIfContextChanged('after-query-flush', {
                 docCount: Array.isArray(allDocIds) ? allDocIds.length : 0,
             })) return;
+            // The cheap view guard can run in each SQL/attribute batch. Check the full
+            // document revision set at the await boundaries before consuming any rows.
+            const canUseQuery = (result) => {
+                if (!isTokenCurrent()) return false;
+                if (taskStoreReadToken && globalThis.__tmTaskStore?.isReadCurrent?.(taskStoreReadToken) !== true) {
+                    cancelReason = 'task-store-changed-after-query';
+                    return false;
+                }
+                return !result?.stale && !result?.cancelled && !result?.readFailure && Array.isArray(result?.tasks);
+            };
             const querySelectedTasks = () => API.getTasksByDocuments(allDocIds, effectiveQueryLimit, {
+                isCurrent: isTokenCurrent,
                 doneOnly: queryDoneOnly,
                 forceFresh: queryForceFresh,
                 // 首次全量构建直接使用 SQL 解析 parent list -> parent task，
@@ -1757,6 +1768,7 @@
                 customFieldIds: bulkCustomFieldPlan.bulkFieldIds,
             });
             let res = await querySelectedTasks();
+            if (!canUseQuery(res)) return false;
             const editorTaskIdsByDoc = forceSyncFlowRank
                 ? __tmBuildEditorDocumentTaskIdMap(editorOrderSnapshots)
                 : new Map();
@@ -1768,12 +1780,14 @@
             ));
             if (missingInsertedTaskIds.length > 0) {
                 await new Promise((resolve) => setTimeout(resolve, 120));
+                if (!canUseQuery(res)) return false;
                 try { await __tmFlushSqlTransactionsSafe(`load-selected-documents-retry:${sourceLabel}`); } catch (e) {}
+                if (!canUseQuery(res)) return false;
                 allDocIds.forEach((docId) => {
                     try { __tmInvalidateTasksQueryCacheByDocId(docId); } catch (e) {}
                 });
-                if (!isTokenCurrent()) return;
                 res = await querySelectedTasks();
+                if (!canUseQuery(res)) return false;
                 missingInsertedTaskIds = Array.from(new Set(
                     __tmCollectMissingEditorTaskIds(res?.tasks, editorTaskIdsByDoc).concat(expectedInsertedTaskIds.filter((id) =>
                         !(Array.isArray(res?.tasks) ? res.tasks : []).some((task) => String(task?.id || '').trim() === id)))
@@ -1784,14 +1798,6 @@
                 throw new Error(__tmT("task.taskIndexNotSyncedYet", { value1: missingInsertedTaskIds.slice(0, 3).join(',') }));
             }
 
-            if (!isTokenCurrent()) {
-
-                return;
-            }
-            if (taskStoreReadToken && globalThis.__tmTaskStore?.isReadCurrent?.(taskStoreReadToken) !== true) {
-                cancelReason = 'task-store-changed-after-query';
-                return false;
-            }
             if (Array.isArray(res?.tasks)) {
                 res.tasks = globalThis.__tmTaskStore?.mergePendingStructuralRows?.(res.tasks, {
                     docIds: allDocIds,
@@ -1803,6 +1809,7 @@
             })) return;
             try {
                 const countMeta = await ensureTaskCountMapForCacheRestore();
+                if (!canUseQuery(res)) return false;
                 const expectedMap = countMeta?.map instanceof Map ? countMeta.map : null;
                 if (expectedMap && expectedMap.size > 0 && Array.isArray(res.tasks)) {
                     const actualByDoc = new Map();
@@ -1825,23 +1832,23 @@
                         const replacementTasks = [];
                         let replacementQueryTime = 0;
                         for (const docId of underfilledDocIds) {
-                            if (!isTokenCurrent()) {
-
-                                return;
-                            }
+                            if (!isTokenCurrent()) return false;
                             try {
                                 const docRes = await API.getTasksByDocument(docId, __TM_TASK_INDEX_QUERY_LIMIT, {
+                                    isCurrent: isTokenCurrent,
                                     doneOnly: queryDoneOnly,
                                     fullTree: true,
                                     skipParentTaskJoin: false,
                                     skipDocJoin: true,
                                     customFieldIds: bulkCustomFieldPlan.bulkFieldIds,
                                 });
-                                replacementQueryTime += Number(docRes?.queryTime || 0);
-                                replacementTasks.push(...(Array.isArray(docRes?.tasks) ? docRes.tasks : []));
-                            } catch (e) {}
+                                if (!canUseQuery(docRes)) return false;
+                                replacementQueryTime += Number(docRes.queryTime || 0);
+                                replacementTasks.push(...docRes.tasks);
+                            } catch (e) { return false; }
                             try { await new Promise((resolve) => setTimeout(resolve, 0)); } catch (e) {}
                         }
+                        if (!canUseQuery(res)) return false;
                         res.tasks = keptTasks.concat(replacementTasks);
                         res.queryTime = Number(res.queryTime || 0) + replacementQueryTime;
                         res.totalCount = Math.max(Number(res.totalCount || 0) || 0, Array.isArray(res.tasks) ? res.tasks.length : 0);

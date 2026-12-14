@@ -1629,18 +1629,27 @@
             const { index, visibleScopes } = buildTasksByDocIndex(taskPool);
             const orderedDocIds = Array.from(docIds);
             const scopeKey = JSON.stringify(orderedDocIds);
-            const scopeReused = visibleScopes.has(scopeKey);
-            if (!scopeReused) {
+            let scope = visibleScopes.get(scopeKey);
+            if (!scope) {
                 let base = [];
                 docIds.forEach((docId) => base.push(...(index.get(docId) || [])));
                 if (typeof __tmIsInboxHiddenFromAllTab === 'function') {
                     base = base.filter((task) => !__tmIsInboxHiddenFromAllTab(task?.root_id || task?.docId));
                 }
                 const visible = globalThis.__tmProjectVisibility?.filterTasks?.(base);
-                visibleScopes.set(scopeKey, (Array.isArray(visible) ? visible : base).filter(task => !isHiddenByVisibility(task)));
+                scope = {
+                    tasks: (Array.isArray(visible) ? visible : base).filter(task => !isHiddenByVisibility(task)),
+                    byHideDone: new Map(),
+                };
+                visibleScopes.set(scopeKey, scope);
             }
+            // Share only the read-only candidates. Each column still applies its own rule and sort.
             const hideDone = hideDoneForRule(rule);
-            const scopeTasks = visibleScopes.get(scopeKey).filter(task => !isHiddenByCompletion(task, hideDone));
+            let scopeTasks = scope.byHideDone.get(hideDone);
+            if (!scopeTasks) {
+                scopeTasks = scope.tasks.filter(task => !isHiddenByCompletion(task, hideDone));
+                scope.byHideDone.set(hideDone, scopeTasks);
+            }
             const ruleUnavailable = !!board.ruleId && !rule;
             const hasRuleConditions = !!(rule && Array.isArray(rule.conditions) && rule.conditions.length);
             let matched = ruleUnavailable ? [] : scopeTasks;

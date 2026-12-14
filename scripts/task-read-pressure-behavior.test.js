@@ -425,3 +425,138 @@ test('a task read invalidated by SQL completion skips attribute and custom-field
     assert.equal(hostReads, 0);
     assert.equal(customReads, 0);
 });
+
+// Run the batch reader, cache and in-flight wrapper with simulated SQL and attributes.
+function queryHarness(count) {
+    const { context, api } = harness();
+    const ids = Array.from({ length: count }, (_, i) => `20261214000000-${String(i).padStart(7, '0')}`);
+    Object.assign(context, {
+        console: { ...console, error() {} }, structuredClone,
+        __TM_TASK_INDEX_QUERY_LIMIT: 20000, __TM_SQL_MAX_TOTAL_LIMIT: 500000,
+        __tmTaskReadInFlight: new Map(), __tmShouldReadRepeatAttrsInline: () => false,
+        __tmGetTaskInlineAttrSpecs: () => [], __tmGetCustomFieldDefs: () => [],
+        __tmBuildTaskInlineAttrAggregateSql: () => '', __tmBuildTaskInlineAttrNamesSql: () => "'custom-priority'",
+        __tmDedupeTaskQueryRowsById: rows => rows, __tmApplyTaskAttrHostOverrides: async () => {},
+        __tmBuildDocQueryInfoMapWithFallback: async () => new Map(), __tmApplyDocQueryInfoToTasks() {},
+    });
+    vm.runInContext(stores.slice(stores.indexOf('const __TM_TASK_QUERY_CACHE_MAX_ENTRIES'), stores.indexOf('    const __tmDocExpandCache'))
+        + stores.slice(stores.indexOf('    function __tmCloneTaskQueryRows('), stores.indexOf('    function __tmBuildDocQueryInfoMap('))
+        + `Object.assign(API, {${method('getTasksByDocument')}${method('getTasksByDocuments')}});`
+        + apiSource.slice(apiSource.indexOf('    function __tmTaskReadSettingsSignature('), apiSource.indexOf('    globalThis.__tmGetTaskTitlePresentation')), context);
+    const calls = [];
+    api.call = async (url, { stmt }) => {
+        assert.equal(url, '/api/query/sql');
+        const batch = ids.filter(id => stmt.includes(`'${id}'`));
+        calls.push(batch);
+        return { code: 0, data: batch.map(id => ({ id, root_id: id })) };
+    };
+    const load = options => api.getTasksByDocuments(ids, 20000, { customFieldIds: [], ...options });
+    return { api, ids, calls, load, context };
+}
+
+test('cancelling the first, middle or final SQL batch cannot cache a partial document scope', async () => {
+    for (const [count, cancelAt] of [[24, 1], [25, 1], [49, 2], [49, 3], [287, 1]]) {
+        const { load, ids, calls } = queryHarness(count);
+        const result = await load({ isCurrent: () => calls.length < cancelAt });
+        assert.equal(result.stale, true, `${count} docs, batch ${cancelAt}`);
+        assert.equal(result.tasks.length, 0);
+        assert.equal(calls.length, cancelAt, 'no further SQL after cancellation');
+        const next = await load();
+        assert.deepEqual(Array.from(next.tasks, task => task.id), ids, 'reopening must recover the entire scope in order');
+        assert.equal(calls.length, Math.ceil(count / 24) + 1, 'completed chunks remain reusable');
+    }
+});
+
+test('A to B to A: an older forced read returning last cannot replace a complete newer result', async () => {
+    const { load, ids, api, calls } = queryHarness(49);
+    const oldSql = api.call, started = deferred(), finish = deferred();
+    let generation = 1;
+    api.call = async (...args) => {
+        const reply = await oldSql(...args);
+        if (calls.length === 2) { started.resolve(); await finish.promise; }
+        return reply;
+    };
+    const old = load({ forceFresh: true, isCurrent: () => generation === 1 });
+    await started.promise;
+    generation++;
+    const fresh = await load({ forceFresh: true, isCurrent: () => generation === 2 });
+    assert.equal(fresh.tasks.length, ids.length);
+    finish.resolve();
+    assert.equal((await old).stale, true);
+    assert.equal((await load({ isCurrent: () => false })).stale, true, 'stale consumers cannot accept a cache hit');
+    const cached = await load();
+    assert.equal(cached.cacheHit, 1);
+    assert.deepEqual(Array.from(cached.tasks, task => task.id), ids);
+    assert.equal(calls.length, 5);
+});
+
+test('cancelled attribute reads propagate even when the view stays current, while empty success remains cacheable', async () => {
+    const { load, api, calls, context } = queryHarness(25);
+    context.__tmApplyTaskAttrHostOverrides = async (tasks, opts) => { opts.readState.cancelled = true; };
+    assert.equal((await load()).stale, true);
+    assert.equal(calls.length, 1);
+    context.__tmApplyTaskAttrHostOverrides = async () => {};
+    api.call = async () => ({ code: 0, data: [] });
+    assert.equal((await load()).tasks.length, 0);
+    assert.equal((await load()).cacheHit, 1);
+});
+
+test('legacy and bounded SQL fallbacks stop dispatch and reject partial reads on cancellation', async () => {
+    for (const legacy of [true, false]) {
+        const { api, load, context } = queryHarness(10);
+        context.SettingsStore.data.legacyWin7CompatMode = legacy;
+        let singles = 0, current = true;
+        api.call = async (url, { stmt }) => {
+            if (stmt.includes('WITH parent_counts')) return { code: -1, msg: 'unsupported' };
+            singles++;
+            await Promise.resolve();
+            current = false;
+            return { code: 0, data: [] };
+        };
+        assert.equal((await load({ isCurrent: () => current })).stale, true);
+        assert.equal(singles, legacy ? 1 : 3);
+        api.call = async () => ({ code: -1, msg: 'unavailable' });
+        await assert.rejects(load(), { readFailure: true }, 'a failed fallback must not become empty success');
+        api.call = async () => ({ code: 0, data: [{ id: 'ok' }] });
+        assert.ok((await load()).tasks.length > 0);
+    }
+});
+
+test('document loader discards superseded batches, insertion retries and incomplete repairs before projection', async () => {
+    const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
+    const from = loader.indexOf('            const queryDoneOnly = false;');
+    const to = loader.indexOf('            const limitReachedDocIds = Array.isArray(res?.limitReachedDocIds)', from);
+    assert.ok(from >= 0 && to > from);
+    const query = new vm.Script('(async () => { let cancelReason;\n' + loader.slice(from, to) + '\nreturn res.tasks; })()');
+    for (const stage of ['batch', 'retry', 'repair', 'repair-failed', 'complete']) {
+        const { api, context, ids, calls } = queryHarness(49);
+        let current = true, invalidations = 0, repairs = 0;
+        const sql = api.call;
+        api.call = async (...args) => {
+            const reply = await sql(...args);
+            if (stage === 'batch') current = false;
+            return reply;
+        };
+        api.getTasksByDocument = async (docId, limit, opts) => {
+            repairs++;
+            if (stage === 'repair') current = false;
+            return { tasks: [{ id: docId }, { id: 'extra' }], stale: !opts.isCurrent(), readFailure: stage === 'repair-failed' };
+        };
+        Object.assign(context, {
+            allDocIds: ids, sourceLabel: 'switch-doc-group', effectiveQueryLimit: 20000, queryForceFresh: false,
+            bulkCustomFieldPlan: { bulkFieldIds: [] }, forceSyncFlowRank: false, insertedBlockIds: [], deletedBlockIds: [],
+            isTokenCurrent: () => current, abortSnapshotCacheVerifyIfContextChanged: () => false,
+            __tmFlushSqlTransactionsSafe: async label => { if (stage === 'retry' && label.includes('retry')) current = false; },
+            __tmCollectMissingEditorTaskIds: () => stage === 'retry' ? ['not-yet-indexed'] : [],
+            __tmInvalidateTasksQueryCacheByDocId: () => { invalidations++; },
+            __tmFilterDeletedTaskRowsForDocumentRefresh: rows => rows,
+            ensureTaskCountMapForCacheRestore: async () => ({ map: new Map([[ids[0], 2]]) }),
+        });
+        const rows = await query.runInContext(context);
+        assert.equal(calls.length, stage === 'batch' ? 1 : 3, stage);
+        assert.equal(invalidations, 0, 'an obsolete retry cannot invalidate fresh cache entries');
+        assert.equal(repairs, stage === 'batch' || stage === 'retry' ? 0 : 1, stage);
+        if (stage === 'complete') assert.equal(rows.length, 50);
+        else assert.equal(rows, false, stage);
+    }
+});

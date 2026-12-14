@@ -692,7 +692,11 @@ context.SettingsStore.data.customBoardSets = [];
         applyRuleSort: (tasks) => tasks,
     };
     context.__tmProjectVisibility = { filterTasks: (tasks) => tasks, isTaskHidden: () => false };
-    context.__tmIsTaskCompletedForProjection = () => false;
+    let unrelatedCompletionChecks = 0;
+    context.__tmIsTaskCompletedForProjection = task => {
+        if (task === unrelatedTask) unrelatedCompletionChecks++;
+        return task.done;
+    };
     context.__tmIsTaskCanceled = () => false;
     context.__tmIsInboxHiddenFromAllTab = () => false;
     context.__tmGetNormalizedRuleSorts = (rule) => rule?.sort || [];
@@ -710,14 +714,33 @@ context.SettingsStore.data.customBoardSets = [];
     let scopeFilters = 0, emptySorts = 0;
     context.__tmProjectVisibility.filterTasks = tasks => { scopeFilters++; return tasks; };
     context.RuleManager.applyRuleSort = tasks => { emptySorts++; return tasks; };
+    unrelatedCompletionChecks = 0;
     const shared = vm.runInContext('__tmBuildCustomBoardProjection()', context);
     assert.equal(scopeFilters, 1, 'equal ordered scopes share project visibility within one pass');
+    assert.equal(unrelatedCompletionChecks, 1, 'equal scopes and completion policies share one completion pass');
     assert.equal(shared[1].tasks.length, 0);
     assert.equal(emptySorts, 0, 'empty matches need neither tree traversal nor sibling sorts');
     context.state.__tmCustomBoardSourceDocIdsByBoard.empty = ['doc-b', 'doc-a1'];
     context.state.__tmCustomBoardSourceDocIdsByBoard['board-projection'] = ['doc-a1', 'doc-b'];
     vm.runInContext('__tmBuildCustomBoardProjection()', context);
     assert.equal(scopeFilters, 3, 'different document order and later passes do not reuse the previous result');
+    assert.equal(unrelatedCompletionChecks, 3, 'reordered scopes must each recheck completion');
+
+    const currentBoards = context.SettingsStore.data.customBoardSets[0].boards;
+    currentBoards.push({ ...currentBoards[0], id: 'done', ruleId: 'rule-done' });
+    context.state.__tmCustomBoardSourceDocIdsByBoard.done = ['doc-a1', 'doc-b'];
+    context.state.filterRules.push({ id: 'rule-done', conditions: [{ field: 'done', operator: '=', value: true }] });
+    const columnIds = () => Array.from(vm.runInContext('__tmBuildCustomBoardProjection()', context),
+        column => Array.from(column.tasks, task => task.id));
+    rootTask.done = true;
+    assert.deepEqual(columnIds(), [[], [], ['root-task']],
+        'a completed parent hides its matching child only in columns hiding completed tasks');
+    rootTask.done = false;
+    assert.deepEqual(columnIds(), [['root-task', 'matching-child'], [], []],
+        'undo on the same task object must refresh every column on the next pass');
+    context.SettingsStore.data.customBoardSets[0].boards.pop();
+    context.state.filterRules.pop();
+    delete context.state.__tmCustomBoardSourceDocIdsByBoard.done;
     let fingerprints = 0;
     context.__tmBuildTaskProjectionDataSignature = tasks => { fingerprints++; return JSON.stringify(tasks.map(t => t.id)); };
     const remember = () => {

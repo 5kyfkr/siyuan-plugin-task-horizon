@@ -13652,14 +13652,9 @@
                 let acc = false;
                 for (let i = 0; i < compiledConditions.length; i++) {
                     const { runtime, join } = compiledConditions[i];
-                    const v = this.evaluateCondition(task, runtime, opts);
-                    if (i === 0) {
-                        acc = v;
-                    } else if (join === 'or') {
-                        acc = acc || v;
-                    } else {
-                        acc = acc && v;
-                    }
+                    // Skip only this operand: a later AND or OR can still change the result.
+                    if (i > 0 && (join === 'or' ? acc : !acc)) continue;
+                    acc = this.evaluateCondition(task, runtime, opts);
                 }
                 return acc;
             });
