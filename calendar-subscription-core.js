@@ -112,7 +112,24 @@
         ];
     }
 
-    function serializeEvent(event, generatedAt) {
+    // Generation zero retains the original UUID. Replacements carry an 8-bit
+    // generation, a 48-bit owner/key/generation check and the full 64-bit key.
+    // Retrying the same replacement must always address the same resource.
+    function dingTalkUid(owner, key, generation = 0) {
+        if (generation > 255) throw caldavFail('dingTalkConflict');
+        const tag = generation
+            ? generation.toString(16).padStart(2, '0') + stableToken(`dingTalk:${owner}:${key}:${generation}`).slice(0, 12)
+            : stableToken(`dingTalk:${owner}:${key}`);
+        return `${tag.slice(0, 8)}-${tag.slice(8, 12)}-4${tag.slice(12, 14)}${key[0]}-${generation ? 9 : 8}${key.slice(1, 4)}-${key.slice(4)}`;
+    }
+    function dingTalkIdentity(uid, owner) {
+        if (!owner || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89][a-f0-9]{3}-[a-f0-9]{12}$/.test(uid)) return null;
+        const key = uid[17] + uid.slice(20, 23) + uid.slice(24);
+        const generation = uid[19] === '9' ? parseInt(uid.slice(0, 2), 16) : 0;
+        return dingTalkUid(owner, key, generation) === uid ? { key, generation, uid } : null;
+    }
+
+    function serializeEvent(event, generatedAt, utc) {
         const rawSource = String(event?.source || 'schedule').trim().toLowerCase();
         const source = rawSource === 'tomato'
             ? 'tomato'
@@ -123,9 +140,10 @@
                 : (source === 'task' ? '任务' : (source === 'holiday' ? '个人休息日' : '日程')));
         const uidSeed = String(event?.uidSeed || '').trim();
         if (!uidSeed) throw new Error('ICS 事件缺少 uidSeed');
+        const uid = event?.caldavIdentity?.uid || `${stableToken(uidSeed)}@siyuan-task-horizon`;
         const lines = [
             'BEGIN:VEVENT',
-            `UID:${stableToken(uidSeed)}@siyuan-task-horizon`,
+            `UID:${uid}`,
             `DTSTAMP:${formatUtc(generatedAt)}`,
         ];
         if (event?.allDay === true) {
@@ -134,12 +152,14 @@
         } else {
             const startAt = Number(event?.startAt);
             if (!Number.isFinite(startAt)) throw new Error(`ICS 事件开始时间无效: ${uidSeed}`);
-            lines.push(`DTSTART;TZID=${CALENDAR_TIMEZONE}:${formatCalendarTime(startAt)}`);
+            const timezone = utc ? '' : `;TZID=${CALENDAR_TIMEZONE}`;
+            const formatTime = utc ? formatUtc : formatCalendarTime;
+            lines.push(`DTSTART${timezone}:${formatTime(startAt)}`);
             const requestedEndAt = Number(event?.endAt);
             const endAt = Number.isFinite(requestedEndAt) && requestedEndAt > startAt
                 ? requestedEndAt
                 : startAt + 60_000;
-            lines.push(`DTEND;TZID=${CALENDAR_TIMEZONE}:${formatCalendarTime(endAt)}`);
+            lines.push(`DTEND${timezone}:${formatTime(endAt)}`);
         }
         lines.push(`SUMMARY:${escapeText(title)}`);
         const description = String(event?.description || '').trim();
@@ -151,6 +171,11 @@
                 : (source === 'holiday' ? 'Task Horizon,Custom Holiday' : 'Task Horizon,Schedule'))}`);
         lines.push(`X-TASK-HORIZON-SOURCE:${source.toUpperCase()}`);
         if (event?.completed === true) lines.push('X-TASK-HORIZON-COMPLETED:TRUE');
+        // All VEVENT properties must precede VALARM subcomponents (RFC 5545 §3.6.1).
+        if (event?.caldavIdentity) {
+            const { owner, key } = event.caldavIdentity;
+            lines.push(`X-TASK-HORIZON-OWNER:${escapeText(owner)}`, `X-TASK-HORIZON-KEY:${escapeText(key)}`);
+        }
         lines.push(...normalizeAlarmLines(event, title));
         lines.push('END:VEVENT');
         return lines;
@@ -171,6 +196,9 @@
             'VERSION:2.0',
             'PRODID:-//SiYuan//Task Horizon//CN',
             'CALSCALE:GREGORIAN',
+        ];
+        const utc = input.utc === true;
+        if (!utc) lines.push(
             `X-WR-CALNAME:${escapeText(input.calendarName || '任务管理器')}`,
             `X-WR-TIMEZONE:${CALENDAR_TIMEZONE}`,
             'BEGIN:VTIMEZONE',
@@ -183,8 +211,8 @@
             'DTSTART:19700101T000000',
             'END:STANDARD',
             'END:VTIMEZONE',
-        ];
-        for (const event of events) lines.push(...serializeEvent(event, generatedAt));
+        );
+        for (const event of events) lines.push(...serializeEvent(event, generatedAt, utc));
         lines.push('END:VCALENDAR');
         return `${lines.map(foldLine).join('\r\n')}\r\n`;
     }
@@ -313,11 +341,28 @@
         const lines = String(ics).replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
         return lines.find(line => line.toUpperCase().startsWith(`${name}:`))?.slice(name.length + 1) || '';
     }
-    function semanticICS(ics) {
+    function isDingTalk(calendarUrl) {
+        return !!calendarUrl && new URL(normalizeDavUrl(calendarUrl)).origin === 'https://calendar.dingtalk.com';
+    }
+    function semanticICS(ics, dingTalk = false) {
         const unfolded = String(ics).replace(/\r?\n[ \t]/g, '');
         const event = unfolded.slice(unfolded.indexOf('BEGIN:VEVENT'), unfolded.indexOf('END:VEVENT') + 'END:VEVENT'.length);
-        return event.split(/\r?\n/)
-            .filter(line => /^(?:BEGIN|END|UID|DTSTART|DTEND|SUMMARY|DESCRIPTION|CATEGORIES|ACTION|TRIGGER|X-TASK-HORIZON-(?:SOURCE|COMPLETED|OWNER|KEY))(?:[;:]|$)/i.test(line))
+        const fields = dingTalk
+            ? /^(?:BEGIN|END|UID|DTSTART|DTEND|SUMMARY|DESCRIPTION)(?:[;:]|$)/i
+            : /^(?:BEGIN|END|UID|DTSTART|DTEND|SUMMARY|DESCRIPTION|CATEGORIES|ACTION|TRIGGER|X-TASK-HORIZON-(?:SOURCE|COMPLETED|OWNER|KEY))(?:[;:]|$)/i;
+        // DingTalk supplies its own VALARM (including a DESCRIPTION), even for events without one.
+        const comparable = dingTalk ? event.replace(/BEGIN:VALARM\r?\n[\s\S]*?END:VALARM\r?\n/gi, '') : event;
+        return comparable.split(/\r?\n/)
+            .filter(line => fields.test(line) && !(dingTalk && /^DESCRIPTION:$/i.test(line)))
+            .map(line => {
+                // Accept the previous Shanghai representation of the same instant without rewriting it.
+                if (!dingTalk) return line;
+                const match = /^(DTSTART|DTEND);TZID=Asia\/Shanghai:(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)$/.exec(line);
+                if (!match) return line;
+                const [, field, year, month, day, hour, minute, second] = match;
+                const time = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}+08:00`);
+                return Number.isFinite(time) ? `${field}:${formatUtc(time)}` : line;
+            })
             .sort().join('\n');
     }
     function createCaldavClient(config, request, Parser = scope.DOMParser) {
@@ -328,7 +373,12 @@
         async function send(method, target, body = '', headers = {}) {
             const response = await request(normalizeDavUrl(target, root), method, { body, headers, authorization,
                 contentType: method === 'PUT' ? CONTENT_TYPE : 'application/xml; charset=utf-8' });
-            if (response.status < 200 || response.status >= 300) throw caldavFail('requestFailed', response.status);
+            if (response.status < 200 || response.status >= 300) {
+                const error = caldavFail('requestFailed', response.status);
+                error.method = method;
+                error.isUpdate = method === 'PUT' && !!headers['If-Match'];
+                throw error;
+            }
             return response;
         }
         const query = async (target, depth) => parseDavResponse((await send('PROPFIND', target,
@@ -365,75 +415,396 @@
                 if (!found.length) throw caldavFail('noCalendars');
                 return Array.from(new Map(found.map(item => [item.url, item])).values());
             },
-            async list(calendarUrl, owner) {
+            async list(calendarUrl, owner, range, uids, indexOnly = false) {
                 const target = normalizeDavCollection(calendarUrl);
-                const response = await send('REPORT', target,
-                    `<c:calendar-query xmlns:d="DAV:" xmlns:c="${CALDAV_NAMESPACE}"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter></c:calendar-query>`, { Depth: '1' });
+                const dingTalk = isDingTalk(target);
                 const found = new Map();
-                for (const row of parseDavResponse(response.body, Parser)) {
-                    const href = normalizeDavUrl(row.href, target);
-                    if (href === target) continue;
-                    if (!href.startsWith(target)) throw caldavFail('invalidResponse');
-                    const data = davValue(row, CALDAV_NAMESPACE, 'calendar-data');
-                    // A partial multistatus must never be mistaken for a complete empty calendar.
-                    if (!data || row.failed.some(item => xmlProperty(item, CALDAV_NAMESPACE, 'calendar-data') || xmlProperty(item, DAV_NAMESPACE, 'getetag'))) throw caldavFail('incompleteResponse');
-                    if (icsProperty(data, 'X-TASK-HORIZON-OWNER') !== owner) continue;
-                    const key = icsProperty(data, 'X-TASK-HORIZON-KEY');
-                    if (!key || !/(?:^|\r?\n)BEGIN:VEVENT(?:\r?\n|$)/.test(data) || found.has(key)) throw caldavFail('invalidResponse');
-                    const etag = davValue(row, DAV_NAMESPACE, 'getetag');
-                    if (!etag) throw caldavFail('missingEtag');
-                    found.set(key, { href, etag, ics: data });
+                const queries = [];
+                const props = `<d:prop><d:getetag/>${indexOnly ? '' : '<c:calendar-data/>'}</d:prop>`;
+                const namespaces = `xmlns:d="DAV:" xmlns:c="${CALDAV_NAMESPACE}"`;
+                if (dingTalk && uids) {
+                    const ids = [...new Set(uids)];
+                    for (let i = 0; i < ids.length; i += 50) {
+                        const batch = ids.slice(i, i + 50);
+                        if (batch.some(uid => !dingTalkIdentity(uid, owner))) throw caldavFail('invalidResponse');
+                        const paths = batch.map(uid => `<d:href>${escapeXml(new URL(target + uid).pathname)}</d:href>`).join('');
+                        queries.push({ expected: new Set(batch), body: `<c:calendar-multiget ${namespaces}>${props}${paths}</c:calendar-multiget>` });
+                    }
+                } else {
+                    let filter = '<c:comp-filter name="VEVENT"/>';
+                    if (dingTalk) {
+                        if (!Number.isFinite(range?.startAt) || !Number.isFinite(range?.endAt) || range.endAt <= range.startAt) throw caldavFail('incompleteResponse');
+                        filter = `<c:comp-filter name="VEVENT"><c:time-range start="${formatUtc(range.startAt)}" end="${formatUtc(range.endAt)}"/></c:comp-filter>`;
+                    }
+                    queries.push({ body: `<c:calendar-query ${namespaces}>${props}<c:filter><c:comp-filter name="VCALENDAR">${filter}</c:comp-filter></c:filter></c:calendar-query>` });
+                }
+                for (const { expected, body } of queries) {
+                    const response = await send('REPORT', target, body, { Depth: '1' });
+                    for (const row of parseDavResponse(response.body, Parser)) {
+                        const href = normalizeDavUrl(row.href, target);
+                        if (href === target) continue;
+                        if (!href.startsWith(target)) throw caldavFail('invalidResponse');
+                        const resource = href.slice(target.length).replace(/\.ics$/, '');
+                        if (expected) {
+                            if (!expected.delete(resource)) throw caldavFail('invalidResponse');
+                            if (!row.good.length && !row.failed.length && /\s404(?:\s|$)/.test(row.status)) continue;
+                        }
+                        if (indexOnly) {
+                            // Previous plugin versions did not persist the generation after a rebuild.
+                            const identity = dingTalkIdentity(resource, owner);
+                            if (!identity) continue;
+                            if (!davValue(row, DAV_NAMESPACE, 'getetag')) throw caldavFail('missingEtag');
+                            const prior = found.get(identity.key);
+                            const generation = Math.min(identity.generation, prior?.generation ?? Infinity);
+                            if (prior && (prior.pair || Math.abs(prior.generation - identity.generation) !== 1)) throw caldavFail('dingTalkConflict');
+                            found.set(identity.key, { generation, pair: !!prior, etag: davValue(row, DAV_NAMESPACE, 'getetag') });
+                            continue;
+                        }
+                        const data = davValue(row, CALDAV_NAMESPACE, 'calendar-data');
+                        // A partial multistatus must never be mistaken for a complete empty calendar.
+                        if (!data || row.failed.some(item => xmlProperty(item, CALDAV_NAMESPACE, 'calendar-data') || xmlProperty(item, DAV_NAMESPACE, 'getetag'))) throw caldavFail('incompleteResponse');
+                        const marker = icsProperty(data, 'X-TASK-HORIZON-OWNER');
+                        let key = icsProperty(data, 'X-TASK-HORIZON-KEY');
+                        let identity;
+                        if (dingTalk) {
+                            const uid = icsProperty(data, 'UID');
+                            identity = dingTalkIdentity(uid, owner);
+                            if (!identity || (marker && marker !== owner)) {
+                                if (expected) throw caldavFail('invalidResponse');
+                                continue;
+                            }
+                            if ((key && key !== identity.key) || (href !== target + uid && href !== target + uid + '.ics')) throw caldavFail('invalidResponse');
+                            key = identity.key;
+                        } else if (marker !== owner) continue;
+                        if (!key || !/(?:^|\r?\n)BEGIN:VEVENT(?:\r?\n|$)/.test(data)) throw caldavFail('invalidResponse');
+                        const etag = davValue(row, DAV_NAMESPACE, 'getetag');
+                        if (!etag) throw caldavFail('missingEtag');
+                        const entry = { href, etag, ics: data, ...identity };
+                        const other = found.get(key);
+                        if (!other) found.set(key, entry);
+                        else {
+                            if (!dingTalk) throw caldavFail('invalidResponse');
+                            // A replacement can coexist with its predecessor while DingTalk indexes a write.
+                            if (other.prior || Math.abs(entry.generation - other.generation) !== 1) throw caldavFail('dingTalkConflict');
+                            const [prior, latest] = entry.generation < other.generation ? [entry, other] : [other, entry];
+                            found.set(key, { ...latest, prior });
+                        }
+                    }
+                    // An omitted result is never equivalent to an explicit 404.
+                    if (expected?.size) throw caldavFail('incompleteResponse');
                 }
                 return found;
+            },
+            async get(target) {
+                return send('GET', target, '', { 'Cache-Control': 'no-cache' });
             },
             async put(target, ics, etag) {
                 return send('PUT', target, ics, etag ? { 'If-Match': etag } : { 'If-None-Match': '*' });
             },
             async remove(target, etag) {
                 if (!etag) throw caldavFail('missingEtag');
-                try { await send('DELETE', target, '', { 'If-Match': etag }); }
-                catch (error) { if (error.status !== 404) throw error; }
+                try {
+                    const response = await send('DELETE', target, '', { 'If-Match': etag });
+                    if (isDingTalk(target) && ![200, 204].includes(response.status)) throw caldavFail('dingTalkUnconfirmed');
+                } catch (error) { if (error.status !== 404 || isDingTalk(target)) throw error; }
             },
         };
     }
-    async function caldavResources(snapshot, owner, core, check = () => {}) {
+    async function caldavResources(snapshot, owner, core, check = () => {}, calendarUrl = '') {
+        const dingTalk = isDingTalk(calendarUrl);
         const result = new Map();
         for (const event of snapshot.events) {
             if (result.size && result.size % 128 === 0) await new Promise(resolve => setTimeout(resolve, 0));
             check();
             const key = core.stableToken(event.caldavKey || event.uidSeed);
             if (result.has(key)) throw caldavFail('duplicateIdentity');
-            const content = { ...event, uidSeed: `caldav:${owner}:${key}` };
-            const ics = core.serializeCalendar({ events: [content], calendarName: snapshot.calendarName, generatedAt: Date.now() })
-                .replace('END:VEVENT', `X-TASK-HORIZON-OWNER:${owner}\r\nX-TASK-HORIZON-KEY:${key}\r\nEND:VEVENT`);
-            result.set(key, { ics, name: `task-horizon-${owner}-${key}.ics` });
+            const uid = dingTalk ? dingTalkUid(owner, key) : undefined;
+            const content = { ...event, uidSeed: `caldav:${owner}:${key}`, caldavIdentity: { owner, key, uid } };
+            const ics = core.serializeCalendar({ events: [content], calendarName: snapshot.calendarName, utc: dingTalk });
+            const name = dingTalk ? `${uid}.ics` : `task-horizon-${owner}-${key}.ics`;
+            result.set(key, { ics, name });
         }
         return result;
     }
-    async function uploadCaldav(client, target, owner, desired, check, progress = () => {}) {
+    function dingTalkContent(item, uid) {
+        return item.ics.replace(/^UID:.*$/m, `UID:${uid}`);
+    }
+    function matchesDingTalk(entry, item) {
+        return !!entry && semanticICS(entry.ics, true) === semanticICS(dingTalkContent(item, entry.uid), true);
+    }
+    function responseEtag(headers) {
+        const value = Object.entries(headers || {}).find(([name]) => name.toLowerCase() === 'etag')?.[1];
+        return Array.isArray(value) ? value[0] : value;
+    }
+    // REPORT can omit attendees. Read the individual resource and require the
+    // exact version before replacing a personal, non-recurring event.
+    async function checkPersonalEvent(client, entry, check) {
         check();
-        const remote = await client.list(target, owner);
+        const { body, headers } = await client.get(entry.href);
+        check();
+        const etag = responseEtag(headers);
+        if (!etag || etag !== entry.etag || !/^"[^"\r\n]+"$/.test(etag)
+            || semanticICS(body, true) !== semanticICS(entry.ics, true)) throw caldavFail('dingTalkConflict');
+        const lines = body.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+        const values = name => lines.filter(line => new RegExp(`^${name}[:;]`, 'i').test(line)).map(line => line.slice(line.indexOf(':') + 1));
+        const organizers = values('ORGANIZER');
+        const attendees = values('ATTENDEE');
+        if (values('UID').length !== 1 || values('UID')[0] !== entry.uid
+            || values('BEGIN').filter(name => name === 'VEVENT').length !== 1
+            || lines.some(line => /^(?:RRULE|RECURRENCE-ID|RDATE|EXDATE|EXRULE|ATTACH)[:;]/i.test(line))
+            || organizers.length > 1 || attendees.length > 1
+            || (attendees.length && (!organizers[0] || attendees[0] !== organizers[0]))) throw caldavFail('dingTalkProtected');
+    }
+    // Keep only a fingerprint of the original version and proposed content.
+    // On restart, a pair alone does not authorize removing a subsequently edited original.
+    function replacementRecord(target, owner, key) {
+        const id = `tm-caldav-replace:${stableToken(`${target}|${owner}|${key}`)}`;
+        const fingerprint = (old, item) => stableToken(`${old.uid}|${old.etag}|${semanticICS(item.ics, true)}`);
+        return {
+            save(old, item) { scope.localStorage.setItem(id, fingerprint(old, item)); },
+            matches(old, item) { return scope.localStorage.getItem(id) === fingerprint(old, item); },
+            clear() { scope.localStorage.removeItem(id); },
+        };
+    }
+    const DINGTALK_DELETE_RETRY_MS = 75000;
+    // An interrupted replacement may have either generation on the server.
+    async function confirmMissing(client, target, owner, key, [generation, hash], check) {
+        const last = !hash && generation < 255 ? generation + 1 : generation;
+        for (let n = generation; n <= last; n++) {
+            check();
+            try {
+                await client.get(target + dingTalkUid(owner, key, n));
+                return false;
+            } catch (error) { if (error.status !== 404) throw error; }
+        }
+        check();
+        return true;
+    }
+    // Checkpoints store [generation, hash, writtenAt?, firstMissingAt?] per key.
+    // No credentials, calendar text or server-supplied URLs are stored here.
+    async function uploadDingTalk(client, target, owner, desired, range, options, check, count) {
+        if (!Number.isFinite(range?.startAt) || !Number.isFinite(range?.endAt) || range.endAt <= range.startAt) throw caldavFail('incompleteResponse');
+        const id = `tm-caldav-index-v1:${stableToken(JSON.stringify([target, owner, options.username || '']))}`;
+        const saved = scope.localStorage.getItem(id);
+        const index = new Map(saved ? JSON.parse(saved) : []);
+        for (const [key, [generation, hash, , firstMissingAt]] of index) {
+            if (!/^[0-9a-f]{16}$/.test(key) || !Number.isInteger(generation) || generation < 0 || generation > 255
+                || (firstMissingAt != null && (!Number.isSafeInteger(firstMissingAt) || firstMissingAt < 0))
+                || (hash !== '' && !/^[0-9a-f]{16}$/.test(hash))) throw caldavFail('invalidResponse');
+        }
+        // A manual repair lists metadata once. A missing local key alone never
+        // authorizes a deletion. Require a matching live version and explicit approval.
+        const lookup = uids => client.list(target, owner, range, uids);
+        const save = () => scope.localStorage.setItem(id, JSON.stringify([...index]));
+        if (options.confirmOrphan) {
+            const legacy = await client.list(target, owner, range, undefined, true);
+            check();
+            // A tracked event may already have a pending retry. Leave it to the normal upload.
+            const candidates = [...legacy].filter(([key, entry]) => !desired.has(key) && !index.has(key) && !entry.pair);
+            const rows = candidates.length ? await lookup(candidates.map(([key, entry]) => dingTalkUid(owner, key, entry.generation))) : new Map();
+            for (const [key, candidate] of candidates) {
+                check();
+                const entry = rows.get(key);
+                if (!entry || entry.prior || entry.generation !== candidate.generation || entry.etag !== candidate.etag) throw caldavFail('dingTalkConflict');
+                if (!options.confirmOrphan(entry.ics)) continue;
+                await checkPersonalEvent(client, entry, check);
+                check();
+                await client.remove(entry.href, entry.etag);
+                count('deleted');
+            }
+            return;
+        }
+        // A delayed retry must never upload unrelated changes, delete a restored
+        // event, or act on a different generation from the one that was queued.
+        const retry = options.retryDeletes;
+        if (retry && !saved) return;
+        if (!saved && options.importExisting && desired.size) {
+            // One metadata-only discovery for upgrades. Do not adopt unrelated or absent keys for deletion.
+            const legacy = await client.list(target, owner, range, undefined, true);
+            check();
+            for (const [key, entry] of legacy) if (desired.has(key)) index.set(key, [entry.generation, '']);
+        }
+        const pending = new Map();
+        const hashes = new Map();
+        const toDelete = new Map();
+        let dirty = !saved;
+        for (const [key, entry] of index) {
+            if (retry && retry.get(key) !== entry[0]) continue;
+            if (!desired.has(key)) toDelete.set(key, entry);
+            else if (entry[3]) {
+                // A restoration ends this deletion attempt, even if the content hash is unchanged.
+                entry.length = 3;
+                dirty = true;
+            }
+        }
+        if (!retry) {
+            for (const [key, item] of desired) {
+                const hash = stableToken(semanticICS(item.ics, true));
+                if (index.get(key)?.[1] === hash) continue;
+                pending.set(key, item);
+                hashes.set(key, hash);
+            }
+            if (desired.size > pending.size) count('unchanged', desired.size - pending.size);
+        }
+        const ids = [];
+        for (const [key, [generation, hash]] of index) {
+            if (!toDelete.has(key) && !pending.has(key)) continue;
+            ids.push(dingTalkUid(owner, key, generation));
+            if (!hash && generation < 255) ids.push(dingTalkUid(owner, key, generation + 1));
+        }
+        const remote = ids.length ? await lookup(ids) : new Map();
+        check();
+        for (const key of pending.keys()) {
+            if (index.has(key) && !remote.has(key)) throw caldavFail('dingTalkNotVisible');
+        }
+        const deferred = new Map();
+        let completed = 0;
+        const rememberExisting = (key, generation) => {
+            index.set(key, [generation, '']);
+            save();
+        };
+        const commit = (key, generation, field) => {
+            index.set(key, [generation, hashes.get(key), field === 'unchanged' ? 0 : Date.now()]);
+            dirty = true;
+            if (++completed % 50 === 0) save();
+            count(field);
+        };
+        try {
+            // Invalidate prior hashes before changing an existing event so a cancelled
+            // run or a local revert still examines the in-flight pair on the next run.
+            for (const [key, old] of remote) {
+                if (pending.has(key)) index.set(key, [old.prior?.generation ?? old.generation, '']);
+            }
+            if (remote.size) save();
+            await syncDingTalk(client, target, owner, pending, remote, lookup, options, check, commit, rememberExisting);
+            for (const [key, entry] of toDelete) {
+                check();
+                const previous = remote.get(key);
+                try {
+                    if (!previous) {
+                        // Even old checkpoints without a timestamp can hit a transient 404.
+                        // Require separate misses and an independent GET before forgetting a key.
+                        if (!entry[3]) {
+                            entry[2] ??= 0;
+                            entry[3] = Date.now();
+                            dirty = true;
+                        } else if (Date.now() - entry[3] >= DINGTALK_DELETE_RETRY_MS
+                            && await confirmMissing(client, target, owner, key, entry, check)) {
+                            index.delete(key);
+                            dirty = true;
+                            continue;
+                        }
+                        deferred.set(key, entry[0]);
+                        continue;
+                    }
+                    await checkPersonalEvent(client, previous, check);
+                    check();
+                    await client.remove(previous.href, previous.etag);
+                } catch (error) {
+                    if (error.status !== 404) throw error;
+                    deferred.set(key, entry[0]);
+                    continue;
+                }
+                index.delete(key);
+                dirty = true;
+                count('deleted');
+            }
+            if (deferred.size) {
+                const error = caldavFail('dingTalkDeletePending');
+                error.deletions = deferred;
+                throw error;
+            }
+        } finally {
+            if (dirty) save();
+        }
+    }
+    async function syncDingTalk(client, target, owner, desired, remote, lookup, options, check, commit, rememberExisting) {
+        const rebuild = options.dingTalkRebuild !== false;
+        for (const [key, entry] of remote) {
+            if (entry.prior && (!rebuild || !desired.has(key))) throw caldavFail('dingTalkConflict');
+        }
+        for (const [key, item] of desired) {
+            check();
+            let old = remote.get(key);
+            if (!old) {
+                // Only a failed create with a precondition conflict needs a lookup.
+                try {
+                    const response = await client.put(new URL(item.name, target).href, item.ics);
+                    if (response.status !== 201) throw caldavFail('dingTalkUnconfirmed');
+                    commit(key, 0, 'created');
+                    continue;
+                } catch (error) {
+                    if (error.status !== 412) throw error;
+                    check();
+                    old = (await lookup([dingTalkUid(owner, key)])).get(key);
+                    check();
+                    if (!old) throw error;
+                    if (!matchesDingTalk(old, item)) rememberExisting(key, old.generation);
+                }
+            }
+            const record = replacementRecord(target, owner, key);
+            if (old.prior) {
+                // Resume a previous interrupted replacement using the pair already found before writing.
+                if (!matchesDingTalk(old, item) || !record.matches(old.prior, item)) throw caldavFail('dingTalkConflict');
+                await checkPersonalEvent(client, old, check);
+                await checkPersonalEvent(client, old.prior, check);
+                check();
+                await client.remove(old.prior.href, old.prior.etag);
+                record.clear();
+                commit(key, old.generation, 'updated');
+            } else if (matchesDingTalk(old, item)) {
+                commit(key, old.generation, 'unchanged');
+            } else if (rebuild) {
+                await checkPersonalEvent(client, old, check);
+                check();
+                const uid = dingTalkUid(owner, key, old.generation + 1);
+                record.save(old, item);
+                const response = await client.put(new URL(`${uid}.ics`, target).href, dingTalkContent(item, uid));
+                check();
+                // Only explicit creation authorizes deletion. Never wait for the calendar index.
+                if (response.status !== 201) throw caldavFail('dingTalkUnconfirmed');
+                await client.remove(old.href, old.etag);
+                record.clear();
+                commit(key, old.generation + 1, 'updated');
+            } else {
+                const response = await client.put(old.href, dingTalkContent(item, old.uid), old.etag);
+                // DingTalk can acknowledge a no-op with the same version prefixed by W/.
+                const etag = responseEtag(response.headers);
+                if (![200, 204].includes(response.status) || (etag && etag.replace(/^W\//, '') === old.etag.replace(/^W\//, ''))) {
+                    throw caldavFail('dingTalkUnconfirmed');
+                }
+                commit(key, old.generation, 'updated');
+            }
+        }
+    }
+    async function uploadCaldav(client, target, owner, desired, check, progress = () => {}, range, options = {}) {
         check();
         const counts = { created: 0, updated: 0, deleted: 0, unchanged: 0 };
+        const count = (field, amount = 1) => {
+            check();
+            counts[field] += amount;
+            progress({ ...counts });
+        };
+        if (isDingTalk(target)) {
+            await uploadDingTalk(client, normalizeDavCollection(target), owner, desired, range, options, check, count);
+            return counts;
+        }
+        const remote = await client.list(target, owner, range);
+        check();
         for (const [key, item] of desired) {
             check();
             const previous = remote.get(key);
-            if (previous && semanticICS(previous.ics) === semanticICS(item.ics)) counts.unchanged++;
+            if (previous && semanticICS(previous.ics) === semanticICS(item.ics)) count('unchanged');
             else {
                 await client.put(previous?.href || new URL(item.name, normalizeDavCollection(target)).href, item.ics, previous?.etag);
-                counts[previous ? 'updated' : 'created']++;
+                count(previous ? 'updated' : 'created');
             }
             remote.delete(key);
-            check();
-            progress({ ...counts });
         }
-        // Only this plugin's resources absent from a complete, current snapshot are removed.
         for (const previous of remote.values()) {
             check();
             await client.remove(previous.href, previous.etag);
-            counts.deleted++;
-            check();
-            progress({ ...counts });
+            count('deleted');
         }
         return counts;
     }
@@ -470,7 +841,7 @@
     const core = scope.__tmCalendarSubscriptionCore?.caldav;
     const t = (key, args) => scope.__taskHorizonHostBridge.i18n.t(key, args);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-    const runtime = { host: null, signature: '', revision: 0, timer: null, periodic: null, active: null, pending: false, root: null, status: {} };
+    const runtime = { host: null, signature: '', revision: 0, timer: null, deleteTimer: null, periodic: null, active: null, pending: false, root: null, status: {} };
     let deviceId;
     function identity() { return scope.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`; }
     function device() {
@@ -481,9 +852,13 @@
         } catch (_) { deviceId = identity(); }
         return deviceId;
     }
+    function showDingTalk(calendarUrl) {
+        try { return isDingTalk(calendarUrl); } catch (_) { return false; }
+    }
     function config(store = runtime.host?.getStore()) {
         const raw = store?.data?.calendarCaldav || {};
-        return { enabled: raw.enabled === true, url: String(raw.url || '').trim(), username: String(raw.username || '').trim(),
+        return { dingTalkRebuild: raw.dingTalkRebuild !== false && showDingTalk(raw.calendarUrl),
+            enabled: raw.enabled === true, url: String(raw.url || '').trim(), username: String(raw.username || '').trim(),
             password: String(raw.password || ''), calendarUrl: String(raw.calendarUrl || '').trim(), namespace: String(raw.namespace || ''),
             mode: raw.mode === 'auto' ? 'auto' : 'manual', writerDevice: String(raw.writerDevice || '') };
     }
@@ -508,13 +883,23 @@
                 runtime.status.lastSuccess ? `${t('caldav.lastSuccess')}: ${new Date(runtime.status.lastSuccess).toLocaleString()}` : '',
                 counts ? t('caldav.counts', counts) : ''].filter(Boolean).join(' · ');
         }
-        root.querySelectorAll('[data-tm-caldav-action="upload"],[data-tm-caldav-action="discover"]').forEach(button => {
-            button.disabled = !!runtime.active || (button.dataset.tmCaldavAction === 'upload' && !config().enabled);
+        root.querySelectorAll('[data-tm-caldav-action]').forEach(button => {
+            button.disabled = !!runtime.active || (button.dataset.tmCaldavAction !== 'discover' && !config().enabled);
         });
     }
     function message(error) {
-        if (error.status) return t('caldav.httpError', { status: error.status });
-        const known = ['invalidUrl', 'invalidResponse', 'incompleteResponse', 'missingEtag', 'noCalendars', 'duplicateIdentity', 'notReady', 'notConfigured', 'changed', 'timeout'];
+        if (error.status) {
+            const key = {
+                PROPFIND: 'caldav.discoverError',
+                REPORT: 'caldav.readError',
+                GET: 'caldav.getError',
+                PUT: error.isUpdate ? 'caldav.updateError' : 'caldav.createError',
+                DELETE: 'caldav.deleteError',
+            }[error.method];
+            return t(key || 'caldav.httpError', { status: error.status });
+        }
+        const known = ['invalidUrl', 'invalidResponse', 'incompleteResponse', 'missingEtag', 'noCalendars', 'duplicateIdentity', 'notReady', 'notConfigured', 'changed', 'timeout',
+            'dingTalkProtected', 'dingTalkConflict', 'dingTalkUnconfirmed', 'dingTalkNotVisible', 'dingTalkDeletePending', 'dingTalkDeleteScheduled'];
         return known.includes(error.code) ? t(`caldav.${error.code}`) : t('caldav.failed');
     }
     function makeRun(discovery) {
@@ -553,18 +938,35 @@
         };
         return run;
     }
-    async function execute(discovery) {
+    function cancelDeleteRetry() {
+        if (runtime.deleteTimer) clearTimeout(runtime.deleteTimer);
+        runtime.deleteTimer = null;
+    }
+    function confirmOrphan(ics) {
+        const title = icsProperty(ics, 'SUMMARY');
+        const start = semanticICS(ics, true).match(/^DTSTART[^:]*:(.+)$/m)?.[1] || '';
+        const date = start.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+        const time = start.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
+        const when = time ? new Date(`${time[1]}-${time[2]}-${time[3]}T${time[4]}:${time[5]}:${time[6]}Z`).toLocaleString() : date;
+        return scope.confirm(t('caldav.dingTalkRepairConfirm', { title, when }));
+    }
+    async function execute(discovery, { repair = false, retryDeletes } = {}) {
         if (runtime.active) {
-            if (runtime.active.discovery !== discovery) throw core.fail('notReady');
+            if (runtime.active.discovery !== discovery || runtime.active.scoped || repair || retryDeletes) throw core.fail('notReady');
             return runtime.active.promise;
         }
         if (!runtime.host) throw core.fail('notReady');
-        if (runtime.timer) clearTimeout(runtime.timer);
-        runtime.timer = null;
+        const scoped = !!(repair || retryDeletes);
+        if (!scoped && runtime.timer) {
+            clearTimeout(runtime.timer);
+            runtime.timer = null;
+        }
         const initial = config();
         if (!initial.url || (!discovery && (!initial.enabled || !initial.calendarUrl || !initial.namespace))) throw core.fail('notConfigured');
+        if ((repair || retryDeletes) && !showDingTalk(initial.calendarUrl)) throw core.fail('notConfigured');
+        if (!discovery && !repair) cancelDeleteRetry();
         const run = makeRun(discovery);
-        const active = { run, discovery, promise: null };
+        const active = { run, discovery, scoped, promise: null };
         runtime.active = active;
         runtime.pending = false;
         update({ running: true, message: '', counts: null });
@@ -577,12 +979,35 @@
             const snapshot = await host.collect(run);
             run.check();
             const client = core.createClient(config(), (url, method, options) => host.request(url, method, options, run));
-            const desired = await run.wait('', () => core.resources(snapshot, initial.namespace, scope.__tmCalendarSubscriptionCore, run.check));
-            const counts = await core.upload(client, initial.calendarUrl, initial.namespace, desired, run.check, counts => update({ counts }));
+            const desired = await run.wait('', () => core.resources(snapshot, initial.namespace, scope.__tmCalendarSubscriptionCore, run.check, initial.calendarUrl));
+            const counts = await core.upload(client, initial.calendarUrl, initial.namespace, desired, run.check, counts => update({ counts }), snapshot.range, {
+                username: initial.username,
+                importExisting: !!runtime.status.lastSuccess,
+                dingTalkRebuild: initial.dingTalkRebuild,
+                retryDeletes,
+                confirmOrphan: repair ? confirmOrphan : undefined,
+            });
             run.check();
-            update({ counts, lastSuccess: Date.now(), lastError: '', message: t('caldav.success') });
+            if (repair) update({ counts, lastError: '', message: t('caldav.dingTalkRepairDone') });
+            else update({ counts, lastSuccess: Date.now(), lastError: '', message: t('caldav.success') });
             return counts;
         }).catch(error => {
+            if (error.deletions?.size && !retryDeletes && !repair && runtime.active === active && runtime.host
+                && JSON.stringify(initial) === JSON.stringify(config())) {
+                const pendingDeletes = error.deletions;
+                cancelDeleteRetry();
+                const retryWhenIdle = () => {
+                    runtime.deleteTimer = null;
+                    if (!runtime.host || JSON.stringify(initial) !== JSON.stringify(config())) return;
+                    if (runtime.active) {
+                        runtime.deleteTimer = setTimeout(retryWhenIdle, 2000);
+                        return;
+                    }
+                    execute(false, { retryDeletes: pendingDeletes }).catch(() => {});
+                };
+                runtime.deleteTimer = setTimeout(retryWhenIdle, DINGTALK_DELETE_RETRY_MS);
+                error.code = 'dingTalkDeleteScheduled';
+            }
             update({ lastError: message(error), message: message(error) });
             throw error;
         }).finally(() => {
@@ -599,7 +1024,11 @@
         if (!automatic()) return;
         if (runtime.active) { runtime.pending = true; return; }
         if (runtime.timer) clearTimeout(runtime.timer);
-        runtime.timer = setTimeout(() => { runtime.timer = null; execute(false).catch(() => {}); }, runtime.host?.isReady?.() === false ? Math.max(20000, delay) : delay);
+        runtime.timer = setTimeout(() => {
+            runtime.timer = null;
+            if (runtime.active) runtime.pending = true;
+            else execute(false).catch(() => {});
+        }, runtime.host?.isReady?.() === false ? Math.max(20000, delay) : delay);
     }
     function markDirty() {
         runtime.revision++;
@@ -609,6 +1038,7 @@
         const signature = JSON.stringify(config());
         const changed = runtime.signature !== signature;
         if (changed) {
+            cancelDeleteRetry();
             runtime.signature = signature;
             runtime.revision++;
             runtime.active?.run.cancel(core.fail('changed'));
@@ -637,6 +1067,12 @@
             ${row(t('caldav.username'), field('username'))}
             ${row(t('caldav.password'), field('password', 'password'))}
             ${row(t('caldav.calendarUrl'), `<select class="tm-calendar-settings-select" aria-label="${esc(t('caldav.calendarUrl'))}" data-tm-caldav-field="calendarUrl"><option value="${esc(settings.calendarUrl)}">${esc(settings.calendarUrl || t('caldav.selectCalendar'))}</option></select>`)}
+            <div data-tm-caldav-dingtalk ${showDingTalk(settings.calendarUrl) ? '' : 'hidden'}>
+                ${row(t('caldav.dingTalkRebuild'), `<input class="b3-switch" type="checkbox" aria-label="${esc(t('caldav.dingTalkRebuild'))}" data-tm-caldav-field="dingTalkRebuild" ${settings.dingTalkRebuild ? 'checked' : ''}>`)}
+                <div class="tm-settings-section-desc">${esc(t('caldav.dingTalkRebuildHint'))}</div>
+                <div class="tm-calendar-settings-row tm-calendar-settings-row--actions"><button class="tm-btn" type="button" data-tm-caldav-action="repair" ${settings.enabled ? '' : 'disabled'}>${esc(t('caldav.dingTalkRepair'))}</button></div>
+                <div class="tm-settings-section-desc">${esc(t('caldav.dingTalkRepairHint'))}</div>
+            </div>
             ${row(t('caldav.mode'), `<select class="tm-calendar-settings-select" aria-label="${esc(t('caldav.mode'))}" data-tm-caldav-field="mode"><option value="manual">${esc(t('caldav.manual'))}</option><option value="auto" ${settings.mode === 'auto' && settings.writerDevice === device() ? 'selected' : ''}>${esc(t('caldav.auto'))}</option></select>`)}
             ${row(t('caldav.editContent'), `<button class="tm-btn" type="button" data-tm-call="tmOpenSettingsV2Page" data-tm-args='["calendar","c-ics"]'>${esc(t('caldav.editContent'))}</button>`)}
             <div class="tm-settings-section-desc">${esc(t('caldav.sharedContent'))}</div>
@@ -647,6 +1083,14 @@
     function bind(root, store, signal) {
         runtime.root = root;
         async function save(next) {
+            const current = config(store);
+            if (!showDingTalk(next.calendarUrl)) delete next.dingTalkRebuild;
+            else if (current.calendarUrl !== next.calendarUrl) next.dingTalkRebuild = true;
+            const section = root.querySelector('[data-tm-caldav-dingtalk]');
+            if (section) {
+                section.hidden = !showDingTalk(next.calendarUrl);
+                section.querySelector('input').checked = next.dingTalkRebuild;
+            }
             if (!next.namespace) next.namespace = identity();
             store.data.calendarCaldav = next;
             reconcile();
@@ -665,7 +1109,7 @@
             if (!name) return;
             const next = config(store);
             if (!Object.hasOwn(next, name)) return;
-            next[name] = name === 'enabled' ? input.checked : String(input.value);
+            next[name] = ['enabled', 'dingTalkRebuild'].includes(name) ? input.checked : String(input.value);
             if (['url', 'username', 'password'].includes(name)) next.calendarUrl = '';
             if (name === 'mode') next.writerDevice = device();
             try { await save(next); update({ message: '' }); }
@@ -678,6 +1122,7 @@
             if (!button || runtime.active) return;
             try {
                 if (button.dataset.tmCaldavAction === 'upload') await execute(false);
+                else if (button.dataset.tmCaldavAction === 'repair') await execute(false, { repair: true });
                 else {
                     const calendars = await execute(true);
                     if (signal.aborted || !root.isConnected) return;
@@ -694,6 +1139,7 @@
         update({});
     }
     function cleanup() {
+        cancelDeleteRetry();
         runtime.active?.run.cancel(core.fail('changed'));
         if (runtime.timer) clearTimeout(runtime.timer);
         if (runtime.periodic) clearInterval(runtime.periodic);

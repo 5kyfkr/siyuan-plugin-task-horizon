@@ -135,6 +135,66 @@ const secondUid = core.serializeCalendar({
 assert.equal(firstUid, secondUid, 'UID must depend only on the stable seed');
 
 (async () => {
+    const owner = 'fixture-owner';
+    const event = { uidSeed: 'schedule:fixture', caldavKey: 'schedule:fixture:single', title: 'Review', startAt: generatedAt };
+    const key = core.stableToken(event.caldavKey);
+    const markers = `X-TASK-HORIZON-OWNER:${owner}\r\nX-TASK-HORIZON-KEY:${key}\r\n`;
+    assert.doesNotMatch(timed, /X-TASK-HORIZON-(OWNER|KEY):/, 'ordinary ICS must not contain CalDAV metadata');
+    for (const alarm of [{ trigger: '-PT5M' }, { absoluteAt: generatedAt - 300000 }, null]) {
+        const items = await core.caldav.resources({ events: [{ ...event, alarm }] }, owner, core);
+        const { name, ics } = items.get(key);
+        assert.equal(name, `task-horizon-${owner}-${key}.ics`);
+        assert.ok(ics.includes(`UID:${core.stableToken(`caldav:${owner}:${key}`)}@siyuan-task-horizon\r\n`));
+        assert.equal(ics.split(markers).length, 2, 'each resource must have exactly one ownership pair');
+        if (alarm) {
+            assert.ok(ics.includes(`${markers}BEGIN:VALARM\r\n`), 'VEVENT properties must precede VALARM');
+            assert.match(ics, /END:VALARM\r\nEND:VEVENT\r\n/);
+            const legacy = ics.replace(markers, '').replace('END:VEVENT', `${markers}END:VEVENT`);
+            assert.equal(core.caldav.semanticICS(legacy), core.caldav.semanticICS(ics), 'marker order alone must not cause re-uploads');
+        } else {
+            assert.ok(ics.includes(`${markers}END:VEVENT\r\n`));
+        }
+    }
+
+    // Offline serialization checks only. The target is input to the provider selection logic.
+    const provider = 'https://calendar.dingtalk.com/dav/fixture/primary/';
+    const examples = { events: [
+        { ...event, endAt: generatedAt + 3600000, alarm: { trigger: '-PT5M' }, description: 'Meeting notes' },
+        { uidSeed: 'all-day', title: 'Trip', allDay: true, startDate: '2026-07-25', endDate: '2026-07-27' },
+    ] };
+    const compact = await core.caldav.resources(examples, owner, core, undefined, provider);
+    const regular = await core.caldav.resources(examples, owner, core, undefined, 'https://calendar.dingtalk.com.example.org/');
+    const { name, ics } = compact.get(key);
+    const uid = ics.match(/^UID:(.+)$/m)[1];
+    assert.match(uid, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/);
+    assert.match(regular.get(key).ics, /^UID:[a-f0-9]{16}@siyuan-task-horizon$/m);
+    const moved = await core.caldav.resources({ events: [{ ...event, startAt: generatedAt + 3600000, title: 'Moved' }] }, owner, core, undefined, provider);
+    assert.equal(moved.get(key).name, name, 'rescheduling does not change the resource UUID');
+    assert.notEqual((await core.caldav.resources(examples, 'other', core, undefined, provider)).get(key).name, name);
+    assert.equal(name, `${uid}.ics`);
+    assert.ok(ics.includes(`UID:${uid}\r\n`));
+    assert.match(ics, /DTSTART:20260724T120000Z\r\nDTEND:20260724T130000Z/);
+    assert.doesNotMatch(ics, /VTIMEZONE|TZID=|X-WR-/);
+    assert.ok(ics.includes(`${markers}BEGIN:VALARM\r\n`));
+    assert.match(ics, /TRIGGER:-PT5M/);
+    assert.match(ics, /DESCRIPTION:Meeting notes/);
+    assert.match(compact.get(core.stableToken('all-day')).ics, /DTSTART;VALUE=DATE:20260725\r\nDTEND;VALUE=DATE:20260727/);
+    assert.equal(regular.get(key).name, `task-horizon-${owner}-${key}.ics`);
+    assert.match(regular.get(key).ics, /DTSTART;TZID=Asia\/Shanghai:20260724T200000/);
+
+    const fromServer = regular.get(key).ics.replace(/^UID:.+$/m, `UID:${uid}`)
+        .replace(/^(?:CATEGORIES|X-TASK-HORIZON-[A-Z]+):.*\r\n/gm, '')
+        .replace('TRIGGER:-PT5M', 'TRIGGER:-PT15M');
+    const expected = core.caldav.semanticICS(ics, true);
+    assert.equal(core.caldav.semanticICS(fromServer, true), expected, 'normalized time, server alarm and missing X fields do not trigger another PUT');
+    assert.notEqual(core.caldav.semanticICS(fromServer), core.caldav.semanticICS(ics));
+    for (const [before, after] of [['T120000Z', 'T123000Z'], ['Meeting notes', 'Edited'], ['SUMMARY:Review', 'SUMMARY:Later']]) {
+        assert.notEqual(core.caldav.semanticICS(ics.replace(before, after), true), expected);
+    }
+    const noAlarm = ics.replace(/BEGIN:VALARM[\s\S]*?END:VALARM\r\n/, '');
+    assert.equal(core.caldav.semanticICS(noAlarm, true), expected);
+    assert.notEqual(core.caldav.semanticICS(noAlarm), core.caldav.semanticICS(ics));
+
     const left = await core.hashText(core.stableStringify({ b: 2, a: [1, { d: 4, c: 3 }] }));
     const right = await core.hashText(core.stableStringify({ a: [1, { c: 3, d: 4 }], b: 2 }));
     assert.equal(left, right, 'semantic hashing must be independent of object key order');

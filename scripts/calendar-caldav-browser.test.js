@@ -7,6 +7,7 @@ const { chromium } = require('./i18n-browser-fixture');
 const root = path.resolve(__dirname, '..');
 const resources = new Map();
 const requests = [];
+let rejectMethod = '';
 let version = 0, incomplete = false, conflict = false, lostAck = false;
 const escapeXML = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const multi = body => `<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">${body}</d:multistatus>`;
@@ -18,6 +19,7 @@ function dav(request) {
     requests.push({ method: request.method, target, headers, body });
     assert.equal(headers.Authorization, `Basic ${Buffer.from('fixture-user:fixture-password').toString('base64')}`);
     assert.equal(request.payloadEncoding, 'base64');
+    if (request.method === rejectMethod) return { code: 0, data: { status: 400, body: '<html>private detail</html>' } };
     let status = 200, result = '';
     if (request.method === 'PROPFIND') {
         status = 207;
@@ -104,6 +106,19 @@ const server = http.createServer(async (req, res) => {
         });
         const discovered = await page.evaluate(() => __tmCalendarCaldav.discover());
         assert.deepEqual(discovered.map(item => item.name), ['main'], 'discovery follows principal/home and excludes todo-only and read-only calendars');
+        for (const [method, stage] of [['REPORT', '读取日程'], ['PUT', '新建日程']]) {
+            rejectMethod = method;
+            const beforeRejection = requests.length;
+            assert.equal(await page.evaluate(() => upload().catch(error => error.status)), 400);
+            const { lastError, counts } = await page.evaluate(() => __tmCalendarCaldav.getStatus());
+            assert.ok(lastError.includes(stage) && lastError.includes(method) && lastError.includes('HTTP 400'), lastError);
+            assert.doesNotMatch(lastError, /private detail|fixture-user|fixture-password|\.ics/);
+            assert.equal(counts, null);
+            assert.deepEqual(requests.slice(beforeRejection).map(r => r.method), method === 'PUT' ? ['REPORT', 'PUT'] : ['REPORT'],
+                'a rejected request stops the upload without retries or cleanup');
+            assert.equal(resources.size, 0);
+        }
+        rejectMethod = '';
         resources.set('/calendars/main/foreign.ics', { etag: '"foreign"', ics: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:foreign\r\nSUMMARY:Personal\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' });
         assert.deepEqual(await page.evaluate(() => upload()), { created: 2, updated: 0, deleted: 0, unchanged: 0 });
         assert.equal(resources.size, 3);
@@ -111,6 +126,8 @@ const server = http.createServer(async (req, res) => {
         assert.ok(original);
         assert.match(original[1].ics, /DESCRIPTION:中文备注\\n第二行/);
         assert.match(original[1].ics, /TRIGGER:-PT15M/);
+        assert.match(original[1].ics, /X-TASK-HORIZON-OWNER:fixture-owner\r\nX-TASK-HORIZON-KEY:[a-f0-9]+\r\nBEGIN:VALARM\r\n/);
+        assert.match(original[1].ics, /END:VALARM\r\nEND:VEVENT\r\n/);
         assert.deepEqual(await page.evaluate(() => upload()), { created: 0, updated: 0, deleted: 0, unchanged: 2 });
         assert.deepEqual(await page.evaluate(() => __tmCalendarCaldav.uploadNow({ interactive: true })), { created: 0, updated: 0, deleted: 0, unchanged: 2 });
         assert.equal(await page.evaluate(() => notifications.at(-1).kind), 'success');
@@ -131,6 +148,7 @@ const server = http.createServer(async (req, res) => {
         await page.evaluate(() => { events[0].title = 'Local edit'; });
         assert.equal(await page.evaluate(() => __tmCalendarCaldav.uploadNow({ interactive: true }).then(() => 0, error => error.status)), 412);
         assert.equal(await page.evaluate(() => notifications.at(-1).kind), 'error');
+        assert.match(await page.evaluate(() => notifications.at(-1).message), /更新日程.*PUT.*HTTP 412/);
         assert.ok(!requests.some(item => item.method === 'PUT' && !item.headers['If-Match'] && !item.headers['If-None-Match']), 'conflicts never trigger unconditional PUT');
         conflict = false;
         lostAck = true;
@@ -201,6 +219,317 @@ const server = http.createServer(async (req, res) => {
         await page.waitForFunction(() => rechecks === 2 && !__tmCalendarCaldav.isRunning());
         await page.evaluate(() => { __tmCalendarCaldav.cleanup(); });
         assert.equal(await page.evaluate(() => __tmCalendarCaldav.automatic()), false);
+        const rebuild = page.locator('[data-tm-caldav-field="dingTalkRebuild"]');
+        assert.equal(await rebuild.isVisible(), false);
+        await page.evaluate(() => {
+            store.data.calendarCaldav.mode = 'manual';
+            store.data.calendarCaldav.calendarUrl = 'https://calendar.dingtalk.com/dav/fixture/primary/';
+            document.body.innerHTML = __tmCalendarCaldav.renderSettings(store);
+        });
+        assert.equal(await rebuild.isVisible(), true);
+        assert.equal(await rebuild.isChecked(), true, 'DingTalk defaults to compatibility updates');
+        await rebuild.uncheck();
+        assert.equal(await page.evaluate(() => diskCaldav.dingTalkRebuild), false);
+        await page.evaluate(() => { document.body.innerHTML = __tmCalendarCaldav.renderSettings(store); });
+        assert.equal(await rebuild.isChecked(), false, 'an explicit opt-out persists');
+        await page.evaluate(() => {
+            const select = document.querySelector('[data-tm-caldav-field="calendarUrl"]');
+            select.add(new Option('second', 'https://calendar.dingtalk.com/dav/fixture/second/'));
+            select.selectedIndex = 1;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        assert.equal(await rebuild.isChecked(), true);
+        assert.equal(await page.evaluate(() => diskCaldav.dingTalkRebuild), true);
+        await page.locator('[data-tm-caldav-field="username"]').fill('other');
+        await page.locator('[data-tm-caldav-field="username"]').dispatchEvent('change');
+        assert.equal(await page.evaluate(() => diskCaldav.dingTalkRebuild), undefined, 'switching accounts clears the old preference');
+        assert.equal(await rebuild.isVisible(), false);
+        const confirmations = [];
+        page.on('dialog', async dialog => {
+            confirmations.push(dialog.message());
+            if (confirmations.length === 2) await dialog.accept();
+            else await dialog.dismiss();
+        });
+        // Offline provider fixture: all I/O is handled by this in-memory transport.
+        const dingTalk = await page.evaluate(async () => {
+            const core = window.__tmCalendarSubscriptionCore;
+            const target = 'https://calendar.dingtalk.com/dav/fixture/primary/';
+            const range = { startAt: Date.UTC(2026, 10, 1), endAt: Date.UTC(2026, 11, 1) };
+            const event = { uidSeed: 's', title: 'Test', startAt: Date.UTC(2026, 10, 3, 1) };
+            const make = (owner, events = [event]) => core.caldav.resources({ events }, owner, core, undefined, target);
+            const desired = await make('owner');
+            const changed = await make('owner', [{ ...event, title: 'New', description: 'Edited', startAt: event.startAt + 600000 }]);
+            const resources = new Map(), writes = [], counts = [], reports = [], methods = [];
+            let version = 0, mode, stale, activate;
+            const uidOf = ics => ics.match(/^UID:(.+)$/m)[1];
+            const seed = ics => {
+                const uid = uidOf(ics);
+                const data = ics.replace(/^(?:CATEGORIES|X-TASK-HORIZON-[A-Z]+):.*\r\n/gm, '')
+                    .replace('END:VEVENT', 'BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Test\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT');
+                resources.set(uid, { ics: data, etag: `"v${++version}"` });
+                return uid;
+            };
+            const original = [...desired.values()][0].ics, uid = uidOf(original);
+            const foreign = seed([...(await make('other')).values()][0].ics);
+            const transport = async (url, method, { body, headers }) => {
+                methods.push(method);
+                if (method === 'REPORT') {
+                    const ids = Array.from(body.matchAll(/<d:href>\/dav\/fixture\/primary\/([\da-f-]+)<\/d:href>/g), m => m[1]);
+                    const metadata = !body.includes('<c:calendar-data/>');
+                    if (metadata && !body.includes('<c:time-range start="20261101T000000Z" end="20261201T000000Z"/>')) throw Error('wrong range');
+                    if (!metadata && (!ids.length || ids.length > 50 || !body.includes('calendar-multiget'))) throw Error('unexpected full read');
+                    reports.push(metadata ? 'index' : ids);
+                    const rows = (metadata ? [...resources.keys()] : ids).map(key => {
+                        if (mode === 'partial') return '';
+                        const item = resources.get(key);
+                        const href = `<d:href>/dav/fixture/primary/${key}</d:href>`;
+                        if (!item) return `<d:response>${href}<d:status>HTTP/1.1 404</d:status></d:response>`;
+                        const data = metadata ? '' : `<c:calendar-data>${item.ics.replaceAll('\r', '&#13;')}</c:calendar-data>`;
+                        return `<d:response>${href}<d:propstat><d:prop><d:getetag>${item.etag}</d:getetag>${data}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+                    }).reverse().join('');
+                    return { status: 207, body: `<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">${rows}</d:multistatus>` };
+                }
+                const name = url.slice(target.length), prev = resources.get(name);
+                if (method === 'GET') {
+                    if (!prev || mode === 'missingGet') return { status: 404 };
+                    const extra = mode === 'invite' ? 'ATTENDEE:mailto:other@example.org\r\n' : mode === 'repeat' ? 'RRULE:FREQ=WEEKLY\r\n' : '';
+                    return { status: 200, headers: { Etag: [prev.etag] }, body: prev.ics.replace('END:VEVENT',
+                        `ORGANIZER:mailto:self@example.org\r\nATTENDEE:mailto:self@example.org\r\n${extra}END:VEVENT`) };
+                }
+                if (name === foreign || name === foreign + '.ics') throw Error('foreign event touched');
+                writes.push([method, name, headers]);
+                if (headers['If-Match']) {
+                    if (headers['If-Match'] !== prev?.etag) return { status: 412 };
+                    if (method === 'DELETE') {
+                        if (mode === 'conflict') return { status: 412 };
+                        if (mode === 'delete404') return { status: 404 };
+                        resources.delete(name);
+                    } else {
+                        if (uidOf(body) !== name) throw Error('changed UID on native PUT');
+                        if (mode !== 'noop') seed(body);
+                    }
+                    return { status: 204, headers: { Etag: [`W/${resources.get(name)?.etag || prev.etag}`] } };
+                }
+                if (method !== 'PUT' || headers['If-None-Match'] !== '*' || name !== uidOf(body) + '.ics') throw Error('unsafe request');
+                if (mode === 'fail' || resources.has(uidOf(body))) return { status: 412 };
+                if (mode === 'ambiguous') return { status: 204 };
+                if (mode === 'delay') activate = () => seed(body);
+                else seed(body);
+                if (mode === 'cancel') stale = true;
+                if (mode === 'race') resources.get(uid).etag = '"another-version"';
+                return { status: mode === 'lost' ? 599 : 201 };
+            };
+            const client = core.caldav.createClient({ url: target }, transport);
+            const sync = async (items, behavior = '', rebuild, extra = {}) => {
+                mode = behavior;
+                stale = false;
+                const start = writes.length, reads = reports.length, offset = methods.length;
+                const result = await core.caldav.upload(client, target, 'owner', items, () => {
+                    if (stale) throw core.caldav.fail('changed');
+                }, status => counts.push(status), range, { ...extra, dingTalkRebuild: rebuild })
+                    .catch(error => error.status || error.code);
+                return { result, methods: methods.slice(offset), writes: writes.slice(start), reports: reports.slice(reads) };
+            };
+            const missingRange = await client.list(target, 'owner').catch(error => error.code);
+            const ambiguousCreate = await sync(desired, 'ambiguous');
+            const created = await sync(desired);
+            const unchanged = await sync(desired);
+            const obsolete = seed([...(await make('owner', [{ ...event, uidSeed: 'outdated' }])).values()][0].ics);
+            const before = counts.length;
+            const noop = await sync(changed, 'noop', false);
+            const falseCounts = counts.slice(before);
+            const declined = await sync(desired, '', true, { confirmOrphan: () => false });
+            const repaired = await sync(desired, '', true, { confirmOrphan: body => uidOf(body) === obsolete });
+            const native = await sync(changed, '', false);
+            const partial = await sync(desired, 'partial');
+            const protectedCases = {};
+            for (const behavior of ['invite', 'repeat', 'missingGet', 'fail', 'ambiguous', 'cancel', 'race', 'conflict']) {
+                for (const key of resources.keys()) if (key !== foreign) resources.delete(key);
+                for (const name of Object.keys(localStorage)) if (name.startsWith('tm-caldav-index-v1:')) localStorage.removeItem(name);
+                seed(original);
+                const initial = await sync(desired);
+                if (initial.result.unchanged !== 1) throw Error(`reset failed: ${initial.result}`);
+                const attempt = await sync(changed, behavior, true);
+                protectedCases[behavior] = [attempt.result, attempt.writes.map(w => w[0]), resources.has(uid)];
+            }
+            const disabled = await sync(changed, '', false);
+            const mismatched = await sync(desired, '', true);
+            const resumed = await sync(changed, '', true);
+            const replaced = await sync(desired, 'delay', true);
+            const stable = await sync(desired, '', true);
+            const earlyDelete = await sync(new Map());
+            const earlyEdit = await sync(changed);
+            activate();
+            const lost = await sync(changed, 'lost', true);
+            const retried = await sync(changed, '', true);
+            const third = await sync(desired, '', true);
+            for (const name of Object.keys(localStorage)) if (name.startsWith('tm-caldav-index-v1:')) localStorage.removeItem(name);
+            const upgrade = await sync(desired, '', true, { importExisting: true });
+            const refusedDelete = await sync(new Map(), 'delete404');
+            const queuedRepair = await sync(new Map(), '', true, { confirmOrphan: () => { throw Error('already tracked'); } });
+            const deleted = await sync(new Map());
+            // Exercise the manual-mode timer with an index from the early v6 build.
+            const runtime = window.__tmCalendarCaldav;
+            const cfg = { enabled: true, mode: 'manual', calendarUrl: target, namespace: 'owner', url: target };
+            let snapshot = [event], missing, retry;
+            const realTimer = window.setTimeout;
+            window.setTimeout = (fn, ms, ...rest) => {
+                if (ms !== 75000) return realTimer(fn, ms, ...rest);
+                retry = fn;
+                return -1;
+            };
+            runtime.configure({ getStore: () => ({ data: { calendarCaldav: cfg } }), collect: async () => ({ events: snapshot, range }),
+                request: async (url, method, opts) => {
+                    if (method === 'PUT') {
+                        missing = opts.body;
+                        return { status: 201 };
+                    }
+                    if (method === 'REPORT') {
+                        const result = resources.get(uid);
+                        const status = result ? `<d:propstat><d:prop><d:getetag>${result.etag}</d:getetag><c:calendar-data>${result.ics}</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>` : '<d:status>HTTP/1.1 404</d:status>';
+                        return { status: 207, body: `<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>${target}${uid}</d:href>${status}</d:response></d:multistatus>` };
+                    }
+                    if (method === 'GET') return { status: 200, body: resources.get(uid).ics, headers: { ETag: resources.get(uid).etag } };
+                    if (method !== 'DELETE' || url !== target + uid || opts.headers['If-Match'] !== resources.get(uid).etag) throw Error('unexpected retry write');
+                    resources.delete(uid);
+                    return { status: 204 };
+                } });
+            const pendingTests = [];
+            for (const restore of [true, false]) {
+                await runtime.uploadNow();
+                const storageKey = Object.keys(localStorage).find(name => name.startsWith('tm-caldav-index-v1:'));
+                const entries = JSON.parse(localStorage.getItem(storageKey));
+                // Each scenario starts with the same transient multiget miss.
+                if (resources.has(uid)) { missing = original; resources.delete(uid); }
+                entries[0][1].length = 2;
+                localStorage.setItem(storageKey, JSON.stringify(entries));
+                snapshot = [];
+                const error = await runtime.uploadNow().catch(e => e.code);
+                const kept = JSON.parse(localStorage.getItem(storageKey)).length;
+                if (missing) seed(missing);
+                missing = null;
+                snapshot = restore ? [event] : [{ ...event, uidSeed: 'unsynced' }];
+                retry();
+                while (runtime.isRunning()) await new Promise(resolve => realTimer(resolve, 0));
+                const after = JSON.parse(localStorage.getItem(storageKey));
+                pendingTests.push([error, kept, resources.has(uid), runtime.getStatus().counts?.deleted, !!missing, after[0]?.[1]?.[3] ?? 0]);
+            }
+            runtime.cleanup();
+            window.setTimeout = realTimer;
+            // A genuinely absent event requires a second miss and a separate GET, even on the next manual upload.
+            await sync(desired);
+            resources.delete(uid);
+            const firstMiss = await sync(new Map());
+            const immediateMiss = await sync(new Map());
+            const now = Date.now;
+            Date.now = () => now() + 75001;
+            const confirmedMissing = await sync(new Map());
+            Date.now = now;
+            const cleared = await sync(new Map());
+            const misses = [firstMiss, immediateMiss, confirmedMissing, cleared].map(run => [run.result.deleted ?? run.result, run.methods]);
+            // Use the actual repair button and dialogs against an untracked event from an older build.
+            seed(original);
+            binding.abort();
+            const repairStore = { data: { calendarCaldav: cfg } };
+            runtime.configure({ getStore: () => repairStore, collect: async () => ({ events: [], range }), request: transport });
+            document.body.innerHTML = runtime.renderSettings(repairStore);
+            const controller = new AbortController();
+            runtime.bind(document.body, repairStore, controller.signal);
+            const repairUi = [];
+            for (let n = 0; n < 2; n++) {
+                const offset = writes.length;
+                document.querySelector('[data-tm-caldav-action="repair"]').click();
+                while (runtime.isRunning()) await new Promise(resolve => realTimer(resolve, 0));
+                repairUi.push([resources.has(uid), writes.slice(offset).map(w => w[0]), runtime.getStatus().counts?.deleted]);
+            }
+            controller.abort();
+            runtime.cleanup();
+            const many = Array.from({ length: 1000 }, (_, n) => ({ ...event, uidSeed: `scale:${n}` }));
+            const batch = await make('owner', many);
+            const first = await sync(batch);
+            const repeat = await sync(batch);
+            many[521].title = 'Just one change';
+            const single = await sync(await make('owner', many));
+            const sizes = [first, repeat, single].map(run => [run.result, run.writes.length, run.reports.map(ids => ids.length)]);
+            const singleUid = [...batch.values()][521].name.slice(0, -4);
+            const replacementUid = single.writes[0][1].slice(0, -4);
+            const targeted = single.reports.every(ids => ids.every(id => id === singleUid || id === replacementUid))
+                && single.writes[1][1] === singleUid;
+            return { uid, missingRange, ambiguousCreate, created, unchanged, noop, falseCounts, native, protectedCases, disabled, mismatched, earlyDelete, earlyEdit,
+                resumed, replaced, stable, lost, retried, third, partial, upgrade, declined, repaired, refusedDelete, queuedRepair, pendingTests, misses, repairUi, deleted, sizes, targeted, onlyForeign: resources.size === 1001 && resources.has(foreign) };
+        });
+        assert.equal(dingTalk.missingRange, 'incompleteResponse');
+        assert.equal(dingTalk.ambiguousCreate.result, 'dingTalkUnconfirmed');
+        assert.deepEqual(dingTalk.ambiguousCreate.methods, ['PUT']);
+        assert.equal(dingTalk.created.result.created, 1);
+        assert.deepEqual(dingTalk.created.reports, []);
+        assert.deepEqual(dingTalk.unchanged.reports, []);
+        assert.equal(dingTalk.partial.result, 'incompleteResponse');
+        assert.deepEqual(dingTalk.partial.writes, []);
+        assert.deepEqual(dingTalk.declined.writes, []);
+        assert.equal(dingTalk.repaired.result.deleted, 1);
+        assert.deepEqual(dingTalk.repaired.methods, ['REPORT', 'REPORT', 'GET', 'DELETE']);
+        assert.equal(dingTalk.refusedDelete.result, 'dingTalkDeletePending');
+        assert.deepEqual(dingTalk.queuedRepair.methods, ['REPORT'], 'manual repair must not interfere with pending deletions');
+        assert.deepEqual(dingTalk.pendingTests, [
+            ['dingTalkDeleteScheduled', 1, true, 0, false, 0],
+            ['dingTalkDeleteScheduled', 1, false, 1, false, 0],
+        ], 'retry only still-missing schedules without publishing unrelated local changes');
+        assert.deepEqual(dingTalk.misses, [
+            ['dingTalkDeletePending', ['REPORT']], ['dingTalkDeletePending', ['REPORT']],
+            [0, ['REPORT', 'GET']], [0, []],
+        ], 'only forget an absent item after two spaced misses and a GET 404');
+        assert.equal(confirmations.length, 2);
+        for (const text of confirmations) assert.match(text, /Test\n.*2026/);
+        assert.deepEqual(dingTalk.repairUi, [[true, [], 0], [false, ['DELETE'], 1]]);
+        assert.equal(dingTalk.upgrade.result.unchanged, 1);
+        assert.equal(dingTalk.upgrade.reports[0], 'index');
+        assert.deepEqual(dingTalk.upgrade.writes, []);
+        assert.deepEqual(dingTalk.sizes, [
+            [{ created: 1000, updated: 0, deleted: 0, unchanged: 0 }, 1000, []],
+            [{ created: 0, updated: 0, deleted: 0, unchanged: 1000 }, 0, []],
+            [{ created: 0, updated: 1, deleted: 0, unchanged: 999 }, 2, [1]],
+        ]);
+        assert.equal(dingTalk.targeted, true);
+        assert.deepEqual(dingTalk.created.writes, [['PUT', `${dingTalk.uid}.ics`, { 'If-None-Match': '*' }]]);
+        assert.equal(dingTalk.unchanged.result.unchanged, 1);
+        assert.equal(dingTalk.noop.result, 'dingTalkUnconfirmed');
+        assert.deepEqual(dingTalk.falseCounts, [], 'an unchanged 204 cannot count as successful or trigger cleanup');
+        assert.deepEqual(dingTalk.noop.writes, [['PUT', dingTalk.uid, { 'If-Match': '"v2"' }]]);
+        assert.equal(dingTalk.native.result.updated, 1);
+        assert.deepEqual(dingTalk.native.methods, ['REPORT', 'PUT']);
+        assert.deepEqual(dingTalk.noop.methods, ['REPORT', 'PUT']);
+        assert.deepEqual(dingTalk.deleted.methods, ['REPORT', 'GET', 'DELETE']);
+        assert.deepEqual(dingTalk.protectedCases, {
+            invite: ['dingTalkProtected', [], true], repeat: ['dingTalkProtected', [], true],
+            missingGet: [404, [], true], fail: [412, ['PUT'], true], ambiguous: ['dingTalkUnconfirmed', ['PUT'], true],
+            cancel: ['changed', ['PUT'], true], race: [412, ['PUT', 'DELETE'], true],
+            conflict: [412, ['PUT', 'DELETE'], true],
+        });
+        for (const conflict of [dingTalk.disabled, dingTalk.mismatched]) {
+            assert.equal(conflict.result, 'dingTalkConflict');
+            assert.deepEqual(conflict.writes, []);
+        }
+        for (const recovery of [dingTalk.resumed, dingTalk.retried]) {
+            assert.equal(recovery.result.updated, 1);
+            assert.deepEqual(recovery.writes.map(w => w[0]), ['DELETE'], 'recover the verified pair without a second create');
+        }
+        assert.equal(dingTalk.lost.result, 599);
+        assert.deepEqual(dingTalk.stable.methods, [], 'a 201 is committed even before the new event is visible');
+        assert.equal(dingTalk.earlyDelete.result, 'dingTalkDeletePending');
+        assert.deepEqual(dingTalk.earlyDelete.methods, ['REPORT']);
+        assert.equal(dingTalk.earlyEdit.result, 'dingTalkNotVisible');
+        assert.deepEqual(dingTalk.earlyEdit.methods, ['REPORT'], 'a missing event is never polled or recreated');
+        for (const result of [dingTalk.replaced, dingTalk.third]) {
+            assert.equal(result.result.updated, 1);
+            assert.deepEqual(result.methods, ['REPORT', 'GET', 'PUT', 'DELETE'], 'no readback after PUT or DELETE');
+            assert.deepEqual(result.writes.map(w => w[0]), ['PUT', 'DELETE']);
+            assert.notEqual(result.writes[0][1], result.writes[1][1] + '.ics');
+        }
+        assert.equal(dingTalk.stable.result.unchanged, 1);
+        assert.deepEqual(dingTalk.stable.writes, []);
+        assert.equal(dingTalk.deleted.result.deleted, 1);
+        assert.equal(dingTalk.onlyForeign, true);
         assert.deepEqual(errors, []);
         console.log('CalDAV browser behavior passed: discovery, Unicode/alarms, create/update/delete, stable identity, dedupe, partial reads, conflicts, lost responses, stale snapshots, device isolation and settings.');
     } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

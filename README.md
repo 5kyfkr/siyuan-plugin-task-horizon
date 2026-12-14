@@ -6,6 +6,18 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.1
+
+**Calendar · DingTalk CalDAV**
+
+- For DingTalk, enter `https://calendar.dingtalk.com/dav/users` as the **CalDAV server URL**, click **Discover calendars**, and select the target calendar.
+- Use **Check for missed deletions** to review each event by title and time before deleting it from DingTalk.
+- Fix HTTP 400 errors when creating events and edits that failed to appear in DingTalk. **DingTalk compatibility mode** is on by default and recreates personal, non-recurring events to apply edits. Details added only in DingTalk may be lost.
+- Incremental uploads skip unchanged events. If DingTalk temporarily cannot find an event marked for deletion, Task Horizon retries once in the background after 75 seconds.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.0
 
 **Recurring tasks**
@@ -26,9 +38,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Reduce repeated reads and writes when opening the workspace, switching document groups, and editing fields in the Quickbar.
 - Quickbar edits to Pomodoro counts now use the attribute names you configured.
 - After you check or uncheck a task in a note, the task view reflects the change when you switch back.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.6.9
 
