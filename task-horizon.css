@@ -16722,6 +16722,17 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     color: var(--tm-secondary-text);
 }
 
+.tm-btn.tm-task-time-hub__skip {
+    width: 100%;
+    font-size: 12px;
+    min-height: 30px;
+}
+
+.tm-task-detail-core-chip__face[data-tm-detail-chip-face="tomatoSummary"] small {
+    color: var(--tm-secondary-text);
+    white-space: nowrap;
+}
+
 .tm-task-time-hub__preview {
     display: flex;
     flex-wrap: wrap;
@@ -17163,6 +17174,57 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 .tm-task-detail-history-delete:focus-visible {
     background: color-mix(in srgb, var(--destructive) 10%, transparent 90%);
     outline: none;
+}
+
+.tm-task-detail-history-list--repeat {
+    gap: 0;
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-item {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-item + .tm-task-detail-history-item {
+    border-top: 1px solid var(--tm-border-color);
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-main {
+    min-width: 0;
+    padding-inline-start: 0.5em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-main span {
+    color: var(--tm-secondary-text);
+    font-weight: 400;
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-delete {
+    display: inline-grid;
+    place-items: center;
+    margin-inline-start: auto;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    color: var(--tm-secondary-text);
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-delete:is(:hover, :focus-visible) {
+    color: var(--destructive);
+}
+
+.tm-task-detail-history-list--repeat .tm-task-detail-history-delete:focus-visible {
+    outline: 2px solid currentColor;
 }
 
 .tm-recurring-instance-badge {

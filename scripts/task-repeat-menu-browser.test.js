@@ -29,6 +29,7 @@ assert.equal(customHandlers.length, 2);
 assert.equal(positioners.length, 2);
 const production = [
     fn(model, '__tmNormalizeDateOnly'),
+    fn(read('task-runtime/54-recurring-task-runtime.js'), '__tmGetTaskRepeatRule'),
     fn(read('task-runtime/54-recurring-task-runtime.js'), '__tmGetTaskRepeatScheduleSignature'),
     section(model, '    function __tmParseTaskRepeatJson(', '    function __tmIsRecurringInstanceTask('),
     section(read('20-api-and-runtime-services.js'), '    const __tmModalStack = [];', '    function __tmGetTodayDateKey('),
@@ -245,6 +246,7 @@ async function run() {
             ${historyMoreHandler}
         })();` });
         assert.equal(await page.locator('.tm-task-detail-history-item').count(), 50);
+        assert.match(await page.locator('.tm-task-detail-history-main').first().innerText(), /第 1\/150 次/);
         await page.locator('[data-tm-repeat-history-more]').evaluate(button => {
             button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -254,6 +256,9 @@ async function run() {
         await page.waitForFunction(() => document.querySelectorAll('.tm-task-detail-history-item').length === 120);
         assert.equal(await page.locator('[data-tm-repeat-history-more]').count(), 0);
         assert.equal(await page.locator('[data-tm-detail-repeat-history-delete]').evaluateAll(buttons => new Set(buttons.map(button => button.dataset.tmDetailRepeatHistoryDelete)).size), 120);
+        assert.equal(await page.locator('#history details, #history summary').count(), 0);
+        assert.match(await page.locator('.tm-task-detail-history-main').last().innerText(), /第 120\/150 次/);
+        assert.equal(await page.locator('[data-tm-detail-repeat-history-delete]').last().isVisible(), true);
         await page.locator('[data-tm-detail-repeat-history-delete]').last().click();
         assert.equal(await page.evaluate(() => confirmations), 1, 'appended records retain the delegated delete handler');
         assert.equal(await page.evaluate(() => task.repeatHistory.length), 120, 'pagination does not truncate stored history');

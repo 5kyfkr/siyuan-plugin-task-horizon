@@ -1403,13 +1403,13 @@ return finish(false, 'noop');
         return finish(true, 'applied');
     }
 
-    async function __tmEnsureTaskInStateById(id) {
+    async function __tmEnsureTaskInStateById(id, fetchedRow = null) {
         const tid = String(id || '').trim();
         if (!tid) return null;
         const exists = globalThis.__tmTaskBoundary?.getTask?.(tid) || null;
         if (exists) return exists;
-        let row = null;
-        try { row = await API.getTaskById(tid); } catch (e) { row = null; }
+        // Resolving a block binding may already have fetched this exact task.
+        const row = fetchedRow?.id === tid ? fetchedRow : await API.getTaskById(tid).catch(() => null);
         if (!row || typeof row !== 'object') return null;
         const task = { ...row };
         try {
@@ -3379,7 +3379,7 @@ if (ev) {
             && typeof __tmIsRecurringNativeDoneHeld === 'function'
             && __tmIsRecurringNativeDoneHeld(task)) {
             const heldState = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state || '');
-            const heldCompletedAt = String(heldState.lastCompletedAt || '').trim();
+            const heldCompletedAt = String(heldState.lastCompletionId || heldState.lastCompletedAt || '').trim();
             if (heldCompletedAt && typeof __tmDeleteTaskRepeatHistoryEntry === 'function') {
                 try {
                     const result = await __tmDeleteTaskRepeatHistoryEntry(tid, heldCompletedAt, {
@@ -3607,35 +3607,18 @@ if (ev) {
         // 1. 重新加载数据 (带重试机制，等待索引更新)
         let flatTasks = [];
         let queryTime = 0;
-
-        if (expectId) {
-            let retries = 0;
-            const maxRetries = 20; // 最多等待 5秒 (250ms * 20)
-            while (retries < maxRetries) {
-                const res = await API.getTasksByDocuments([docId], __TM_TASK_INDEX_QUERY_LIMIT, { forceFresh: opts.forceFresh === true });
-
-                // 检查是否包含期望的ID
-                if (res.tasks && res.tasks.find(t => t.id === expectId)) {
-                    flatTasks = res.tasks;
-                    queryTime = res.queryTime;
-                    break;
-                }
-
-                // 如果是最后一次重试，仍然使用当前结果
-                if (retries === maxRetries - 1) {
-                    flatTasks = res.tasks || [];
-                    queryTime = res.queryTime || 0;
-                    break;
-                }
-
-                // 如果没找到，等待后重试
-                await new Promise(r => setTimeout(r, 250));
-                retries++;
-            }
-        } else {
-             const res = await API.getTasksByDocuments([docId], __TM_TASK_INDEX_QUERY_LIMIT, { forceFresh: opts.forceFresh === true });
-             flatTasks = res.tasks || [];
-             queryTime = res.queryTime || 0;
+        const attempts = expectId ? 20 : 1;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            const res = await API.getTasksByDocuments([docId], __TM_TASK_INDEX_QUERY_LIMIT, {
+                forceFresh: opts.forceFresh === true || attempt > 0,
+            });
+            // Only a complete document can replace the store, including a confirmed empty document.
+            if (!Array.isArray(res?.tasks) || res.stale || res.cancelled || res.readFailure || res.truncated
+                || res.queryLimit?.truncated || Number(res.limitReached) > 0 || res.limitReachedDocIds?.length) return false;
+            flatTasks = res.tasks;
+            queryTime = res.queryTime || 0;
+            if (!expectId || flatTasks.some(t => t.id === expectId)) break;
+            if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, 250));
         }
 
         // 1.5 注入强制任务（乐观更新）
@@ -3715,16 +3698,14 @@ if (ev) {
         // 2. 构建树
         const taskMap = new Map();
         let rootTasks = [];
-        const isValidValue = (val) => val !== undefined && val !== null && val !== '' && val !== 'null';
-
-        // 先创建所有节点（从 MetaStore 读取所有自定义属性，不依赖 SQL 查询）
+        const fieldSpecs = __tmGetTaskInlineAttrSpecs().filter(spec => spec.taskMetaField);
+        const normalizeOptions = { allowCustomFieldBackfill: false, docDisplayNameCache: new Map() };
         flatTasks.forEach(t => {
             const parsed = API.parseTaskStatus(t.markdown);
             const taskId = String(t?.id || '').trim();
             const parsedMarker = __tmNormalizeTaskStatusMarker(parsed?.marker, parsed.done ? 'X' : ' ');
 
             const meta = MetaStore.get(taskId) || {};
-            const allowVisibleDateFallback = __tmHasPendingVisibleDatePersistence(String(t.id || '').trim());
             const oldTaskState = oldTaskStateById.get(taskId) || null;
             const freshCustomFieldValues = t?.customFieldValues
                 && typeof t.customFieldValues === 'object'
@@ -3750,7 +3731,7 @@ if (ev) {
             const metaAttachmentPaths = Object.prototype.hasOwnProperty.call(meta, 'attachments')
                 ? __tmNormalizeTaskAttachmentPaths(meta.attachments)
                 : [];
-            const nextAttachmentPaths = dbAttachmentPaths.length ? dbAttachmentPaths : metaAttachmentPaths;
+            const nextAttachmentPaths = dbAttachmentPaths.length || __tmHasTaskAttachmentAttrSnapshot(t) ? dbAttachmentPaths : metaAttachmentPaths;
             const dbAttachmentMeta = Array.from(__tmGetTaskAttachmentMetaMap(t).values());
             const metaAttachmentMeta = Object.prototype.hasOwnProperty.call(meta, 'attachmentMeta')
                 ? meta.attachmentMeta
@@ -3787,64 +3768,19 @@ if (ev) {
                 __tmResolvedFlowRank: Number.isFinite(resolvedFlowRank) ? resolvedFlowRank : undefined,
                 children: [],
                 dateMode: String(t.date_mode || t.dateMode || '') === 'rollup' ? 'rollup' : 'manual',
-                priority: (() => {
-                    const dbv = String(t.priority ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'priority') ? String(meta.priority ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                duration: (() => {
-                    const dbv = String(t.duration ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'duration') ? String(meta.duration ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                remark: (() => {
-                    const dbv = String(t.remark ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'remark') ? String(meta.remark ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                startDate: (() => {
-                    const dbv = String(t.start_date ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'startDate') ? String(meta.startDate ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (allowVisibleDateFallback && isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                completionTime: (() => {
-                    const dbv = String(t.completion_time ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'completionTime')
-                        ? String(meta.completionTime ?? '')
-                        : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (allowVisibleDateFallback && isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                customTime: (() => {
-                    const dbv = String(t.custom_time ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'customTime') ? String(meta.customTime ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (allowVisibleDateFallback && isValidValue(mv)) return mv;
-                    return dbv;
-                })(),
-                pinned: (() => {
-                    const raw = Object.prototype.hasOwnProperty.call(meta, 'pinned') ? meta.pinned : t.pinned;
-                    if (typeof raw === 'boolean') return raw;
-                    const s = String(raw || '').trim().toLowerCase();
-                    return s === 'true' || s === '1';
-                })(),
-                customStatus: (() => {
-                    const dbv = String(t.custom_status ?? '');
-                    const mv = Object.prototype.hasOwnProperty.call(meta, 'customStatus') ? String(meta.customStatus ?? '') : '';
-                    if (isValidValue(dbv)) return dbv;
-                    if (isValidValue(mv)) return mv;
-                    return dbv;
-                })()
+                attrHostId: t.attrHostId || t.attr_host_id || taskId,
+                bookmark: t.bookmark,
+                __tmTaskMetaAttrFieldsLoaded: { ...(t.__tmTaskMetaAttrFieldsLoaded || t.taskMetaAttrFieldsLoaded || {}) },
             };
+            // Copy only declared fields. Preserve explicit clears, including when an older alias is still populated.
+            for (const { alias, taskMetaField: field } of fieldSpecs) {
+                const value = t[alias] ?? t[field];
+                if (value == null || value === 'null') continue;
+                nextTask[alias] = nextTask[field] = value;
+                nextTask.__tmTaskMetaAttrFieldsLoaded[field] = true;
+            }
+            nextTask.taskMetaAttrFieldsLoaded = nextTask.__tmTaskMetaAttrFieldsLoaded;
+            normalizeTaskFields(nextTask, nextTask.docName, normalizeOptions);
             if (Object.keys(customFieldValues).length > 0 || hasFreshCustomFieldSnapshot || oldTaskState?.loadedAllCustomFields === true || Array.isArray(oldTaskState?.loadedCustomFieldIds)) {
                 nextTask.customFieldValues = __tmNormalizeTaskCustomFieldValues({}, customFieldValues);
                 nextTask.__customFieldRawValues = { ...customFieldValues };
@@ -4109,7 +4045,7 @@ if (ev) {
             __tmFreshTaskDetailDocReloads.set(docId, reloadPromise);
         }
         try {
-            await reloadPromise;
+            if (await reloadPromise === false) return task;
         } catch (e) {
             if (opts.throwOnFailure === true) throw e;
             return task;
@@ -5218,7 +5154,6 @@ if (ev) {
             try {
                 const removed = await __tmDeleteTaskRepeatHistoryEntry(recurringSourceTaskId, recurringCompletedAt, {
                     source: String(opts.source || 'task-delete-recurring-instance').trim() || 'task-delete-recurring-instance',
-                    resetNativeDone: true,
                 });
                 if (removed !== true) {
                     hint(__tmT("task.theRepeatRecordNoLongerExists2"), 'warning');

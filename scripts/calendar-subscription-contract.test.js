@@ -24,7 +24,8 @@ assert.match(buildBlock, /state\.scheduleCache\.lastLoadError[\s\S]*throw new Er
 assert.match(buildBlock, /result\.truncated === true[\s\S]*throw new Error/, 'truncated Tomato projections must fail publication');
 assert.match(buildBlock, /CALENDAR_SUBSCRIPTION_EVENT_LIMIT/, 'publisher must enforce the total instance limit');
 assert.match(buildBlock, /stableIdentity \|\| occurrenceKey/, 'adaptive follow-task reminders must keep a stable ICS UID when their date moves');
-assert.match(buildBlock, /const completed = isScheduleOccurrenceDone\(item, startAt\)[\s\S]*item\?\.scheduleDone === true[\s\S]*item\?\.completed === true[\s\S]*item\?\.done === true;\s*if \(settings\.icsExcludeCompletedSchedules === true && completed\) continue;\s*const event = \{/, 'completed schedule filtering must use the canonical schedule and occurrence completion states before projection');
+assert.match(buildBlock, /getScheduleCompletionTaskId\(item\)[\s\S]*isScheduleCompletionIndependent\(item\)[\s\S]*tmIsTaskDone[\s\S]*getScheduleSingleCompletionDone\(item\)/, 'linked and independent schedule completion must use their respective sources');
+assert.match(buildBlock, /const completed = scheduleCompleted\(item, occurrence\);\s*if \(excludeCompleted && completed\) continue;\s*const event = \{/, 'completed schedules must be excluded before projection');
 assert.equal((buildBlock.match(/icsExcludeCompletedSchedules/g) || []).length, 1, 'completed schedule filtering must not affect task dates or Tomato reminders');
 assert.match(buildBlock, /settings\.icsIncludeTaskDates[\s\S]*tmQueryCalendarTaskDateEvents[\s\S]*allowInactiveFullLoad: true[\s\S]*excludeCompleted: true/, 'task date events must be opt-in and exclude completed tasks');
 assert.match(buildBlock, /source: 'task'[\s\S]*allDay: true[\s\S]*startDate[\s\S]*endDate/, 'task date events must be serialized as all-day date ranges');

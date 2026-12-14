@@ -18193,7 +18193,7 @@
             const modal = document.createElement('div');
             modal.id = 'tm-calendar-recurring-scope-dialog';
             modal.className = 'tm-calendar-edit-modal';
-            modal.style.zIndex = String(getOverlayZIndex(state.modalEl, 200000) + 4);
+            modal.classList.add('tm-calendar-recurring-scope');
             const title = String(opt.title || __tmT("calendar.editRecurringSchedule")).trim() || __tmT("calendar.editRecurringSchedule");
             const message = String(opt.message || __tmT("calendar.thisIsARecurringScheduleChooseTheScopeOf")).trim() || __tmT("calendar.thisIsARecurringScheduleChooseTheScopeOf");
             modal.innerHTML = `
@@ -18219,7 +18219,8 @@
             };
             const onKeydown = (event) => {
                 if (event?.key === 'Escape') {
-                    try { event.preventDefault?.(); } catch (e) {}
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
                     finish('');
                 }
             };
@@ -18251,7 +18252,7 @@
             const modal = document.createElement('div');
             modal.id = 'tm-calendar-recurring-delete-scope-dialog';
             modal.className = 'tm-calendar-edit-modal';
-            modal.style.zIndex = String(getOverlayZIndex(state.modalEl, 200000) + 4);
+            modal.classList.add('tm-calendar-recurring-scope');
             const title = String(opt.title || __tmT("calendar.deleteRecurringSchedule")).trim() || __tmT("calendar.deleteRecurringSchedule");
             const message = String(opt.message || __tmT("calendar.thisIsARecurringScheduleChooseTheDeletionScope")).trim() || __tmT("calendar.thisIsARecurringScheduleChooseTheDeletionScope");
             modal.innerHTML = `
@@ -18276,7 +18277,8 @@
             };
             const onKeydown = (event) => {
                 if (event?.key === 'Escape') {
-                    try { event.preventDefault?.(); } catch (e) {}
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
                     finish('');
                 }
             };
@@ -19672,7 +19674,7 @@
                 const dateKey = String(ext?.__tmReminderDate || '').trim();
                 const timeKeys = Array.isArray(ext?.__tmReminderTimes) ? ext.__tmReminderTimes : [ext?.__tmReminderTime];
                 await setCalendarReminderOccurrenceDone(reminderId, dateKey, timeKeys, nextDone, { occurrenceNumber: ext?.__tmReminderOccurrenceNumber,
-                    taskOccurrenceId: ext?.__tmReminderTaskOccurrenceId, scheduleSignature: ext?.__tmReminderScheduleSignature });
+                    ...ext?.__tmReminderContext });
                 try { ext.__tmReminderDone = nextDone; } catch (e) {}
                 applied = true;
                 return true;
@@ -24777,8 +24779,7 @@
                 source: taskDateSourceName,
             };
             const initial = await Promise.resolve()
-                .then(() => window.tmQueryCalendarTaskDateEvents(listHistoryStart, end, queryOptions))
-                .catch(() => []);
+                .then(() => window.tmQueryCalendarTaskDateEvents(listHistoryStart, end, queryOptions));
 
             // tmQueryCalendarTaskDateEvents owns the deferred cache warm-up
             // and refreshes the mounted source when its full snapshot is ready.
@@ -26887,6 +26888,7 @@
             const titleBase = String(r.blockName || r.blockContent || r.title || '').trim() || __tmT("calendar.taskReminder");
             const times = getReminderTimes(r);
             const completedSet = getReminderCompletedSet(r);
+            const reminderContext = globalThis.__tomatoReminder?.getOccurrenceContext?.(r) || { taskOccurrenceId: r.taskRepeatState?.occurrenceId };
             for (let ts = start.getTime(); ts < end.getTime(); ts += dayMs) {
                 const day = new Date(ts);
                 const dateKey = formatDateKey(day);
@@ -26915,8 +26917,7 @@
                         __tmReminderDate: dateKey,
                         __tmReminderOccurrenceNumber: r.trigger === 'complete' ? Math.max(1, Number(r.repeatState?.occurrenceCount) || 1) : null,
                         __tmReminderTimes: times,
-                        __tmReminderTaskOccurrenceId: globalThis.__tomatoReminder?.getOccurrenceContext?.(r)?.taskOccurrenceId || r.taskRepeatState?.occurrenceId,
-                        __tmReminderScheduleSignature: globalThis.__tomatoReminder?.getOccurrenceContext?.(r)?.scheduleSignature || '',
+                        __tmReminderContext: reminderContext,
                         __tmRank: 3,
                     },
                 });
@@ -38306,7 +38307,7 @@
                 // click after pointerup. That click targets the calendar
                 // surface (rather than the canvas anchor) and would otherwise
                 // close the editor in the same event turn it was opened.
-                if (state.focusRecordRestore) return;
+                if (state.focusRecordRestore || target?.closest?.('.tm-calendar-recurring-scope')) return;
                 if (Number(state.__tmPrototypeEventPopoverSuppressOutsideClickUntil || 0) > Date.now()) {
                     state.__tmPrototypeEventPopoverSuppressOutsideClickUntil = 0;
                     return;
@@ -38343,7 +38344,7 @@
             const onDocumentPointerDown = (event) => {
                 const target = event.target instanceof Node ? event.target : null;
                 if (!target || !(timeHub instanceof HTMLElement)) return;
-                if (timeHub.contains(target)) return;
+                if (timeHub.contains(target) || target.closest?.('.tm-calendar-recurring-scope')) return;
                 if (pop.contains(target)) {
                     const hubToggle = target instanceof Element
                         ? target.closest('[data-tm-proto-edit-date-card]')
@@ -42398,6 +42399,43 @@
                 .filter(Boolean);
             await ensureTaskRemarks(scheduleTaskIds);
         }
+        const excludeCompleted = settings.icsExcludeCompletedSchedules === true;
+        const completionTaskIds = new Map();
+        if (excludeCompleted) {
+            for (const item of scopedSchedules) {
+                if (item?.completionId || toMs(item?.start) >= range.endAt || toMs(item?.end) <= range.startAt) continue;
+                const id = getScheduleCompletionTaskId(item);
+                if (!id || isScheduleCompletionIndependent(item) || getScheduleRepeatType(item) !== 'none') continue;
+                completionTaskIds.set(item, id);
+            }
+        }
+        let taskSnapshots;
+        if (completionTaskIds.size) {
+            if (typeof window.tmReadCalendarScheduleTasks !== 'function' || typeof window.tmIsTaskDone !== 'function') {
+                throw new Error(__tmT("calendar.taskCompletionApiIsNotAvailable"));
+            }
+            const ids = [...new Set(completionTaskIds.values())];
+            taskSnapshots = await run.wait(__tmT("kernel.getTaskDetails"), () => window.tmReadCalendarScheduleTasks(ids));
+        }
+        const scheduleCompleted = (item, occurrence) => {
+            const startAt = occurrence.startMs;
+            const occurrenceDone = isScheduleOccurrenceDone(item, startAt);
+            if (!excludeCompleted) return occurrenceDone || item.scheduleDone === true || item.completed === true || item.done === true;
+            if (occurrence.isRecurring) return occurrenceDone || !!item.completionRefs?.[startAt];
+            if (item.completionId || isVirtualRecurringTaskScheduleItem(item)) return true;
+            const id = completionTaskIds.get(item);
+            if (id) {
+                const taskSnapshot = taskSnapshots.get(id) || getCalendarTaskSnapshotById(id);
+                // Recurring tasks complete only the clicked instance. Check-ins
+                // keep their original plan day even after a timed drop moves.
+                if (!item.taskCheckinDate && isCalendarTaskRecurringSnapshot(taskSnapshot)) {
+                    return occurrenceDone;
+                }
+                const done = window.tmIsTaskDone(id, { taskSnapshot, scheduledDate: item.taskCheckinDate, unknownValue: null });
+                if (typeof done === 'boolean') return done;
+            }
+            return occurrenceDone || getScheduleSingleCompletionDone(item);
+        };
         for (const item of scopedSchedules) {
             const scheduleId = String(item?.id || '').trim();
             if (!scheduleId) throw new Error(__tmT("calendar.scheduleDataIsMissingAStableId"));
@@ -42419,11 +42457,8 @@
                 if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
                     throw new Error(__tmT("calendar.invalidScheduleTime", { value1: String(item?.title || scheduleId) }));
                 }
-                const completed = isScheduleOccurrenceDone(item, startAt)
-                    || item?.scheduleDone === true
-                    || item?.completed === true
-                    || item?.done === true;
-                if (settings.icsExcludeCompletedSchedules === true && completed) continue;
+                const completed = scheduleCompleted(item, occurrence);
+                if (excludeCompleted && completed) continue;
                 const event = {
                     uidSeed: `schedule:${scheduleId}:${Math.trunc(startAt)}`,
                     ...(options.caldav ? { caldavKey: `schedule:${scheduleId}:${occurrence.isRecurring ? occurrence.ordinal : 'single'}` } : {}),
@@ -43167,7 +43202,9 @@
             markCalendarSubscriptionDirty('task-attr-updated');
         };
         calendarSubscriptionPublisher.taskProjectionUpdatedListener = (event) => {
-            if (!getSettings().icsIncludeTaskDates) return;
+            const settings = getSettings();
+            if (!settings.icsIncludeTaskDates && !settings.icsExcludeCompletedSchedules) return;
+            if (!settings.icsIncludeTaskDates && event?.type === 'tm:task-date-follow-updated') return;
             if (event?.type === 'tm:filtered-tasks-updated') {
                 // Filtering and repainting also emit this event without any data
                 // mutation. Check later without invalidating the current snapshot.
@@ -43181,13 +43218,16 @@
         if (typeof mutationBus?.subscribe === 'function') {
             calendarSubscriptionPublisher.taskMutationUnsubscribe = mutationBus.subscribe((mutation = {}) => {
                 const settings = getSettings();
-                if (!settings.icsIncludeTaskDates && !settings.icsIncludeTaskNotes && settings.icsScope !== 'selected') return;
+                const watchTaskDetails = settings.icsIncludeTaskDates || settings.icsIncludeTaskNotes || settings.icsScope === 'selected';
+                if (!watchTaskDetails && !settings.icsExcludeCompletedSchedules) return;
                 if (mutation.phase && !['optimistic', 'local', 'commit', 'rollback'].includes(mutation.phase)) return;
                 const type = String(mutation.type || '');
                 const keys = Object.keys(mutation.patch || {});
-                const relevant = /^(?:createTaskInDoc|createSubtask|createSibling|commitTaskId|deleteTask|moveTask|taskLifecycle|setDone|contentPatch)$/.test(type)
+                const relevant = /^(?:deleteTask|taskLifecycle|setDone)$/.test(type)
+                    || keys.some((key) => ['done', 'customStatus', 'taskMarker', 'markdown', 'repeatRule', 'repeatState', 'repeatHistory'].includes(key))
+                    || (watchTaskDetails && /^(?:createTaskInDoc|createSubtask|createSibling|commitTaskId|moveTask|contentPatch)$/.test(type))
+                    || (watchTaskDetails && keys.some((key) => ['startDate', 'completionTime', 'content', 'title'].includes(key)))
                     || (settings.icsScope === 'selected' && keys.some(key => ['docId', 'root_id', 'rootId'].includes(key)))
-                    || keys.some((key) => ['startDate', 'completionTime', 'done', 'customStatus', 'taskMarker', 'content', 'title', 'markdown', 'repeatRule', 'repeatState', 'repeatHistory'].includes(key))
                     || (settings.icsIncludeTaskNotes && keys.some((key) => ['remark', 'custom_remark', 'customRemark'].includes(key)));
                 if (relevant) markCalendarSubscriptionDirty('task-list-updated');
             });

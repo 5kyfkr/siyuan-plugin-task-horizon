@@ -7448,7 +7448,6 @@ return Number(state.contextInteractionQuietUntil || 0);
             try {
                 const removed = await __tmDeleteTaskRepeatHistoryEntry(job.sourceTaskId, job.completedAt, {
                     source: 'multi-select-batch-delete-recurring',
-                    resetNativeDone: true,
                 });
                 if (removed !== true) throw new Error(__tmT("task.theRepeatRecordNoLongerExists"));
                 recurringSuccessCount += 1;

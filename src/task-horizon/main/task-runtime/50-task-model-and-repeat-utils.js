@@ -1054,6 +1054,18 @@
         return !!completedAt && completedAt === __tmNormalizeTaskCompleteAtValue(repeatState.lastCompletedAt);
     }
 
+    function __tmRepeatEntryOwnsCheckbox(task, entry) {
+        if (!entry || task?.isRecurringInstance || __tmIsCheckinTask(task)) return false;
+        const state = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
+        if (state.pendingNativeDoneReset) {
+            if (!__tmIsRecurringNativeDoneHeld(task)) return false;
+        } else if (task.done !== true || entry.nextDue || entry.nextStart) return false;
+        if (state.lastCompletionId) return state.lastCompletionId === entry.id;
+        // Older records used only the completion timestamp.
+        const completedAt = __tmNormalizeTaskCompleteAtValue(state.lastCompletedAt || task.taskCompleteAt || task.task_complete_at);
+        return !!completedAt && completedAt === __tmNormalizeTaskCompleteAtValue(entry.completedAt);
+    }
+
     function __tmGetRecurringOccurrenceDateKey(task) {
         return __tmNormalizeDateOnly(task?.completionTime) || __tmNormalizeDateOnly(task?.startDate);
     }
@@ -1083,7 +1095,10 @@
         return current >= start ? normalizer(current - start) : current;
     }
 
-    function __tmNormalizeTaskRepeatHistory(value) {
+    // Only reuse arrays produced here, and only for readers. Edits and rollback still get independent copies.
+    const __tmNormalizedRepeatHistories = new WeakSet();
+    function __tmNormalizeTaskRepeatHistory(value, options = {}) {
+        if (options.readOnly && __tmNormalizedRepeatHistories.has(value)) return value;
         const raw = (() => {
             if (Array.isArray(value)) return value;
             if (typeof value === 'string') {
@@ -1166,6 +1181,7 @@
                 ));
             }
         });
+        __tmNormalizedRepeatHistories.add(normalized);
         return normalized;
     }
 
@@ -1196,7 +1212,12 @@
         const state = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state);
         let baseline = state;
         if (!state.tomatoBaselineSet) {
-            const latestHistory = __tmNormalizeTaskRepeatHistory(task?.repeatHistory || task?.repeat_history || '')[0] || null;
+            const rawHistory = task.repeatHistory || task.repeat_history;
+            const head = Array.isArray(rawHistory) && rawHistory[0];
+            // Legacy tasks without a baseline only need the latest cumulative totals, never all prior deltas.
+            const latestHistory = head && (head.completedAt || head.sourceDue || head.sourceStart || head.nextStart || head.nextDue)
+                ? __tmGetTaskTomatoCumulativeValues(head)
+                : (rawHistory?.length ? __tmNormalizeTaskRepeatHistory(rawHistory, { readOnly: true })[0] : null);
             if (latestHistory) {
                 baseline = {
                     tomatoBaselineMinutes: latestHistory.tomatoMinutes,
@@ -1220,7 +1241,7 @@
         );
         const state = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state);
         if (rule.trigger === 'checkin') return state.checkinHistory.filter((entry) => __tmGetTaskCheckinScheduledDate(task, entry.scheduledDate)).length;
-        const history = __tmNormalizeTaskRepeatHistory(task.repeatHistory || task.repeat_history);
+        const history = __tmNormalizeTaskRepeatHistory(task.repeatHistory || task.repeat_history, { readOnly: true });
         let completed = history.length;
         let done = task?.done === true;
         try {
@@ -2164,10 +2185,17 @@
         if (cls) classes.push(cls);
         const occurrenceNumber = Math.max(0, parseInt(task?.recurringOccurrenceNumber, 10) || 0);
         const totalOccurrences = __tmNormalizeTaskRepeatMaxOccurrences(task?.recurringTotalOccurrences);
-        const progressText = occurrenceNumber > 0
-            ? __tmT("task.repeatOccurrenceSuffix", { occurrenceNumber: occurrenceNumber, value2: totalOccurrences > 0 ? `/${totalOccurrences}` : '' })
-            : '';
-        return `<span class="${classes.join(' ')}">${__tmT("task.recurring", { progressText: progressText })}</span>`;
+        let progressText = '';
+        if (totalOccurrences > 0 && occurrenceNumber > 0) {
+            progressText = __tmT("task.repeatOccurrenceSuffix", { occurrenceNumber, value2: `/${totalOccurrences}` });
+        } else {
+            // The virtual row's completionTime is the actual completion, not the scheduled date.
+            const due = __tmNormalizeDateOnly(task.recurringSourceDue);
+            const start = __tmNormalizeDateOnly(task.recurringSourceStart);
+            if (due) progressText = ' · ' + __tmT("task.due", { value1: __tmFormatTaskTimeCompact(due) });
+            else if (start) progressText = ' · ' + __tmT("task.start", { value1: __tmFormatTaskTimeCompact(start) });
+        }
+        return `<span class="${classes.join(' ')}">${__tmT("task.recurring", { progressText })}</span>`;
     }
 
     function __tmRenderRecurringTaskInlineIcon(task, options = {}) {
@@ -2228,7 +2256,7 @@
             const sourceId = String(task?.sourceTaskId || task?.recurringSourceTaskId || '').trim();
             if (sourceId !== sid) return false;
             if (!completedSet.size) return true;
-            return completedSet.has(String(task?.recurringCompletedAt || '').trim());
+            return completedSet.has(String(task?.recurringCompletionId || task?.recurringCompletedAt || '').trim());
         };
         let removed = 0;
         const storeRemovedIds = new Set();
@@ -2298,7 +2326,7 @@
         const sourceTaskId = String(sourceTask?.id || '').trim();
         if (!sourceTaskId) return 0;
         __tmPurgeRecurringInstanceTasks(sourceTaskId);
-        const history = __tmNormalizeTaskRepeatHistory(sourceTask.repeatHistory || sourceTask.repeat_history || '');
+        const history = __tmNormalizeTaskRepeatHistory(sourceTask.repeatHistory || sourceTask.repeat_history || '', { readOnly: true });
         let inserted = 0;
         history.forEach((historyItem, historyIndex) => {
             const virtualTask = __tmBuildRecurringInstanceTask(sourceTask, historyItem, historyIndex);

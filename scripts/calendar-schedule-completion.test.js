@@ -89,7 +89,7 @@ const getScheduleRepeatEvery = ()=>1, getScheduleRepeatUntil = ()=>'', getSchedu
 const isScheduleAllDayBottom = ()=>false;
 const buildScheduleNotificationSchedulesView = ()=>({});
 const joinCalendarClassName = names=>names.join(' ');
-const collectScheduleOccurrencesInRange = item=>(item.occurrences||[item.start]).map(start=>({start:new Date(start),end:new Date(new Date(start).getTime()+3600000),startMs:new Date(start).getTime()}));
+const collectScheduleOccurrencesInRange = item=>(item.occurrences||[item.start]).map(start=>({start:new Date(start),end:new Date(new Date(start).getTime()+3600000),startMs:new Date(start).getTime(),endMs:new Date(start).getTime()+3600000,isRecurring:getScheduleRepeatType(item)!=='none'}));
 const esc = value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 const getCalendarEventColor = ()=>'#527acc';
 const pad2 = value=>String(value).padStart(2,'0');
@@ -287,6 +287,52 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     context.initializeNewScheduleCompletionMode(createdUnlinked);
     assert.equal(createdUnlinked.completionMode, undefined);
 
+    vm.runInContext(`
+        const buildCalendarSubscriptionRange = () => ({start:new Date(2026,8,1),end:new Date(2026,10,1),startAt:Date.UTC(2026,8,1),endAt:Date.UTC(2026,10,1)});
+        window.tmReadCalendarScheduleTasks = async ids => new Map(ids.map(id => [id, getCalendarTaskSnapshotById(id)]));
+        const formatDateKey = date => date.toISOString().slice(0,10);
+        const getScheduleSubscriptionAlarm = () => null, isDockTomatoPluginLoaded = () => false;
+        const CALENDAR_SUBSCRIPTION_EVENT_LIMIT = 20000;
+        ${fn('buildCalendarSubscriptionEvents')}
+    `, context);
+    const projected = async () => (await context.buildCalendarSubscriptionEvents({}, {wait: (_, read) => read()})).events;
+    const taskCard = {title:'Plan',allDay:true,extendedProps:{__tmSource:'taskdate',__tmTaskId:'task'}};
+    api.resetModes();
+    for (const mode of ['independent', 'linked']) {
+        api.seed([]);
+        api.tasks.task = false;
+        api.settings.icsExcludeCompletedSchedules = true;
+        api.settings.newScheduleCompletionMode = mode;
+        await context.createScheduleFromProtectedTaskDateDrop(taskCard, new Date(2026,8,30,19), new Date(2026,8,30,20));
+        const [schedule] = await api.loadScheduleAll();
+        assert.equal(schedule.allDay, false);
+        assert.equal(schedule.completionMode, mode);
+        const toggle = checked => context.handleCalendarEventCheckboxToggle(Object.assign(new context.HTMLInputElement(), {checked}),null,null,eventExt(schedule.id),'task');
+        const [before] = await projected();
+        await toggle(true);
+        assert.equal(api.tasks.task, mode === 'linked');
+        assert.equal((await projected()).length, 0, `${mode} completed timed drop must leave the subscription`);
+        api.settings.icsExcludeCompletedSchedules = false;
+        assert.equal((await projected()).length, 1);
+        api.settings.icsExcludeCompletedSchedules = true;
+        await toggle(false);
+        if (mode === 'independent') api.tasks.task = true;
+        assert.equal((await projected())[0].uidSeed, before.uidSeed, `${mode} uncheck must restore the same event`);
+    }
+
+    const [linked] = await api.loadScheduleAll();
+    api.tasks.task = true;
+    api.state.settingsStore.data.calendarTaskCompletionModes = {task:'independent'};
+    api.seed([
+        {...linked, id:'legacy', completionMode:undefined, scheduleDone:false, done:true},
+        {...linked, id:'history', taskId:'repeatinst:20260930000000-aaaaaaa:01'},
+        {...linked, id:'repeat', repeatType:'daily', occurrences:[stamp,stamp+86400000,stamp+172800000],
+            completedOccurrences:[stamp], completionRefs:{[stamp+86400000]:{completionId:'completed'}}},
+    ]);
+    equal((await projected()).map(event=>event.uidSeed), [`schedule:legacy:${Date.parse(linked.start)}`,`schedule:repeat:${stamp+172800000}`]);
+    api.resetModes();
+    api.tasks.task = false;
+
     const planDay = '2026-09-30';
     const allDay = {title:'??',allDay:true,extendedProps:{__tmSource:'taskdate',__tmTaskId:'task',__tmCheckin:true,__tmCheckinDate:planDay}};
     const nextDayCard = {extendedProps:{...allDay.extendedProps,__tmCheckinDate:'2026-10-01',__tmTaskDone:false}};
@@ -308,6 +354,7 @@ const stamp = Date.parse('2026-09-28T08:00:00');
         api.state.calendar = {events:[checkinCard,nextDayCard,scheduleEvent]};
         await context.handleCalendarEventCheckboxToggle(Object.assign(new context.HTMLInputElement(), {checked:true}),null,null,scheduleEvent.extendedProps,'task');
         assert.equal(context.resolveCalendarEventDoneState(eventExt(moved.id)), true, 'completed state survives reload');
+        assert.equal((await projected()).some(event => event.uidSeed.startsWith(`schedule:${moved.id}:`)), false, 'check-in drop uses its original plan day or independent completion');
         assert.equal(context.resolveCalendarEventDoneState(allDay.extendedProps), mode === 'linked');
         assert.equal(nextDayCard.extendedProps.__tmTaskDone, false);
         if (mode === 'linked') {

@@ -1127,7 +1127,7 @@
         const opts = (options && typeof options === 'object') ? options : {};
         const tid = String(opts.taskId || task.id || '').trim();
         const shouldForce = opts.force === true;
-        const hasCustomFieldDefs = typeof __tmGetCustomFieldDefs === 'function'
+        const hasCustomFieldDefs = opts.skipCustomFields !== true && typeof __tmGetCustomFieldDefs === 'function'
             && __tmGetCustomFieldDefs().length > 0;
         const customFieldsComplete = !hasCustomFieldDefs || task.__tmLoadedAllCustomFields === true;
         const beforeRemark = __tmGetTaskDetailRemarkRaw(task);
@@ -1582,6 +1582,7 @@
     }
 
     let __tmStandaloneTaskTimeHub = null;
+    let __tmTimeHubRequestId = 0;
 
     function __tmRenderTaskTimeHubCheckinDateCardHtml(task) {
         const date = __tmGetTaskCheckinCurrentDate(task);
@@ -1600,6 +1601,45 @@
         return `<button type="button" class="${classes} tm-task-time-hub__checkin-day${checked ? ' is-checkin-checked' : ''}" data-tm-checkin-date="${esc(key)}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${checked ? 'true' : 'false'}"${enabled ? '' : ' disabled'}>${day}${checked ? '<span class="tm-task-time-hub__checkin-mark" aria-hidden="true"></span>' : ''}</button>`;
     }
 
+    function __tmRenderTaskRepeatPreview(task, allowSkip) {
+        const rule = __tmGetTaskRepeatRule(task);
+        if (!rule.enabled) return '';
+        const today = __tmNormalizeDateOnly(new Date());
+        // A past-due task advances one round at a time. Keep the calendar's range filter separate.
+        const fromDateKey = rule.trigger === 'checkin' ? today : (task.completionTime || task.startDate || rule.anchorDate || today);
+        const dates = __tmCollectTaskRepeatPreviewDates(task, { limit: 4, fromDateKey });
+        const preview = dates.length ? `<div class="tm-task-time-hub__preview">
+            <span>${__tmT('task.nextRepeat')}</span>
+            <div>${dates.map(d => `<span>${esc(__tmFormatTaskDetailShortDate(d, d))}</span>`).join('')}</div>
+        </div>` : '';
+        if (!allowSkip || !task.id || task.readOnly || task.isRecurringInstance || task.isVirtual
+            || task.repeatState?.pendingNativeDoneReset || task.done || __tmIsTaskDetailRecurringInstance(task, task.id)) return preview;
+        const next = __tmPlanTaskRepeatSkip(task, rule);
+        if (!next || (next.completionTime || next.startDate) >= today) return preview;
+        const future = __tmPlanTaskRepeatSkip(task, rule, { after: today });
+        if (!future) return preview;
+        const date = future.completionTime || future.startDate;
+        const label = __tmT('task.jumpToFuture', { date });
+        return preview + `<button type="button" class="tm-btn tm-btn-secondary tm-task-time-hub__skip" data-tm-repeat-skip="${esc(date)}" data-after="${today}" data-round="${esc(__tmGetTaskOccurrenceId(task))}">${esc(label)}</button>`;
+    }
+
+    async function __tmApplyTimeHubRepeatAction(taskId, button) {
+        const result = await window.tmSkipRecurringTaskOccurrence(taskId, {
+            source: 'task-time-hub-skip', after: button.dataset.after, expectedDate: button.dataset.tmRepeatSkip,
+            occurrenceId: button.dataset.round,
+        });
+        const message = __tmT('task.skippedToDate', { date: result.nextDue || result.nextStart });
+        const latest = () => __tmUndoState.undoStack[__tmUndoState.undoStack.length - 1];
+        const record = latest();
+        if (record?.source === 'task-time-hub-skip' && record.patch?.repeatState?.occurrenceId === result.patch?.repeatState?.occurrenceId) {
+            __tmShowActionHint(message, 'success', __tmT('quickbar.undo'), async () => {
+                if (latest() !== record) return hint(__tmT('task.repeatChangedRefresh'), 'warning');
+                await __tmUndoLastMutation();
+            });
+        } else hint(message, 'success');
+        return result.patch;
+    }
+
     async function __tmToggleTaskTimeHubCheckin(task, date) {
         const id = String(task?.id || '').trim();
         const current = globalThis.__tmTaskBoundary?.getTask?.(id) || task;
@@ -1608,6 +1648,8 @@
     }
 
     function __tmCloseStandaloneTaskTimeHub(reason = 'manual', options = {}) {
+        // A close or replacement also cancels an open that is still reading attributes.
+        __tmTimeHubRequestId++;
         const opts = (options && typeof options === 'object') ? options : {};
         const state0 = __tmStandaloneTaskTimeHub;
         if (!state0) return false;
@@ -1640,7 +1682,7 @@
         return true;
     }
 
-    async function __tmResolveTaskForTimeHub(taskIdOrBlockId, taskLike = null) {
+    async function __tmResolveTaskForTimeHub(taskIdOrBlockId, taskLike = null, options = {}) {
         const requestedId = String(taskIdOrBlockId || taskLike?.id || taskLike?.blockId || '').trim();
         let task = (taskLike && typeof taskLike === 'object') ? taskLike : null;
         let resolvedId = requestedId;
@@ -1655,9 +1697,11 @@
                 task = __tmGetTaskDetailTaskById(requestedId, { includeWhiteboard: true });
             } catch (e) {}
         }
+        let binding = null;
         if (!task && requestedId) {
             try {
-                const nextId = await __tmResolveTaskIdFromAnyBlockId(requestedId);
+                binding = await __tmResolveTaskBindingFromAnyBlockId(requestedId);
+                const nextId = binding?.taskId;
                 if (nextId && resolvedId === requestedId) resolvedId = String(nextId || '').trim() || requestedId;
             } catch (e) {}
         }
@@ -1666,8 +1710,16 @@
                 task = __tmGetTaskDetailTaskById(resolvedId, { includeWhiteboard: true });
             } catch (e) {}
         }
+        // A document or calendar snapshot can have dates but no recurrence yet.
+        // Verify cached Quickbar tasks before rendering, using the same guarded read as detail.
+        if (task && !taskLike && options.source === 'quickbar') {
+            if (__tmIsTaskDetailWhiteboardSnapshotTask(task)) task = null;
+            else task = await __tmEnsureTaskDetailFieldAttrs(task, {
+                force: true, skipCustomFields: true, source: 'quickbar-time-hub', isCurrent: options.isCurrent,
+            });
+        }
         if (!task && resolvedId) {
-            try { task = await __tmEnsureTaskInStateById(resolvedId); } catch (e) { task = null; }
+            try { task = await __tmEnsureTaskInStateById(resolvedId, binding?.task); } catch (e) { task = null; }
         }
         if (!task && resolvedId) {
             try { task = await __tmBuildTaskLikeFromBlockId(resolvedId); } catch (e) { task = null; }
@@ -1742,7 +1794,10 @@
         }
         __tmCloseStandaloneTaskTimeHub('replace');
 
-        let task = await __tmResolveTaskForTimeHub(taskIdOrBlockId, opts.task);
+        const requestId = __tmTimeHubRequestId;
+        const isCurrent = () => requestId === __tmTimeHubRequestId;
+        let task = await __tmResolveTaskForTimeHub(taskIdOrBlockId, opts.task, { source: opts.source, isCurrent });
+        if (!isCurrent()) return null;
         const draftMode = opts.draft === true || opts.persist === false;
         if (!task && draftMode && opts.task && typeof opts.task === 'object') task = opts.task;
         const taskId = String(task?.id || taskIdOrBlockId || (draftMode ? '__tm_quick_add_draft__' : '')).trim();
@@ -2074,20 +2129,7 @@
             const item = Array.isArray(hubState.schedules) ? hubState.schedules.find((it) => it && it.allDay !== true) : null;
             return item ? formatTime(item.start) : '';
         };
-        const renderPreviewHtml = () => {
-            if (draftMode) return '';
-            const dates = __tmCollectTaskRepeatPreviewDates(task || {}, {
-                limit: 4,
-                fromDateKey: __tmNormalizeDateOnly(new Date()),
-            });
-            if (!dates.length) return '';
-            return `
-                <div class="tm-task-time-hub__preview">
-                    <span>${__tmT("task.nextRepeat")}</span>
-                    <div>${dates.map((d) => `<span>${esc(__tmFormatTaskDetailShortDate(d, String(d || '')))}</span>`).join('')}</div>
-                </div>
-            `;
-        };
+        const renderPreviewHtml = () => draftMode ? '' : __tmRenderTaskRepeatPreview(task, !hideRepeat && !isDateRollup());
         const renderDateCards = () => {
             if (isCheckin()) return __tmRenderTaskTimeHubCheckinDateCardHtml(task);
             const cards = [
@@ -2343,6 +2385,8 @@
                 if (popover.isConnected && hubState.tab === 'schedule') render();
             }
         };
+        let dateRevision = 0;
+        let savingDate = false;
         const updateDatePatch = async (patch, source = 'task-time-hub') => {
             if (isCheckin()) return null;
             if (updateDates) {
@@ -2378,7 +2422,11 @@
             }
             if (!window.tmUpdateTaskDates) throw new Error(__tmT("task.dateUpdateInterfaceIsNotReady"));
             const backgroundDateCommit = opts.wait !== true && opts.background !== false;
-            if (!backgroundDateCommit) setBusy(true);
+            const revision = ++dateRevision;
+            if (!backgroundDateCommit) {
+                savingDate = true;
+                setBusy(true);
+            }
             try {
                 const result = await window.tmUpdateTaskDates(getEffectiveTaskId() || taskId, patch, {
                     source,
@@ -2387,16 +2435,28 @@
                     broadcast: opts.broadcast !== false,
                     skipNoopCheck: opts.skipNoopCheck === true,
                     background: backgroundDateCommit,
+                    wait: !backgroundDateCommit,
+                    onDatePlan: backgroundDateCommit ? undefined : plan => {
+                        if (revision !== dateRevision) return;
+                        writeTaskDatesLocal(plan);
+                        if (plan.repeatState) writeTaskRepeatLocal(plan);
+                        render();
+                    },
                 });
+                if (revision !== dateRevision) return null;
                 const nextPatch = {
                     startDate: normalizeDate(result?.startDate ?? (Object.prototype.hasOwnProperty.call(patch, 'startDate') ? patch.startDate : readTaskDate('startDate'))),
                     completionTime: normalizeDate(result?.completionTime ?? (Object.prototype.hasOwnProperty.call(patch, 'completionTime') ? patch.completionTime : readTaskDate('completionTime'))),
                 };
                 writeTaskDatesLocal(nextPatch);
+                if (result?.repeatState) writeTaskRepeatLocal(result);
                 await notifyChange(nextPatch, { kind: 'date' });
                 return nextPatch;
             } finally {
-                if (!backgroundDateCommit) setBusy(false);
+                if (!backgroundDateCommit && revision === dateRevision) {
+                    savingDate = false;
+                    setBusy(false);
+                }
             }
         };
         const reportDateUpdateError = (error) => {
@@ -2407,7 +2467,7 @@
             if (isDateRollup()) return false;
             try {
                 const key = value ? normalizeDate(value) : '';
-                await updateDatePatch({ [field]: key }, 'task-time-hub-date');
+                if (!await updateDatePatch({ [field]: key }, 'task-time-hub-date')) return false;
                 render();
                 return true;
             } catch (error) {
@@ -2420,7 +2480,7 @@
             if (isDateRollup()) return false;
             try {
                 const range = sortDateRange(left, right);
-                await updateDatePatch({ startDate: range.start, completionTime: range.end }, 'task-time-hub-range');
+                if (!await updateDatePatch({ startDate: range.start, completionTime: range.end }, 'task-time-hub-range')) return false;
                 hubState.activeField = 'completionTime';
                 render();
                 return true;
@@ -2568,7 +2628,21 @@
 
         on(popover, 'click', async (ev) => {
             const target = ev.target instanceof Element ? ev.target : null;
-            if (!target || busy) return;
+            if (!target || (busy && !(savingDate && target.closest('[data-tm-time-hub-date]')))) return;
+            const repeatAction = target.closest('[data-tm-repeat-skip]');
+            if (repeatAction && !draftMode) {
+                ev.preventDefault();
+                setBusy(true);
+                try {
+                    const patch = await __tmApplyTimeHubRepeatAction(getEffectiveTaskId() || taskId, repeatAction);
+                    task = { ...task, ...patch };
+                    hubState.monthDate = startOfMonth(parseDateKey(patch.completionTime || patch.startDate));
+                    hubState.editor = '';
+                    await notifyChange(patch, { kind: 'repeat' });
+                } catch (error) { hint(error.message, 'error'); }
+                finally { setBusy(false); if (popover.isConnected) render(); }
+                return;
+            }
             const checkinBtn = target.closest('[data-tm-checkin-date]');
             if (checkinBtn) {
                 ev.preventDefault();
@@ -2880,8 +2954,8 @@
         });
         on(window, 'pointerup', async () => {
             const drag = hubState.rangeDrag;
-            if (!drag || busy) return;
             hubState.rangeDrag = null;
+            if (!drag || (busy && !savingDate)) return;
             suppressNextDayClick = true;
             try { setTimeout(() => { suppressNextDayClick = false; }, 250); } catch (e) {}
             if (!drag.moved) await updateDateField(hubState.activeField, drag.anchor);
@@ -7069,24 +7143,11 @@
                 return k >= start && k <= end;
             };
 
-            const renderPreviewHtml = () => {
-                const task = {
-                    ...(getBoundTask() || {}),
-                    startDate: readHiddenInputValue('startDate'),
-                    completionTime: readHiddenInputValue('completionTime'),
-                };
-                const dates = __tmCollectTaskRepeatPreviewDates(task, {
-                    limit: 4,
-                    fromDateKey: __tmNormalizeDateOnly(new Date()),
-                });
-                if (!dates.length) return '';
-                return `
-                    <div class="tm-task-time-hub__preview">
-                        <span>${__tmT("task.nextRepeat")}</span>
-                        <div>${dates.map((d) => `<span>${esc(__tmFormatTaskDetailShortDate(d, String(d || '')))}</span>`).join('')}</div>
-                    </div>
-                `;
-            };
+            const renderPreviewHtml = () => __tmRenderTaskRepeatPreview({
+                ...(getBoundTask() || {}),
+                startDate: readHiddenInputValue('startDate'),
+                completionTime: readHiddenInputValue('completionTime'),
+            }, !hideRepeat && !isDateRollup());
             const renderDateCards = () => {
                 if (isCheckin()) return __tmRenderTaskTimeHubCheckinDateCardHtml(getBoundTask());
                 const cards = [
@@ -7374,6 +7435,26 @@
             };
             try { popover.__tmTaskDetailPositionEditorPanel = positionEditorPanel; } catch (e) {}
             on(popover, 'scroll', positionEditorPanel, { passive: true });
+            let dateRevision = 0;
+            const syncSavedPlan = (id, revision, result) => {
+                if (revision !== dateRevision || (getBoundTaskId() || taskId) !== id || activeInlinePopover !== popover) return;
+                if (result && !result.skipped) {
+                    // Changing one endpoint can also clamp the other. Use the same pair
+                    // for the editor, the calendar and the recurrence preview.
+                    const { startDate, completionTime, repeatState, repeatRule } = result;
+                    setHiddenInputValue('startDate', startDate);
+                    setHiddenInputValue('completionTime', completionTime);
+                    root.__tmTaskDetailTask = {
+                        ...getBoundTask(), startDate, completionTime,
+                        ...(repeatState ? { repeatState } : {}),
+                        ...(repeatRule ? { repeatRule } : {}),
+                    };
+                    syncMetaChipFaces();
+                    syncSerializedSnapshot();
+                    render();
+                }
+                void refreshTimeHubScheduleSummary();
+            };
             const updateDateField = async (field, value) => {
                 if (isCheckin() || isDateRollup()) return;
                 const key = value ? __tmNormalizeDateOnly(value) : '';
@@ -7383,6 +7464,7 @@
                 const patch = { [field]: key };
                 syncSerializedSnapshot();
                 if (boundId && typeof window.tmUpdateTaskDates === 'function') {
+                    const revision = ++dateRevision;
                     const commitPromise = window.tmUpdateTaskDates(boundId, patch, {
                         source: 'task-detail-time-hub-date',
                         refresh: true,
@@ -7394,7 +7476,7 @@
                         skipTaskIndexPersist: true,
                     });
                     Promise.resolve(commitPromise)
-                        .then(() => { void refreshTimeHubScheduleSummary(); })
+                        .then(result => syncSavedPlan(boundId, revision, result))
                         .catch((e) => { try { hint(__tmT("task.dateUpdateFailed", { message: e.message }), 'error'); } catch (err) {} });
                 } else {
                     flushAutoSaveNow({
@@ -7403,8 +7485,8 @@
                         preserveFocus: true,
                         skipRerender: true,
                     }).catch(() => null);
+                    render();
                 }
-                render();
             };
             const updateDateRange = async (left, right) => {
                 if (isCheckin() || isDateRollup()) return;
@@ -7417,6 +7499,7 @@
                 const patch = { startDate: range.start, completionTime: range.end };
                 syncSerializedSnapshot();
                 if (boundId && typeof window.tmUpdateTaskDates === 'function') {
+                    const revision = ++dateRevision;
                     const commitPromise = window.tmUpdateTaskDates(boundId, patch, {
                         source: 'task-detail-time-hub-range',
                         refresh: true,
@@ -7428,7 +7511,7 @@
                         skipTaskIndexPersist: true,
                     });
                     Promise.resolve(commitPromise)
-                        .then(() => { void refreshTimeHubScheduleSummary(); })
+                        .then(result => syncSavedPlan(boundId, revision, result))
                         .catch((e) => { try { hint(__tmT("task.dateRangeUpdateFailed", { message: e.message }), 'error'); } catch (err) {} });
                 } else {
                     flushAutoSaveNow({
@@ -7437,8 +7520,8 @@
                         preserveFocus: true,
                         skipRerender: true,
                     }).catch(() => null);
+                    render();
                 }
-                render();
             };
             const loadHubSchedules = async (force = false) => {
                 if (hubState.schedulesLoading) return;
@@ -7578,7 +7661,30 @@
 
             on(popover, 'click', async (ev) => {
                 const target = ev.target instanceof Element ? ev.target : null;
-                if (!target || checkinBusy) return;
+                if (!target || checkinBusy || inlinePopoverCommitting) return;
+                const repeatAction = target.closest('[data-tm-repeat-skip]');
+                if (repeatAction) {
+                    ev.preventDefault();
+                    inlinePopoverCommitting = true;
+                    setInlinePopoverBusyState(true, popover);
+                    try {
+                        const id = getBoundTaskId() || taskId;
+                        const patch = await __tmApplyTimeHubRepeatAction(id, repeatAction);
+                        if ((getBoundTaskId() || taskId) !== id) return;
+                        root.__tmTaskDetailTask = { ...getBoundTask(), ...patch };
+                        ['startDate', 'completionTime'].forEach(field => setHiddenInputValue(field, patch[field] || ''));
+                        hubState.monthDate = startOfMonth(parseDateKey(patch.completionTime || patch.startDate));
+                        hubState.editor = '';
+                        syncMetaChipFaces();
+                        syncSerializedSnapshot();
+                    } catch (error) { hint(error.message, 'error'); }
+                    finally {
+                        inlinePopoverCommitting = false;
+                        setInlinePopoverBusyState(false, popover);
+                        if (activeInlinePopover === popover) render();
+                    }
+                    return;
+                }
                 const checkinBtn = target.closest('[data-tm-checkin-date]');
                 if (checkinBtn) {
                     ev.preventDefault();
@@ -9131,17 +9237,20 @@
                     if (!(btn instanceof HTMLButtonElement) || !root.contains(btn)) return;
                     try { ev.preventDefault(); } catch (e) {}
                     try { ev.stopPropagation(); } catch (e) {}
-                    const completedAt = String(btn.getAttribute('data-tm-detail-repeat-history-delete') || '').trim();
-                    if (!completedAt) return;
+                    const entryId = String(btn.getAttribute('data-tm-detail-repeat-history-delete') || '').trim();
+                    const ownerId = getBoundTaskId() || taskId;
+                    if (!entryId || !ownerId) return;
                     const ok = await showConfirm(__tmT("task.deleteRepeatRecords"), __tmT("task.deleteOnlyThisHistoryEntryWithoutRevertingTheCurrent"));
-                    if (!ok) return;
+                    if (!ok || ownerId !== (getBoundTaskId() || taskId)) return;
                     try {
-                        await __tmDeleteTaskRepeatHistoryEntry(getBoundTaskId() || taskId, completedAt, { source: 'detail-repeat-history-delete' });
-                        const refreshedTask = await __tmResolveTaskForRepeat(getBoundTaskId() || taskId);
+                        const deleted = await __tmDeleteTaskRepeatHistoryEntry(ownerId, entryId, { source: 'detail-repeat-history-delete' });
+                        if (!deleted) throw new Error(__tmT('task.theRepeatRecordNoLongerExists'));
+                        const refreshedTask = await __tmResolveTaskForRepeat(ownerId);
+                        if (ownerId !== (getBoundTaskId() || taskId)) return;
                         if (refreshedTask) {
                             try { root.__tmTaskDetailTask = refreshedTask; } catch (e) {}
                         }
-                        refreshBoundDetail(getBoundTaskId() || taskId);
+                        await refreshBoundDetail(ownerId);
                         try { hint(__tmT("task.recurringRecordDeleted"), 'success'); } catch (e) {}
                     } catch (e) {
                         try { hint(__tmT("task.deleteFailed3", { value1: String(e?.message || e || '') }), 'error'); } catch (e2) {}

@@ -3575,6 +3575,7 @@
                 },
                 laneID: __tmGetActiveTaskMutationLaneId(parentId),
             }, __tmT("task.taskBlockInsert"));
+            if (opts.createReceipt) opts.createReceipt.inserted = !!receipt.value?.id && receipt.value.recovered !== true;
             return String(receipt.value?.id || '').trim();
         }),
         appendBlock: __tmGuardBackendWrite('appendBlock', async function(parentId, data, options = {}) {
@@ -3591,6 +3592,7 @@
                 },
                 laneID: __tmGetActiveTaskMutationLaneId(parentId),
             }, __tmT("task.taskBlockAppend"));
+            if (opts.createReceipt) opts.createReceipt.inserted = !!receipt.value?.id && receipt.value.recovered !== true;
             return String(receipt.value?.id || '').trim();
         }),
         prependBlock: __tmGuardBackendWrite('prependBlock', async function(parentId, data, options = {}) {
@@ -5327,9 +5329,18 @@
                 if (ok) patch.customStatus = st0;
             } catch (e) {}
         }
+        if (patch.customStatus) Object.assign(patch, __tmBuildInitialTaskCompletionPatch(data));
         const customFieldValues = __tmNormalizeCreateTaskCustomFieldValues(data.customFieldValues, { includeText: true });
         if (Object.keys(customFieldValues).length) patch.customFieldValues = customFieldValues;
         return patch;
+    }
+
+    function __tmIsNewTaskDone(data) {
+        return !!data?.customStatus && __tmDoesStatusIdResolveToDone(data.customStatus) && !__tmIsCheckinTask(data);
+    }
+
+    function __tmBuildInitialTaskCompletionPatch(data) {
+        return __tmIsNewTaskDone(data) ? __tmBuildTaskCompleteAtPatch(data.taskCompleteAt) : {};
     }
 
     function __tmBuildAtomicCreateAttrs(taskId, patch) {
@@ -5910,6 +5921,7 @@
             const payload = (op?.data && typeof op.data === 'object') ? op.data : {};
             const requestedTaskId = String(payload.requestedTaskId || '').trim();
             if (!requestedTaskId) throw new Error(__tmT("task.newTaskIsMissingAStableBlockId"));
+            const createReceipt = { inserted: false };
             const realId = await __tmCreateTaskInDocKernel({
                 ...payload,
                 requestedTaskId,
@@ -5921,10 +5933,11 @@
                 scheduleSnapshotRefresh: false,
                 deferCreateAttrs: true,
                 deferResolveInsertedTaskId: true,
+                createReceipt,
             });
             const effectiveTaskId = requestedTaskId || String(realId || '').trim();
             const task = __tmResolveQueuedCreateTaskSnapshot(payload, effectiveTaskId);
-            return { realId: effectiveTaskId, task, authoritative: true };
+            return { realId: effectiveTaskId, task, inserted: createReceipt.inserted, authoritative: true };
         }
         if (type === 'createSubtask') {
             const payload = (op?.data && typeof op.data === 'object') ? op.data : {};
@@ -5936,35 +5949,41 @@
             const parent = await API.getTaskById(payload.parentTaskId);
             inheritedPatch = __tmFilterSubtaskInheritedDates(parent, inheritedPatch, payload.inheritedDateFields);
             payload.inheritedPatch = inheritedPatch;
+            const createReceipt = { inserted: false };
             const realId = await __tmCreateSubtaskForTaskKernel(payload.parentTaskId, payload.content, {
                 requestedTaskId,
                 requestedContainerId: String(payload.requestedContainerId || '').trim(),
                 insertAfterTaskId: String(payload.insertAfterTaskId || '').trim(),
                 inheritedPatch,
                 inheritedDateFields: payload.inheritedDateFields,
+                done: __tmIsNewTaskDone(inheritedPatch),
                 initialAttrs: __tmBuildAtomicCreateAttrs(requestedTaskId, inheritedPatch),
                 deferInheritedAttrs: true,
                 scheduleSnapshotRefresh: false,
                 refreshCurrentView: false,
                 deferResolveInsertedTaskId: true,
+                createReceipt,
             });
             const effectiveTaskId = requestedTaskId || String(realId || '').trim();
             const task = __tmResolveQueuedCreateTaskSnapshot(payload, effectiveTaskId);
-            return { realId: effectiveTaskId, task, authoritative: true };
+            return { realId: effectiveTaskId, task, inserted: createReceipt.inserted, authoritative: true };
         }
         if (type === 'createSibling') {
             const payload = (op?.data && typeof op.data === 'object') ? op.data : {};
             const requestedTaskId = String(payload.requestedTaskId || '').trim();
             if (!requestedTaskId) throw new Error(__tmT("task.newSiblingTaskIsMissingAStableBlockId"));
+            const createReceipt = { inserted: false };
             const realId = await __tmCreateSiblingTaskForTaskKernel(payload.sourceTaskId, payload.content, {
                 requestedTaskId,
+                done: __tmIsNewTaskDone(payload.initialPatch),
                 initialAttrs: __tmBuildAtomicCreateAttrs(requestedTaskId, payload.initialPatch),
                 scheduleSnapshotRefresh: false,
                 deferResolveInsertedTaskId: true,
+                createReceipt,
             });
             const effectiveTaskId = requestedTaskId || String(realId || '').trim();
             const task = __tmResolveQueuedCreateTaskSnapshot(payload, effectiveTaskId);
-            return { realId: effectiveTaskId, task, authoritative: true };
+            return { realId: effectiveTaskId, task, inserted: createReceipt.inserted, authoritative: true };
         }
         if (type === 'deleteTask') {
             const payload = (op?.data && typeof op.data === 'object') ? op.data : {};
@@ -7333,6 +7352,9 @@
                 changeSet: result?.changeSet,
                 applyLocal: op?.optimisticApplied !== true,
             });
+            if (result?.inserted === true && realId && !isPendingDeletedAfterCreate()) {
+                __tmDispatchCreatedTaskReward(op, result);
+            }
             return;
         }
         if (type === 'moveTask') {
@@ -7546,7 +7568,8 @@
         if (!op || String(op.status || '').trim() !== 'queued') return null;
 
         const currentData = (op.data && typeof op.data === 'object') ? op.data : {};
-        // A scheduled marker reset must never consume a user's completion or undo.
+        // Marker resets and targeted history changes must never consume another checkbox action.
+        if (currentData.restoreCompletionId || nextData.restoreCompletionId) return null;
         if (currentData.source === 'task-repeat-native-reset' || nextData.source === 'task-repeat-native-reset') return null;
         const definedNextData = Object.fromEntries(
             Object.entries(nextData).filter(([, value]) => value !== undefined)
@@ -8230,25 +8253,20 @@
     // they can enter the serialized mutation lane. Track that short ingress
     // window so a following completion request cannot overtake the write.
     const __tmPendingTaskWriteIntents = new Map();
-    const __tmGetPendingTaskWritePromises = (ids) => {
-        const seen = new Set();
-        const pending = [];
-        (ids instanceof Set ? ids : new Set()).forEach((id) => {
-            const entries = __tmPendingTaskWriteIntents.get(String(id || '').trim());
-            if (!(entries instanceof Set)) return;
-            entries.forEach((entry) => {
-                if (!entry || seen.has(entry)) return;
-                seen.add(entry);
-                if (entry.promise) pending.push(entry.promise);
-            });
+    const __tmGetPendingTaskWrites = (ids) => {
+        const pending = new Set();
+        ids.forEach(id => {
+            __tmPendingTaskWriteIntents.get(id)?.forEach(entry => pending.add(entry));
         });
-        return pending;
+        return Array.from(pending);
     };
-    function __tmTrackPendingTaskWrite(taskId, promise) {
+    const __tmGetPendingTaskWritePromises = ids => __tmGetPendingTaskWrites(ids).map(entry => entry.promise);
+    const __tmGetPendingDateWrites = taskId => __tmGetPendingTaskWrites(__tmTaskWriteIds(taskId)).filter(entry => entry.datePatch);
+    function __tmTrackPendingTaskWrite(taskId, promise, datePatch = null) {
         const ids = __tmTaskWriteIds(taskId);
         const request = Promise.resolve(promise);
         if (!ids.size) return promise;
-        const entry = { promise: request };
+        const entry = { promise: request, datePatch };
         ids.forEach((id) => {
             const key = String(id || '').trim();
             if (!key) return;
@@ -12347,6 +12365,7 @@
     function __tmGetReminderFollowTaskAnchorKey(reminder) {
         const taskRule = __tmNormalizeReminderTaskRepeatRule(reminder?.taskRepeatRule);
         if (taskRule?.trigger === 'checkin' && taskRule.anchorDate) return taskRule.anchorDate;
+        if (reminder?.taskEnded) return '';
         const dueKey = __tmNormalizeReminderDateKey(reminder?.taskCompletionTime || '');
         if (dueKey) return dueKey;
         return __tmNormalizeReminderDateKey(reminder?.startDate || '');
@@ -12356,8 +12375,12 @@
         const rule = __tmNormalizeReminderTaskRepeatRule(reminder?.taskRepeatRule);
         if (__tmGetReminderRepeatMode(reminder) !== __TM_REMINDER_REPEAT_MODE_FOLLOW_TASK || !rule?.enabled || rule.trigger !== 'checkin') {
             const entries = reminder?.completedOccurrences || reminder?.completed || reminder?.done || [];
-            const occurrenceId = reminder?.taskRepeatState?.occurrenceId;
-            return occurrenceId && Array.isArray(entries) ? entries.filter(entry => entry?.taskOccurrenceId === occurrenceId) : entries;
+            if (!Array.isArray(entries) || __tmGetReminderRepeatMode(reminder) !== __TM_REMINDER_REPEAT_MODE_FOLLOW_TASK) return entries;
+            const taskId = reminder?.taskId || reminder?.blockId;
+            const explicitId = reminder?.taskRepeatState?.occurrenceId;
+            const occurrenceId = explicitId || (taskId && __tmGetTaskOccurrenceId({ id: taskId, repeatState: reminder.taskRepeatState }));
+            return entries.filter(entry => entry?.taskOccurrenceId && occurrenceId
+                ? __tmIsSameTaskOccurrenceRound(entry.taskOccurrenceId, occurrenceId) : !explicitId);
         }
         const history = __tmNormalizeTaskRepeatState(reminder.taskRepeatState).checkinHistory;
         const times = Array.from(new Set((reminder.times || []).map(time => __tmParseReminderTime(time)?.key).filter(Boolean)));
@@ -12395,16 +12418,31 @@
         const set = new Set();
         try {
             const arr = Array.isArray(reminder?.excludedOccurrences) ? reminder.excludedOccurrences : [];
+            const rule = __tmNormalizeReminderTaskRepeatRule(reminder?.taskRepeatRule);
+            const state = reminder?.taskRepeatState;
+            const follow = rule?.enabled && rule.trigger !== 'checkin'
+                && __tmGetReminderRepeatMode(reminder) === __TM_REMINDER_REPEAT_MODE_FOLLOW_TASK;
+            const advancedAt = follow && state?.lastAdvancedAt ? Date.parse(state.lastAdvancedAt) : NaN;
             arr.forEach((item) => {
                 if (!item) return;
+                // Match Dock's legacy exclusion boundary even when the plugin is unavailable.
+                if (follow && !item.taskOccurrenceId) {
+                    const excludedAt = Date.parse(item.excludedAt);
+                    const current = Number.isFinite(advancedAt)
+                        ? excludedAt >= advancedAt
+                        : !(state?.occurrenceCount > 1) && (!state?.occurrenceId || Number.isFinite(excludedAt));
+                    if (!current) return;
+                }
+                if (item.taskOccurrenceId && !__tmIsSameTaskOccurrenceRound(item.taskOccurrenceId,
+                    __tmGetTaskOccurrenceId({ id: reminder.taskId || reminder.blockId, repeatState: reminder.taskRepeatState }))) return;
                 if (typeof item === 'string') {
                     const key = item.trim();
                     if (key) set.add(key);
                     return;
                 }
                 if (reminder?.trigger === 'complete' && item.occurrenceNumber && item.date === __tmGetReminderCompletionDateKey(reminder)
-                && Number(item.occurrenceNumber) !== Math.max(1, Number(reminder.repeatState?.occurrenceCount) || 1)) return;
-            const key = __tmReminderOccurrenceKey(item.date || item.dateKey, item.time || item.timeKey);
+                    && Number(item.occurrenceNumber) !== Math.max(1, Number(reminder.repeatState?.occurrenceCount) || 1)) return;
+                const key = __tmReminderOccurrenceKey(item.date || item.dateKey, item.time || item.timeKey);
                 if (key) set.add(key);
             });
         } catch (e) {}
@@ -12415,14 +12453,6 @@
         if (__tmIsReminderOccurrenceCompleted(reminder, dateKey, timeKey)) return true;
         const key = __tmReminderOccurrenceKey(dateKey, timeKey);
         return !!key && __tmGetReminderExcludedSet(reminder).has(key);
-    }
-
-    function __tmGetReminderTaskRepeatOccurrenceCount(reminder) {
-        let raw = reminder?.taskRepeatState;
-        if (typeof raw === 'string') {
-            try { raw = JSON.parse(raw); } catch (e) { raw = null; }
-        }
-        return Math.max(1, Math.min(200, parseInt(raw?.occurrenceCount, 10) || 1));
     }
 
     function __tmGetReminderEvery(reminder) {
@@ -12729,18 +12759,8 @@
         if (__tmHasReminderFollowTaskRepeat(reminder)) {
             const followKey = __tmGetReminderFollowTaskAnchorKey(reminder);
             if (!followKey) return null;
-            const currentAt = followKey < nowKey
-                ? null
+            return followKey < nowKey ? null
                 : (followKey === nowKey ? pickOnDate(followKey, true) : pickEarliest(followKey));
-            if (currentAt) return currentAt;
-            const excludedSet = __tmGetReminderExcludedSet(reminder);
-            const hasDeletedCurrentOccurrence = times.some((timeKey) => (
-                excludedSet.has(__tmReminderOccurrenceKey(followKey, timeKey))
-            ));
-            if (!hasDeletedCurrentOccurrence) return null;
-            const afterCurrentDay = new Date(`${followKey}T23:59:59.999`);
-            const previewFrom = afterCurrentDay.getTime() > from.getTime() ? afterCurrentDay : from;
-            return __tmGetNextFollowTaskReminderPreviewDateTime(reminder, previewFrom);
         }
 
         if (reminder?.trigger === 'complete' && interval !== 'once') {
@@ -12978,45 +12998,6 @@
         }
 
         return null;
-    }
-
-    function __tmGetNextFollowTaskReminderPreviewDateTime(reminder, fromDate) {
-        const rule = __tmNormalizeReminderTaskRepeatRule(reminder?.taskRepeatRule);
-        if (__tmGetReminderRepeatMode(reminder) !== __TM_REMINDER_REPEAT_MODE_FOLLOW_TASK || !rule?.enabled || rule.type === 'none' || rule.trigger === 'complete') return null;
-        if (rule.trigger === 'checkin') return __tmGetNextReminderDateTime(__tmBuildCheckinReminderSchedule(reminder, rule), fromDate);
-        if (rule.maxOccurrences > 0 && __tmGetReminderTaskRepeatOccurrenceCount(reminder) >= rule.maxOccurrences) return null;
-        const followKey = __tmGetReminderFollowTaskAnchorKey(reminder);
-        if (!followKey) return null;
-        const monthlyAnchor = rule.type === 'monthly'
-            && rule.calendarMode !== 'lunar'
-            && (rule.monthlyMode !== 'weekday' || !!rule.monthWeek)
-            ? __tmNormalizeReminderDateKey(rule.anchorDate || '')
-            : '';
-        const nextAt = __tmGetNextReminderDateTime({
-            ...reminder,
-            repeatMode: 'manual',
-            interval: rule.type,
-            every: rule.every,
-            weekdays: rule.weekdays,
-            monthlyMode: rule.monthlyMode,
-            monthDays: rule.monthDays,
-            monthWeek: rule.monthWeek,
-            calendarMode: rule.calendarMode,
-            startDate: monthlyAnchor || followKey,
-            endDate: rule.until || '',
-            taskStartDate: '',
-            taskCompletionTime: '',
-            taskRepeatRule: null,
-            completedOccurrences: [],
-            excludedOccurrences: Array.isArray(reminder?.excludedOccurrences) ? reminder.excludedOccurrences : [],
-            syncTaskDone: false,
-        }, fromDate);
-        if (nextAt && rule.maxOccurrences > 0 && __tmMonthRepeatCore.isExplicit(rule)) {
-            const currentOrdinal = __tmMonthRepeatCore.ordinal(rule, followKey);
-            const nextOrdinal = __tmMonthRepeatCore.ordinal(rule, __tmNormalizeReminderDateKey(nextAt));
-            if (__tmGetReminderTaskRepeatOccurrenceCount(reminder) + nextOrdinal - currentOrdinal > rule.maxOccurrences) return null;
-        }
-        return nextAt;
     }
 
     function __tmGetLastDueReminderDateTime(reminder, toDate) {
@@ -13299,11 +13280,17 @@
             // Older records can lack the task date. An explicit empty date means it was cleared.
             const due = reminder.taskCompletionTime === undefined ? normalizedReminder.startDate : normalizedReminder.taskCompletionTime;
             normalizedReminder.taskCompletionTime = due;
-            schedule = due ? { ...normalizedReminder, startDate: due, endDate: '' } : null;
+            schedule = due && !normalizedReminder.taskEnded ? { ...normalizedReminder, startDate: due, endDate: '' } : null;
         }
         const now = new Date();
-        const nextAt = schedule ? __tmGetNextReminderDateTime(schedule, now) : null;
-        const lastAt = schedule && !nextAt ? __tmGetLastDueReminderDateTime(schedule, now) : null;
+        // Prefer the exact scheduling engine used by Dock and device reminders.
+        // A null nextAt is authoritative. Only older or unavailable plugins need the fallback.
+        let projected = null;
+        if (schedule && typeof globalThis.__tomatoReminder?.projectReminderTimes === 'function') {
+            try { projected = globalThis.__tomatoReminder.projectReminderTimes(schedule, now); } catch (e) {}
+        }
+        const nextAt = projected ? projected.nextAt : (schedule ? __tmGetNextReminderDateTime(schedule, now) : null);
+        const lastAt = projected ? projected.lastAt : (schedule && !nextAt ? __tmGetLastDueReminderDateTime(schedule, now) : null);
         const displayAt = nextAt || lastAt || null;
         const displayText = displayAt ? __tmFormatReminderDateTimeCompact(displayAt) : '';
         const isOverdue = !nextAt && !!lastAt;
@@ -13331,11 +13318,30 @@
 
     function __tmProjectTaskReminderSnapshot(snapshot, task) {
         const reminder = snapshot?.reminder;
-        const completionTime = task?.completionTime ?? task?.completion_time;
-        if (completionTime === undefined || !__tmReminderUsesTaskDeadline(reminder)) return snapshot;
-        const due = __tmNormalizeReminderDateKey(completionTime);
-        if (due === reminder.taskCompletionTime) return snapshot;
-        return __tmBuildReminderSnapshot(snapshot.taskId, { ...reminder, taskCompletionTime: due });
+        if (!reminder || !task || typeof task !== 'object'
+            || __tmGetReminderRepeatMode(reminder) !== __TM_REMINDER_REPEAT_MODE_FOLLOW_TASK) return snapshot;
+        const host = {
+            id: snapshot.taskId,
+            startDate: task.startDate ?? task.start_date ?? reminder.taskStartDate,
+            completionTime: task.completionTime ?? task.completion_time ?? reminder.taskCompletionTime,
+            repeatRule: task.repeatRule !== undefined ? task.repeatRule : (task.repeat_rule ?? reminder.taskRepeatRule),
+            repeatState: task.repeatState !== undefined ? task.repeatState : (task.repeat_state ?? reminder.taskRepeatState),
+            done: task.done ?? reminder.taskEnded,
+        };
+        if (host.repeatRule === reminder.taskRepeatRule && host.repeatState === reminder.taskRepeatState
+            && (host.completionTime === reminder.taskCompletionTime || !__tmReminderUsesTaskDeadline(reminder))
+            && !!host.done === !!reminder.taskEnded && host.startDate === reminder.taskStartDate) return snapshot;
+        const context = typeof __tmProjectFollowTaskContext === 'function'
+            ? __tmProjectFollowTaskContext(host, false) : null;
+        const projected = {
+            ...reminder,
+            taskStartDate: context?.startDate ?? host.startDate,
+            taskCompletionTime: context?.completionTime ?? __tmNormalizeReminderDateKey(host.completionTime),
+            taskRepeatRule: context?.repeatRule ?? host.repeatRule,
+            taskRepeatState: context?.repeatState ?? host.repeatState,
+            taskEnded: context?.ended ?? (host.done === true && !host.repeatState?.pendingNativeDoneReset),
+        };
+        return __tmBuildReminderSnapshot(snapshot.taskId, projected);
     }
 
     function __tmBuildReminderLookupIds(taskOrId) {
@@ -13360,6 +13366,14 @@
     async function __tmFetchReminderRecordByBlockId(blockId) {
         const id = String(blockId || '').trim();
         if (!id) return null;
+        // A limited list can omit the host. The single-record bridge also
+        // supplies the native checkbox, task state and occurrence journal.
+        if (typeof globalThis.__tomatoReminder?.get === 'function') {
+            try {
+                const result = await globalThis.__tomatoReminder.get(id);
+                if (result?.ok) return result.reminder || null;
+            } catch (e) {}
+        }
         try {
             const res = await API.call('/api/attr/getBlockAttrs', { id });
             const attrs = (res && res.code === 0 && res.data && typeof res.data === 'object') ? res.data : null;
@@ -13906,7 +13920,11 @@
 
     __tmNs.reminderBridge = {
         version: 2,
-        capabilities: Object.freeze({ completeFromReminder: true, checkinFromReminder: true, setCheckinFromReminder: true }),
+        capabilities: Object.freeze({ completeFromReminder: true, checkinFromReminder: true, setCheckinFromReminder: true, isTaskMarkdownDone: true }),
+        // Synchronous for SQL batches. The follow context separately handles check-ins and pending resets.
+        isTaskMarkdownDone(markdown) {
+            return __tmIsTaskMarkerDone(globalThis.__tmTaskStatusRules.fromMarkdown(markdown));
+        },
         async setCheckinFromReminder(payload = {}) {
             const taskRef = String(payload.taskId || payload.blockId || '').trim();
             if (!taskRef || !payload.reminder || typeof payload.checked !== 'boolean') return { ok: false, applied: false, code: 'INVALID_ARGUMENT' };
@@ -15025,6 +15043,30 @@
                 return !__tmGetGroupExcludedDocIds(group).includes(docId);
             }
             return __tmNormalizeGroupDocEntries(group).some((entry) => String(entry?.id || '').trim() === docId);
+        });
+    }
+
+    function __tmDispatchCreatedTaskReward(op, result) {
+        if (!SettingsStore?.data?.enablePointsRewardIntegration || __tmUndoState.applying) return;
+        const data = op.data;
+        const initial = op.type === 'createSubtask' ? data.inheritedPatch
+            : op.type === 'createSibling' ? data.initialPatch : data;
+        // A later optimistic edit must not turn an open create into a second completion.
+        if (!__tmIsNewTaskDone(initial) || (result.task && !__tmIsTaskDoneEffective(result.task))) return;
+        const task = result.task || { ...initial, id: result.realId, docId: data.docId, content: data.content };
+        // Manual completion scores the open task. Don't cache that score on the completed snapshot.
+        const priorityScore = Math.round(__tmEnsureTaskPriorityScore({
+            ...task, done: false, taskMarker: ' ', task_marker: ' ', customStatus: __tmGetDefaultUndoneStatusId(),
+        }, { force: true }));
+        if (!(priorityScore > 0)) return;
+        __tmDispatchTaskCompletedForReward(task, {
+            taskId: result.realId,
+            priorityScore,
+            completedAt: initial.taskCompleteAt || task.taskCompleteAt,
+            source: data.source || op.type,
+            previousDone: false,
+            nextDone: true,
+            idempotencyKey: `create:${result.realId}:reward`,
         });
     }
 
@@ -17166,6 +17208,12 @@ if (opts.refresh === false) return;
         if (!Object.keys(nextPatch).length) return { ok: true, changed: false, taskId: String(taskId || '').trim() };
         const hasStatusPatch = Object.prototype.hasOwnProperty.call(nextPatch, 'customStatus');
         const explicitAttrTargetId = String(opts.attrTargetId || '').trim();
+        if (opts.orderDateWrites === true) {
+            // Snapshot only earlier writes, before this request registers itself. Async
+            // identity lookups must not reverse consecutive edits entering the task lane.
+            const earlier = __tmGetPendingDateWrites(taskId);
+            if (earlier.length) await Promise.allSettled(earlier.map(entry => entry.promise));
+        }
         let context = null;
         try {
             context = await __tmResolveTaskMutationContext(taskId);
@@ -17378,7 +17426,7 @@ if (opts.refresh === false) return;
             // Reserve the task write before identity/attribute resolution yields;
             // completion toggles can then wait until this request has entered
             // the shared mutation lane.
-            __tmTrackPendingTaskWrite(taskId, request);
+            __tmTrackPendingTaskWrite(taskId, request, options?.orderDateWrites ? patch : null);
         } catch (e) {}
         return request;
     }

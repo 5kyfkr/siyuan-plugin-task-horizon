@@ -1932,7 +1932,7 @@
             __TM_TASK_REPEAT_HISTORY_ATTR,
         ]);
         if (!__tmIsTaskSnapshotMeaningfulValue(raw)) return undefined;
-        const normalized = __tmNormalizeTaskRepeatHistory(raw);
+        const normalized = __tmNormalizeTaskRepeatHistory(raw, { readOnly: true });
         const cloned = __tmCloneTaskSnapshotValue(normalized, 0);
         return Array.isArray(cloned) && cloned.length > 0 ? cloned : undefined;
     }

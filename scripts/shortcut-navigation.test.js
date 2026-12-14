@@ -368,6 +368,47 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
     unavailableDocument.ctx.resolveDocIdsFromGroups=async()=>['doc-a'];
     assert.equal(await unavailableDocument.core.restoreSession(),true,'a transient scope failure retains the saved navigation for a later retry');
     assert.equal(unavailableDocument.state.activeDocId,'doc-a');
+    const otherBlockTabId='__tm_other_blocks__';
+    const legacyOtherFixture=fixture();
+    const legacyOther=legacyOtherFixture.core.normalize([
+        legacyOtherFixture.shortcut('legacy-other',{tabGroupId:otherBlockTabId,docId:'all'}),
+        legacyOtherFixture.shortcut('other-doc',{tabGroupId:'iteration',docId:otherBlockTabId}),
+    ]);
+    assert.deepEqual(legacyOther.map(item=>[item.tabGroupId,item.docId]),[['',otherBlockTabId],['',otherBlockTabId]],
+        'the special Other Blocks tab is never stored as a custom tab group');
+    const otherBlockStorage=new Map(),otherBlocks=fixture(otherBlockStorage);
+    otherBlocks.store.data.docGroups[0].otherBlockRefs=[{id:'20261015000000-otheraa'}];
+    otherBlocks.store.data.shortcutItems=[otherBlocks.shortcut('other-blocks',{groupId:'work',docId:otherBlockTabId,viewId:'checklist',ruleId:''})];
+    const otherBlockItem=otherBlocks.core.items()[0];
+    assert.equal(otherBlocks.core.hasOtherBlocks('work'),true);
+    assert.equal(otherBlocks.core.hasOtherBlocks('all'),false,'the all-documents tab does not have an Other Blocks tab');
+    assert.equal(otherBlocks.core.isOtherBlockTab(otherBlockTabId),true);
+    assert.equal(otherBlocks.core.names(otherBlockItem).doc,'其他块','the shortcut path labels the special tab instead of showing its id');
+    assert.equal(otherBlocks.core.issues(otherBlockItem).length,0);
+    assert.equal(await otherBlocks.core.open('other-blocks'),true);
+    assert.equal(otherBlocks.store.data.currentGroupId,'work');
+    assert.equal(otherBlocks.state.activeDocId,otherBlockTabId);
+    assert.equal(otherBlocks.loads.length,1);
+    const otherBlockRestored=fixture(otherBlockStorage);
+    otherBlockRestored.store.data.docGroups[0].otherBlockRefs=[{id:'20261015000000-otheraa'}];
+    otherBlockRestored.store.data.shortcutItems=JSON.parse(JSON.stringify(otherBlocks.store.data.shortcutItems));
+    assert.equal(await otherBlockRestored.core.restoreSession(),true,'a saved Other Blocks shortcut restores without treating the special tab as a document');
+    assert.equal(otherBlockRestored.store.data.currentGroupId,'work');
+    assert.equal(otherBlockRestored.state.activeDocId,otherBlockTabId);
+    assert.equal(otherBlockRestored.loads.length,0);
+    const missingOtherBlocks=fixture();
+    missingOtherBlocks.store.data.shortcutItems=[missingOtherBlocks.shortcut('missing-other-blocks',{groupId:'work',docId:otherBlockTabId,ruleId:''})];
+    assert.match(missingOtherBlocks.core.issues(missingOtherBlocks.core.items()[0]).join(' '),/其他块页签/,
+        'a shortcut cannot keep pointing at a removed Other Blocks tab');
+    assert.equal(await missingOtherBlocks.core.open('missing-other-blocks'),false);
+    assert.equal(missingOtherBlocks.loads.length,0);
+    assert.equal(missingOtherBlocks.invalid.length,1);
+    const sameGroupOtherBlocks=fixture();
+    sameGroupOtherBlocks.store.data.currentGroupId='work';
+    sameGroupOtherBlocks.store.data.docGroups[0].otherBlockRefs=[{id:'20261015000000-otheraa'}];
+    sameGroupOtherBlocks.store.data.shortcutItems=[sameGroupOtherBlocks.shortcut('same-group-other-blocks',{groupId:'work',docId:otherBlockTabId,ruleId:''})];
+    assert.equal(await sameGroupOtherBlocks.core.open('same-group-other-blocks'),true);
+    assert.equal(sameGroupOtherBlocks.loads.length,1,'opening Other Blocks in the current group still loads its collected tasks');
     const cancelledRestore=fixture(new Map(docStorage));cancelledRestore.store.data.shortcutItems=[...docNavigation.store.data.shortcutItems,cancelledRestore.shortcut('newer')];
     let resolveRestoredScope,restoredScopeStarted;
     const restoringScope=new Promise(resolve=>{resolveRestoredScope=resolve;}),restoringScopeDidStart=new Promise(resolve=>{restoredScopeStarted=resolve;});

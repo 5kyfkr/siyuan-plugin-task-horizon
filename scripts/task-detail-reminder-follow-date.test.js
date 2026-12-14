@@ -118,6 +118,24 @@ async function run() {
     assert.equal((await load({ ...mountedTask, completionTime: '2026-11-24' }, { force: true })).displayAt.getDate(), 24,
         'recurring reminders also follow an earlier deadline');
 
+    assert.equal(peek({ ...mountedTask, done: true }).displayAt, null, 'completed tasks have no active slot');
+    data.taskEnded = true;
+    assert.equal((await load('host', { force: true })).displayAt, null);
+    assert.equal(peek({ ...mountedTask, done: false }).displayAt.getDate(), 25, 'reopening restores the current slot');
+    delete data.taskEnded;
+    let observed;
+    context.__tomatoReminder.projectReminderTimes = (reminder) => {
+        observed = reminder;
+        return { nextAt: null, lastAt: null };
+    };
+    const none = await load({ ...mountedTask, repeatRule: { enabled: true, type: 'weekly' },
+        repeatState: { occurrenceId: 'new' } }, { force: true });
+    assert.equal(none.displayAt, null, 'Dock projection has priority even if every slot is suppressed');
+    assert.equal(observed.taskRepeatRule.type, 'weekly');
+    assert.equal(observed.taskRepeatState.occurrenceId, 'new');
+    await load({ ...mountedTask, repeatRule: null });
+    assert.equal(observed.taskRepeatRule, null, 'explicitly disabling recurrence must not reuse a cached rule');
+    delete context.__tomatoReminder.projectReminderTimes;
     data.taskRepeatRule = { ...data.taskRepeatRule, trigger: 'checkin' };
     context.__tmNormalizeTaskRepeatState = () => ({ checkinHistory: [] });
     const checkin = await load(mountedTask, { force: true });
@@ -125,6 +143,9 @@ async function run() {
     assert.equal(peek({ ...mountedTask, completionTime: '' }), checkin, 'check-in reminders keep their recurrence anchor');
 
     context.__tomatoReminder = { getBlocks: async () => [] };
+    context.__tomatoReminder.get = async () => ({ ok: true, reminder: { ...data, taskRepeatRule: null, taskEnded: true } });
+    assert.equal((await load('host', { force: true })).displayAt, null, 'a task outside the list uses the full single-record read');
+    delete context.__tomatoReminder.get;
     const legacy = { ...data, taskCompletionTime: undefined, taskRepeatRule: null };
     context.API = { call: async () => ({ code: 0, data: { 'custom-tomato-reminder': JSON.stringify(legacy) } }) };
     assert.equal((await load('host', { force: true })).displayAt.getDate(), 25, 'older reminders use the saved date when the task is unavailable');

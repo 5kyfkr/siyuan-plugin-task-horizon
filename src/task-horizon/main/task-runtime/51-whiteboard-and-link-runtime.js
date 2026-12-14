@@ -12578,6 +12578,19 @@ return false;
             const text = taskLike ? __tmGetTaskTomatoSummaryText(taskLike) : String(rawValue || '').trim();
             const html = taskLike ? __tmGetTaskTomatoSummaryHtml(taskLike) : esc(text);
             const icon = __tmRenderLucideIcon('timer', 'tm-task-detail-core-chip__icon');
+            if (taskLike && SettingsStore.data.enableTomatoIntegration && !taskLike.isRecurringInstance && __tmGetTaskRepeatRule(taskLike).enabled) {
+                const totals = __tmGetTaskTomatoCumulativeValues(taskLike);
+                const hours = SettingsStore.data.tomatoSpentAttrMode === 'hours';
+                const total = hours ? __tmFormatSpentHours(totals.tomatoHours) : __tmFormatSpentMinutes(totals.tomatoMinutes);
+                if (total) {
+                    const time = __tmGetTaskSpentDisplay(taskLike) || (hours ? '0h' : '0m');
+                    const hasDuration = !!taskLike.duration && text.includes('/');
+                    const current = __tmT('task.focusThisRound', { time: hasDuration ? text : time });
+                    const lifetime = __tmT('task.focusLifetime', { time: total });
+                    const plan = !hasDuration && text && text !== time ? `<span class="tm-task-detail-core-chip__text">${html}</span>` : '';
+                    return `${icon}<span class="tm-task-detail-core-chip__text">${esc(current)}</span>${plan}<small>${esc(lifetime)}</small>`;
+                }
+            }
             return text ? `${icon}<span class="tm-task-detail-core-chip__text">${html}</span>` : icon;
         }
         if (kind === 'duration') {
@@ -13363,38 +13376,37 @@ return false;
     }
 
     function __tmBuildTaskRepeatHistorySectionHtml(task, options = {}) {
-        const history = __tmNormalizeTaskRepeatHistory(task?.repeatHistory || task?.repeat_history || '');
+        const history = __tmNormalizeTaskRepeatHistory(task?.repeatHistory || task?.repeat_history || '', { readOnly: true });
         if (!history.length) return '';
         const offset = Math.max(0, Number(options.offset) || 0);
         const limit = 50;
+        const maxOccurrences = __tmGetTaskRepeatRule(task).maxOccurrences;
         const itemsHtml = history.slice(offset, offset + limit).map((item, pageIndex) => {
             const index = offset + pageIndex;
             const completedAt = String(item?.completedAt || '').trim();
-            const occurrenceNumber = __tmResolveTaskRepeatHistoryOccurrenceNumber(task, item, index);
-            const totalOccurrences = __tmNormalizeTaskRepeatMaxOccurrences(
-                item?.totalOccurrences || __tmGetTaskRepeatRule(task)?.maxOccurrences
-            );
-            const occurrenceText = occurrenceNumber > 0
-                ? __tmT("task.repeatOccurrenceLabel", { occurrenceNumber: occurrenceNumber, value2: totalOccurrences > 0 ? `/${totalOccurrences}` : '' })
-                : '';
+            const totalOccurrences = item.totalOccurrences || maxOccurrences;
+            const occurrenceText = totalOccurrences > 0
+                ? __tmT("task.repeatOccurrenceLabel", {
+                    occurrenceNumber: __tmResolveTaskRepeatHistoryOccurrenceNumber(task, item, index),
+                    value2: `/${totalOccurrences}`,
+                }) : '';
             const sourceStart = __tmNormalizeDateOnly(item?.sourceStart || '');
             const sourceDue = __tmNormalizeDateOnly(item?.sourceDue || '');
-            const nextStart = __tmNormalizeDateOnly(item?.nextStart || '');
-            const nextDue = __tmNormalizeDateOnly(item?.nextDue || '');
             const sourceText = sourceStart && sourceDue
                 ? `${__tmFormatTaskTimeCompact(sourceStart)} - ${__tmFormatTaskTimeCompact(sourceDue)}`
                 : (sourceDue ? __tmT("task.due", { value1: __tmFormatTaskTimeCompact(sourceDue) }) : (sourceStart ? __tmT("task.start", { value1: __tmFormatTaskTimeCompact(sourceStart) }) : __tmT("task.noDateRecorded")));
-            const nextText = nextStart && nextDue
-                ? `${__tmFormatTaskTimeCompact(nextStart)} - ${__tmFormatTaskTimeCompact(nextDue)}`
-                : (nextDue ? __tmT("task.due", { value1: __tmFormatTaskTimeCompact(nextDue) }) : (nextStart ? __tmT("task.start", { value1: __tmFormatTaskTimeCompact(nextStart) }) : (item.id ? __tmT("task.scheduleEnded") : __tmT("task.noNextOccurrenceRecorded"))));
+            const focus = Number(item.tomatoOccurrenceMinutes) || Math.round(Number(item.tomatoOccurrenceHours) * 60);
+            const original = sourceDue || sourceStart;
+            const date = completedAt ? __tmFormatTaskTime(completedAt) : __tmT("ai.completed");
+            const meta = [occurrenceText,
+                focus > 0 ? __tmT('task.repeatFocusMinutes', { minutes: focus }) : '',
+                original && original !== __tmNormalizeDateOnly(completedAt) ? sourceText : '',
+            ].filter(Boolean).join(' · ');
             return `
                 <div class="tm-task-detail-history-item">
-                    <div class="tm-task-detail-history-head">
-                        <div class="tm-task-detail-history-main">${esc([occurrenceText, completedAt ? __tmT("task.completedAt", { value1: __tmFormatTaskTime(completedAt) }) : __tmT("ai.completed")].filter(Boolean).join(' · '))}</div>
-                        <button type="button" class="tm-task-detail-history-delete" data-tm-detail-repeat-history-delete="${esc(item.id || completedAt || String(index))}">${__tmT("task.deleteRecord")}</button>
-                    </div>
-                    <div class="tm-task-detail-history-sub">${__tmT("task.thisOccurrence", { sourceText: esc(sourceText) })}</div>
-                    <div class="tm-task-detail-history-sub">${__tmT("task.advancedTo", { nextText: esc(nextText) })}</div>
+                    <div class="tm-task-detail-history-main">${esc(date)}${meta ? `<span> · ${esc(meta)}</span>` : ''}</div>
+                    <button type="button" class="tm-task-detail-history-delete" data-tm-detail-repeat-history-delete="${esc(item.id || completedAt || String(index))}"
+                        aria-label="${esc([__tmT('task.deleteRecord'), date, occurrenceText].filter(Boolean).join(' '))}" title="${esc(__tmT('task.deleteRecord'))}">${__tmPhosphorBoldSvg('trash', { size: 14 })}</button>
                 </div>
             `;
         }).join('');
@@ -13412,7 +13424,7 @@ return false;
                         <span class="tm-task-detail-section-count">${history.length}</span>
                     </div>
                 </div>
-                <div class="tm-task-detail-history-list">${itemsHtml}${more}</div>
+                <div class="tm-task-detail-history-list tm-task-detail-history-list--repeat">${itemsHtml}${more}</div>
             </section>
         `;
     }

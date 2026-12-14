@@ -6,6 +6,34 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.3
+
+**Document tree and shortcuts**
+
+- Right-click a document in the tree to add it to the **Other blocks** tab. Select multiple documents to add them to a group of your choice.
+- Shortcuts can now open a document group’s **Other blocks** tab directly.
+
+**Recurring tasks**
+
+- When several occurrences are overdue, use **Skip ahead** to move to the first date after today without marking the missed occurrences complete. You can undo the jump.
+- Task details now show focus time for the current occurrence and the total across all occurrences. Completion records show the scheduled date, or progress for tasks with a fixed number of occurrences.
+- Deleting the record linked to a checkmark in your notes clears that checkmark and keeps the current schedule.
+- Moving the due date back resumes the series from that date. Occurrences completed early stay in your history and no longer cause dates to be skipped.
+- Fixed missing recurrence settings in Quickbar after a reload and stale previews after rapid date changes.
+- With a compatible version of Dock Tomato, reminders that follow a task use its current schedule and recognize custom completion markers.
+
+**Calendar**
+
+- Fixed **Do not sync completed schedules** when uploading calendar events. For recurring schedules, only completed occurrences are excluded.
+- Fixed missing all-day items from other document groups after rescheduling a recurring task. The edit and delete dialogs for recurring schedules now stay on top.
+
+**Task creation**
+
+- Tasks created as completed now record their completion time and trigger rewards when points integration is enabled.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.2
 
 **Task filters**
@@ -20,9 +48,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 - Switching groups stops the previous group from requesting more batches or loading additional fields.
 - Fixed an issue where switching back to a group could show only some tasks or none at all. Interrupted reads now leave the last complete result intact.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.1
 

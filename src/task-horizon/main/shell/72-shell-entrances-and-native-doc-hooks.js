@@ -1511,6 +1511,21 @@
                     try { window.tmOpenAddDocToGroupDialog?.(docIds); } catch (e) {}
                 }
             });
+            menu.addItem({
+                icon: 'iconTaskHorizon',
+                label: docIds.length > 1 ? __tmT("task.addTheSelectedBlocksToOtherBlockTabs") : __tmT("settings.addToOtherBlockTabs"),
+                click: async () => {
+                    try {
+                        if (docIds.length > 1) {
+                            await window.tmOpenAddOtherBlocksToGroupDialog?.(docIds);
+                            return;
+                        }
+                        await __tmAddOtherBlocksToSourceDocGroupFromMenu(docIds, { docId: docIds[0] });
+                    } catch (e) {
+                        hint(__tmT("task.addFailed", { message: e.message }), 'error');
+                    }
+                }
+            });
             if (__tmIsAiFeatureEnabled() && docIds.length === 1) {
                 const docId = String(docIds[0] || '').trim();
                 if (docId) {

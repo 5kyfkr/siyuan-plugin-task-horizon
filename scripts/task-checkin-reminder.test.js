@@ -12,6 +12,7 @@ const extract = (source, name) => {
     assert.ok(start >= 0 && end > start, name);
     return source.slice(start, end + 6);
 };
+const model = fs.readFileSync(path.join(root, 'task-runtime/50-task-model-and-repeat-utils.js'), 'utf8');
 const history = new Map([['2026-09-30', true]]);
 const task = { id: 'habit', done: true, startDate: '', completionTime: '', repeatRule: { enabled: true, trigger: 'checkin', type: 'weekly', weekdays: [1, 3, 5], anchorDate: '2026-09-28' }, repeatState: {} };
 let canceled = false, writes = 0;
@@ -47,6 +48,15 @@ const bridgeStart = api.indexOf('    __tmNs.reminderBridge = {');
 const bridgeEnd = api.indexOf('\n    function __tmApplyReminderTaskNameMarks', bridgeStart);
 vm.runInContext(api.slice(bridgeStart, bridgeEnd), context);
 const reminder = { repeatMode: 'followTaskRepeat', syncTaskDone: true };
+vm.runInContext(['__tmGetTaskOccurrenceId', '__tmBuildTaskOccurrenceRoundKey', '__tmIsSameTaskOccurrenceRound']
+    .map(name => extract(model, name)).join('\n'), context);
+const follow = { ...reminder, taskId: 'habit', taskRepeatState: { occurrenceCount: 2, lastAdvancedAt: '', lastCompletedAt: '' },
+    taskRepeatRule: { enabled: true, trigger: 'due' }, completedOccurrences: [
+        { taskOccurrenceId: 'legacy-' + encodeURIComponent(JSON.stringify(['habit', 2, '', '', '2026-09-28'])) },
+        { taskOccurrenceId: 'legacy-' + encodeURIComponent(JSON.stringify(['habit', 1, '', ''])) },
+    ] };
+assert.deepEqual(context.__tmGetReminderCompletedOccurrences(follow), follow.completedOccurrences.slice(0, 1));
+assert.equal(context.__tmGetReminderCompletedOccurrences({ ...follow, taskRepeatState: { occurrenceId: 'new' } }).length, 0);
 const set = (date, checked) => context.__tmNs.reminderBridge.setCheckinFromReminder({ taskId: 'habit', reminder, occurrenceKey: `${date} 09:00`, checked });
 (async () => {
     const projected = context.__tmGetReminderCompletedOccurrences({ ...reminder, times: ['09:00', '18:00'], taskRepeatRule: task.repeatRule,

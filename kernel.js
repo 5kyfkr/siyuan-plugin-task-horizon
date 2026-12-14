@@ -2704,6 +2704,22 @@
                 throw new Error(__tmT("task.noRevertibleCompletionRecordFound"));
             }
             const entry = history[index];
+            if (intent.source === 'detail-repeat-history-delete') {
+                // Recheck ownership against the writer's baseline. Deleting a record
+                // releases its marker without undoing the advance to the next round.
+                if (!recurring || !__tmIsSameTaskOccurrenceRound(requestedOccurrence, occurrenceId)
+                    || !__tmRepeatEntryOwnsCheckbox(task, entry)) throw new Error(__tmT('task.repeatChangedRefresh'));
+                return {
+                    patch: {
+                        ...context.undoneStatus, done: false, taskCompleteAt: '',
+                        repeatHistory: history.filter((_, i) => i !== index),
+                        repeatState: __tmNormalizeTaskRepeatState({ ...repeatState, occurrenceId,
+                            pendingNativeDoneReset: false, lastCompletionId: '', lastCompletedAt: '',
+                            lastRestoredCompletionId: entry.id || entry.completedAt }),
+                    },
+                    receipt: { ...receipt, restoredCompletionId: entry.id || entry.completedAt, origin: entry.origin || null },
+                };
+            }
             if (index !== 0 || (entry.ruleSignature && entry.ruleSignature !== __tmGetTaskRepeatScheduleSignature(rule))) {
                 throw new Error(__tmT("task.theTaskHasLaterCompletionsOrTheRepeatRule"));
             }
@@ -2814,7 +2830,8 @@
         });
     }
 
-    function __tmNormalizeTaskRepeatHistory(value) {
+    function __tmNormalizeTaskRepeatHistory(value, options = {}) {
+        if (options.readOnly && __tmNormalizedRepeatHistories.has(value)) return value;
         const raw = (() => {
             if (Array.isArray(value)) return value;
             if (typeof value === 'string') {
@@ -2897,6 +2914,7 @@
                 ));
             }
         });
+        __tmNormalizedRepeatHistories.add(normalized);
         return normalized;
     }
 
@@ -3065,6 +3083,18 @@
         const target = String(occurrenceId || '').trim();
         if (!target || !Array.isArray(history)) return null;
         return history.find((entry) => !!entry && __tmIsSameTaskOccurrenceRound(entry.occurrenceId, target)) || null;
+    }
+
+    function __tmRepeatEntryOwnsCheckbox(task, entry) {
+        if (!entry || task?.isRecurringInstance || __tmIsCheckinTask(task)) return false;
+        const state = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
+        if (state.pendingNativeDoneReset) {
+            if (!__tmIsRecurringNativeDoneHeld(task)) return false;
+        } else if (task.done !== true || entry.nextDue || entry.nextStart) return false;
+        if (state.lastCompletionId) return state.lastCompletionId === entry.id;
+        // Older records used only the completion timestamp.
+        const completedAt = __tmNormalizeTaskCompleteAtValue(state.lastCompletedAt || task.taskCompleteAt || task.task_complete_at);
+        return !!completedAt && completedAt === __tmNormalizeTaskCompleteAtValue(entry.completedAt);
     }
 
     function __tmBuildRecurringTaskRollbackPatch(task, removedEntry, nextHistory = []) {
@@ -3513,7 +3543,12 @@
         const state = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state);
         let baseline = state;
         if (!state.tomatoBaselineSet) {
-            const latestHistory = __tmNormalizeTaskRepeatHistory(task?.repeatHistory || task?.repeat_history || '')[0] || null;
+            const rawHistory = task.repeatHistory || task.repeat_history;
+            const head = Array.isArray(rawHistory) && rawHistory[0];
+            // Legacy tasks without a baseline only need the latest cumulative totals, never all prior deltas.
+            const latestHistory = head && (head.completedAt || head.sourceDue || head.sourceStart || head.nextStart || head.nextDue)
+                ? __tmGetTaskTomatoCumulativeValues(head)
+                : (rawHistory?.length ? __tmNormalizeTaskRepeatHistory(rawHistory, { readOnly: true })[0] : null);
             if (latestHistory) {
                 baseline = {
                     tomatoBaselineMinutes: latestHistory.tomatoMinutes,
@@ -3690,6 +3725,7 @@
         };
         return Object.freeze({ version: 1, normalizeDays, weekdayRule, weekdayLabel, weekdayPickerHTML, isExplicit, candidates, nextDateKey, previousDateKey, ordinal, iterate, afterCompletion, label, pickerHTML });
     }
+    const __tmNormalizedRepeatHistories = new WeakSet();
     const __tmMonthRepeatCore = __createMonthRepeatCore();
     const __TM_LUNAR_MONTH_TEXT_MAP = {
         '正': 1, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6,

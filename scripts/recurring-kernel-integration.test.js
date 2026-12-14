@@ -159,7 +159,84 @@ async function run() {
     assert.equal(snapshots[0].done, false);
     assert.equal(await context.__tmRunRecurringNativeDoneResetSweep({ force: true }), 0);
     assert.equal(transactionCount() - beforeRelease, 1, 'a stale cached hold must not write again');
-    console.log('real kernel completion, retry, undo, failure, conflict and hold release integration passed');
+    // Calendar completions and plain date edits use the same persisted task. Read it
+    // back after each transition so cached dates cannot hide a stale plan override.
+    const calendar = read('src/task-horizon/main/render/48-render-calendar-support-runtime.js');
+    vm.runInContext(fn(recurring, '__tmPlanFutureRepeatDates') + '\n' + fn(recurring, '__tmProjectFollowTaskContext')
+        + '\n' + calendar.slice(calendar.indexOf('    window.tmUpdateTaskDates = async function'), calendar.indexOf('    const __tmUpdateTaskDatesCore')), context);
+    const persist = (taskID, patch) => context.__tmExecuteTaskCommandGateway({ action: 'patch', taskID, patch, recordUndo: false });
+    context.__tmApplyTaskMetaPatchWithUndo = persist;
+    context.__tmBuildUndoLabelFromMetaPatch = () => '';
+    await persist(IDS.firstTask, { startDate: '', completionTime: '2026-12-16', repeatHistory: [],
+        repeatState: { occurrenceCount: 1, occurrenceId: 'round-1' },
+        repeatRule: { enabled: true, type: 'daily', trigger: 'due', anchorDate: '2026-12-16' } });
+    const finish = (id, occurrenceId) => execute(id, { source: 'calendar', occurrenceId, completedAt: '2026-12-15T10:00:00+08:00' });
+    await finish('early-16');
+    await finish('early-17');
+    const advanced = await context.__tmReadTaskMutationBaseline();
+    assert.equal(advanced.completionTime, '2026-12-18');
+    context.__tmGetCalendarFlatTaskByIdSync = () => advanced;
+    const beforeRewind = transactionCount();
+    await context.window.tmUpdateTaskDates(IDS.firstTask, { completionTime: '2026-12-15' }, { source: 'task-time-hub-date' });
+    assert.equal(transactionCount() - beforeRewind, 1, 'save the new date and schedule together');
+    let current = await context.__tmReadTaskMutationBaseline();
+    assert.deepEqual(current.repeatHistory, advanced.repeatHistory);
+    assert.equal(current.repeatState.occurrenceId, advanced.repeatState.occurrenceId);
+    for (const day of [15, 16, 17]) {
+        const expected = '2026-12-' + (day + 1);
+        assert.equal(context.__tmProjectFollowTaskContext(current).nextDate, expected);
+        const result = await finish('again-' + day, current.repeatState.occurrenceId);
+        assert.equal(result.completion.nextDates.completionTime, expected);
+        await host.call('taskHorizonReconcileRecurringTransitions');
+        current = await context.__tmReadTaskMutationBaseline();
+        assert.equal(current.completionTime, expected);
+        assert.equal(current.done, false);
+    }
+    assert.equal((await finish('early-16-retry', 'round-1')).completion.outcome, 'alreadyApplied');
+    assert.equal(new Set(current.repeatHistory.map(entry => entry.occurrenceId)).size, 5);
+    assert.deepEqual(Array.from(current.repeatHistory, entry => entry.sourceDue.slice(-2)).sort(), ['15', '16', '16', '17', '17']);
+    assert.equal(current.repeatState.occurrenceCount, 6);
+
+    // The first deadline is still being configured. Validate the persisted rule,
+    // reminder projection and actual next task after a forward date edit.
+    await persist(IDS.firstTask, { completionTime: '2026-12-15', repeatHistory: [],
+        repeatState: { occurrenceCount: 1, occurrenceId: 'first-week' },
+        repeatRule: { enabled: true, type: 'weekly', trigger: 'due', anchorDate: '2026-12-15' } });
+    const firstWeek = await context.__tmReadTaskMutationBaseline();
+    context.__tmGetCalendarFlatTaskByIdSync = () => firstWeek;
+    const beforeEdit = transactionCount();
+    await context.window.tmUpdateTaskDates(IDS.firstTask, { completionTime: '2026-12-17' }, { source: 'task-detail-time-hub-date' });
+    assert.equal(transactionCount() - beforeEdit, 1);
+    const edited = await context.__tmReadTaskMutationBaseline();
+    assert.equal(edited.repeatRule.anchorDate, '2026-12-17');
+    assert.equal(edited.repeatState.occurrenceId, 'first-week');
+    assert.equal(context.__tmProjectFollowTaskContext(edited).nextDate, '2026-12-24');
+    await finish('first-thursday', edited.repeatState.occurrenceId);
+    const nextWeek = await context.__tmReadTaskMutationBaseline();
+    assert.equal(nextWeek.completionTime, '2026-12-24');
+    assert.equal(nextWeek.repeatHistory[0].sourceDue, '2026-12-17');
+    assert.equal(context.__tmProjectFollowTaskContext(nextWeek).nextDate, '2026-12-31');
+
+    // Once a round has been completed, a forward edit must still move the entire schedule.
+    let saved = nextWeek;
+    context.__tmGetCalendarFlatTaskByIdSync = () => saved;
+    for (const completionTime of ['2026-12-29', '2026-12-18', '2026-12-31']) {
+        await context.window.tmUpdateTaskDates(IDS.firstTask, { completionTime }, { source: 'task-detail-time-hub-date' });
+        saved = await context.__tmReadTaskMutationBaseline();
+        assert.equal(saved.completionTime, completionTime);
+        assert.equal(saved.repeatRule.anchorDate, completionTime);
+        assert.equal(saved.repeatState.occurrenceId, nextWeek.repeatState.occurrenceId);
+        assert.equal(saved.repeatState.occurrenceCount, 2);
+        assert.deepEqual(saved.repeatHistory, nextWeek.repeatHistory);
+    }
+    assert.equal(context.__tmProjectFollowTaskContext(saved).nextDate, '2027-01-07');
+    await finish('second-thursday', saved.repeatState.occurrenceId);
+    await host.call('taskHorizonReconcileRecurringTransitions');
+    const january = await context.__tmReadTaskMutationBaseline();
+    assert.equal(january.completionTime, '2027-01-07');
+    assert.equal(january.repeatState.occurrenceCount, 3);
+    assert.deepEqual(Array.from(january.repeatHistory, row => row.sourceDue).sort(), ['2026-12-17', '2026-12-31']);
+    console.log('real kernel completion, retry, undo, failure, conflict, hold release and deadline edits passed');
 }
 
 async function testReminderDeletionMarkers() {

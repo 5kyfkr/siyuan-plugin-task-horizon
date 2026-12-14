@@ -540,7 +540,7 @@ SOFTWARE.
                 groupHint.textContent = draft.viewId === 'calendar' ? __tmT("task.taskListGroupingUsedInTheCalendarSidebar") : __tmT("task.theCurrentViewDoesNotUseTaskGrouping");
                 groupHint.hidden = isComboBoard || (usesGrouping && draft.viewId !== 'calendar');
                 const issues = __tmShortcuts.issues(draft);
-                if (!isComboBoard && !loading && draft.docId !== 'all' && !currentDocs.some(doc => doc.id === draft.docId)) issues.push(__tmT("task.theDocumentWasDeletedOrIsOutsideTheSelected"));
+                if (!isComboBoard && !loading && draft.docId !== 'all' && !__tmShortcuts.isOtherBlockTab(draft.docId) && !currentDocs.some(doc => doc.id === draft.docId)) issues.push(__tmT("task.theDocumentWasDeletedOrIsOutsideTheSelected"));
                 const message = documentError || issues.join('；');
                 q('.tm-shortcut-status', root).textContent = loading ? __tmT("task.loadingDocuments2") : message;
                 q('[data-save]', root).disabled = saving || loading || !draft.name || !!message;
@@ -551,6 +551,13 @@ SOFTWARE.
                         ...(draft.viewId === 'kanban' ? [names.kanbanBoardMode] : []), names.groupMode, names.rule].join(' → ');
             };
             const targets = async (changed = false) => {
+                const docTabOptions = () => {
+                    const options = [{ id: 'all', name: __tmT("task.allTabs2") }];
+                    if (!draft.tabGroupId && __tmShortcuts.hasOtherBlocks(draft.groupId)) {
+                        options.push({ id: __tmShortcuts.otherBlockTabId, name: `🧩 ${__tmT("task.otherBlocks")}` });
+                    }
+                    return options;
+                };
                 if (draft.viewId === 'comboBoard') {
                     loading = false;
                     documentError = '';
@@ -563,12 +570,12 @@ SOFTWARE.
                 q('[data-tab-field]', root).hidden = !tabs.length && !draft.tabGroupId;
                 field('tabGroupId').innerHTML = optionHtml([{ id: '', name: '不限定页签组' }, ...tabs], draft.tabGroupId, labels.tabGroup);
                 if (changed) draft.docId = 'all';
-                field('docId').innerHTML = optionHtml([{ id: 'all', name: __tmT("task.allTabs2") }], draft.docId, labels.doc);
+                field('docId').innerHTML = optionHtml(docTabOptions(), draft.docId, labels.doc);
                 const request = ++optionRequest;loading = true;documentError = '';sync();
                 try {
                     const docs = await __tmShortcuts.documents(draft.groupId, field('tabGroupId').value, true);
                     if (request !== optionRequest || !root.isConnected) return;
-                    currentDocs = docs;field('docId').innerHTML = optionHtml([{ id: 'all', name: __tmT("task.allTabs2") }, ...docs], draft.docId, labels.doc);
+                    currentDocs = docs;field('docId').innerHTML = optionHtml([...docTabOptions(), ...docs], draft.docId, labels.doc);
                 } catch (error) { if (request === optionRequest) documentError = __tmT("task.failedToLoadDocumentsChooseAGroupAndTry"); }
                 if (request === optionRequest && root.isConnected) { loading = false;sync(); }
             };
@@ -576,6 +583,16 @@ SOFTWARE.
             root.addEventListener('change', event => {
                 if (event.target === field('groupId')) void targets(true);
                 else if (event.target === field('tabGroupId')) { draft.tabGroupId = field('tabGroupId').value;draft.docId = 'all';void targets(); }
+                else if (event.target === field('docId') && __tmShortcuts.isOtherBlockTab(field('docId').value)) {
+                    draft.docId = field('docId').value;
+                    if (draft.tabGroupId) {
+                        draft.tabGroupId = '';
+                        field('tabGroupId').value = '';
+                        void targets();
+                        return;
+                    }
+                    sync();
+                }
                 else if (event.target === field('viewId')) {
                     sync();
                     if (draft.viewId === 'comboBoard') {

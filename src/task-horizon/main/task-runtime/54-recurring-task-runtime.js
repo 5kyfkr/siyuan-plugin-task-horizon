@@ -120,6 +120,22 @@
                 throw new Error(__tmT("task.noRevertibleCompletionRecordFound"));
             }
             const entry = history[index];
+            if (intent.source === 'detail-repeat-history-delete') {
+                // Recheck ownership against the writer's baseline. Deleting a record
+                // releases its marker without undoing the advance to the next round.
+                if (!recurring || !__tmIsSameTaskOccurrenceRound(requestedOccurrence, occurrenceId)
+                    || !__tmRepeatEntryOwnsCheckbox(task, entry)) throw new Error(__tmT('task.repeatChangedRefresh'));
+                return {
+                    patch: {
+                        ...context.undoneStatus, done: false, taskCompleteAt: '',
+                        repeatHistory: history.filter((_, i) => i !== index),
+                        repeatState: __tmNormalizeTaskRepeatState({ ...repeatState, occurrenceId,
+                            pendingNativeDoneReset: false, lastCompletionId: '', lastCompletedAt: '',
+                            lastRestoredCompletionId: entry.id || entry.completedAt }),
+                    },
+                    receipt: { ...receipt, restoredCompletionId: entry.id || entry.completedAt, origin: entry.origin || null },
+                };
+            }
             if (index !== 0 || (entry.ruleSignature && entry.ruleSignature !== __tmGetTaskRepeatScheduleSignature(rule))) {
                 throw new Error(__tmT("task.theTaskHasLaterCompletionsOrTheRepeatRule"));
             }
@@ -546,21 +562,26 @@
         const source = String(opts.source || 'task-repeat-history-delete').trim() || 'task-repeat-history-delete';
         const key = String(completedAt || '').trim();
         const currentHistory = __tmNormalizeTaskRepeatHistory(task?.repeatHistory || task?.repeat_history || '');
-        const removedIndex = currentHistory.findIndex((item) => String(item?.id || item?.completedAt || '').trim() === key || String(item?.completedAt || '').trim() === key);
-        const removedEntry = removedIndex >= 0 ? currentHistory[removedIndex] : null;
-        const nextHistory = removedIndex >= 0
-            ? currentHistory.filter((_, index) => index !== removedIndex)
-            : currentHistory.filter((item) => String(item?.completedAt || '').trim() !== key);
-        if (nextHistory.length === currentHistory.length) return false;
-        if (opts.resetNativeDone === true || opts.restore === true) {
+        if (!key) return false;
+        let removedIndex = currentHistory.findIndex(item => item.id === key);
+        if (removedIndex < 0) {
+            removedIndex = currentHistory.findIndex(item => item.completedAt === key);
+            if (removedIndex < 0) return false;
+            if (currentHistory.some((item, i) => i !== removedIndex && item.completedAt === key)) {
+                throw new Error(__tmT('task.multipleRecordsShareTheSameTimeChooseTheSpecific'));
+            }
+        }
+        const removedEntry = currentHistory[removedIndex];
+        const rollback = opts.resetNativeDone === true || opts.restore === true;
+        if (rollback || __tmRepeatEntryOwnsCheckbox(task, removedEntry)) {
             const restore = globalThis.__tmRequireTaskMutation('setDone');
             return await restore(task.id, false, {
-                wait: true, restoreCompletionId: removedEntry.id || removedEntry.completedAt,
-                recordUndo: opts.recordUndo !== false, source,
+                wait: true, suppressHint: true, restoreCompletionId: removedEntry.id || removedEntry.completedAt,
+                recordUndo: opts.recordUndo !== false, source: rollback ? source : 'detail-repeat-history-delete',
             }) !== false;
         }
         const nextPatch = {
-            repeatHistory: nextHistory,
+            repeatHistory: currentHistory.filter((_, i) => i !== removedIndex),
         };
         if (removedIndex === 0) {
             try { __tmClearRecurringTaskAdvanceTimer(task.id); } catch (e) {}
@@ -578,7 +599,7 @@
         const removedVirtualTaskId = String(
             __tmBuildRecurringInstanceTask(task, removedEntry, Math.max(0, removedIndex))?.id || ''
         ).trim();
-        __tmPurgeRecurringInstanceTasks(task.id, [removedEntry.completedAt]);
+        __tmPurgeRecurringInstanceTasks(task.id, [removedEntry.id || removedEntry.completedAt]);
         try {
             globalThis.__tmTaskSnapshotService?.scheduleAfterLocalPatch?.(task.id, nextPatch, {
                 source,
@@ -1029,22 +1050,65 @@
         };
     };
 
+    function __tmPlanTaskRepeatSkip(task, rule, options = {}) {
+        if (!rule.enabled || rule.type === 'fsrs' || rule.trigger === 'checkin' || task.isRecurringInstance) return null;
+        const advancedAt = options.advancedAt || new Date().toISOString();
+        const after = __tmNormalizeDateOnly(options.after || '');
+        const lastCompletedAt = String(task.repeatState?.lastCompletedAt || '').trim();
+        let cursor = task;
+        // Each step must move forward. Keep the original lunar/monthly anchor, limits and date span.
+        for (let i = 0; i < 100000; i++) {
+            const date = __tmNormalizeDateOnly(cursor.completionTime || cursor.startDate || rule.anchorDate);
+            const patch = __tmBuildTaskRepeatAdvancePatch(cursor, rule, {
+                advancedAt, completedAt: rule.trigger === 'complete' ? date : lastCompletedAt,
+            });
+            if (!patch) return null;
+            const next = patch.completionTime || patch.startDate;
+            if (!next || (i > 0 && next <= date)) return null;
+            if (!after || next > after) {
+                patch.repeatState.lastCompletedAt = lastCompletedAt;
+                return patch;
+            }
+            cursor = patch;
+        }
+        return null;
+    }
+
     window.tmSkipRecurringTaskOccurrence = async function(taskId, options = {}) {
-        const task = await __tmResolveTaskForRepeat(taskId);
-        if (!task?.id) throw new Error(__tmT("kernel.noTaskFound"));
         const opts = (options && typeof options === 'object') ? options : {};
-        const rule = __tmGetTaskRepeatRule(task);
+        const visible = await __tmResolveTaskForRepeat(taskId);
+        if (!visible?.id) throw new Error(__tmT("kernel.noTaskFound"));
+        const rule = __tmGetTaskRepeatRule(visible);
         if (!rule.enabled || rule.type === 'none') throw new Error(__tmT("task.thisTaskHasNoRecurrence"));
         if (rule.type === 'fsrs') throw new Error(__tmT("task.forFsrsSpacedRepetitionUseAgainToReschedule"));
-        const lastCompletedAt = String(task?.repeatState?.lastCompletedAt || '').trim();
-        const nextPatch = __tmBuildTaskRepeatAdvancePatch(task, rule, {
-            advancedAt: String(opts.advancedAt || new Date().toISOString()).trim() || new Date().toISOString(),
-            // Nothing was completed: a completion-based rule counts its interval from the skipped round's date.
-            completedAt: rule.trigger === 'complete' ? __tmNormalizeDateOnly(task?.completionTime || task?.startDate || '') : lastCompletedAt,
-        });
+        const occurrenceId = opts.occurrenceId || __tmGetTaskOccurrenceId(visible);
+        const assertCurrent = task => {
+            if (!task?.id || task.id !== visible.id || !__tmIsSameTaskOccurrenceRound(occurrenceId, __tmGetTaskOccurrenceId(task))
+                || !!task.done !== !!visible.done
+                || JSON.stringify(__tmGetTaskRepeatRule(task)) !== JSON.stringify(rule)
+                || __tmNormalizeDateOnly(task.completionTime) !== __tmNormalizeDateOnly(visible.completionTime)
+                || __tmNormalizeDateOnly(task.startDate) !== __tmNormalizeDateOnly(visible.startDate)) {
+                throw new Error(__tmT('task.repeatChangedRefresh'));
+            }
+        };
+        let task = await __tmReadTaskMutationBaseline(visible.id);
+        assertCurrent(task);
+        const nextPatch = __tmPlanTaskRepeatSkip(task, rule, opts);
         if (!nextPatch) throw new Error(__tmT("task.noNextOccurrenceAvailableToSkipTo"));
-        nextPatch.repeatState = __tmNormalizeTaskRepeatState({ ...nextPatch.repeatState, lastCompletedAt,
-            occurrenceId: __tmCreateMutationOperationId() + '-skip', planOverride: null });
+        if (opts.expectedDate && opts.expectedDate !== (nextPatch.completionTime || nextPatch.startDate)) {
+            throw new Error(__tmT('task.repeatChangedRefresh'));
+        }
+        const operationId = __tmCreateMutationOperationId() + '-skip';
+        const settled = await __tmSettleTomatoAfterTaskDone(task.id, {
+            task, source: opts.source || 'task-repeat-skip', occurrenceId, operationId, timerOnly: true, throwOnFailure: true,
+        });
+        // The v2 bridge can also finish an earlier queued segment when no active timer matches.
+        if (settled || globalThis.__tomatoTimerV2?.settleAssociatedTask) {
+            task = await __tmReadTaskMutationBaseline(visible.id);
+            assertCurrent(task);
+        }
+        nextPatch.repeatState = __tmNormalizeTaskRepeatState({ ...nextPatch.repeatState,
+            ...__tmBuildTaskTomatoBaselinePatch(task), occurrenceId: operationId, planOverride: null });
         const sourceStart = __tmNormalizeDateOnly(task?.startDate || '');
         const sourceDue = __tmNormalizeDateOnly(task?.completionTime || '');
         const result = await __tmApplyTaskMetaPatchWithUndo(task.id, nextPatch, {
@@ -1145,19 +1209,22 @@
         return { rating, completed: completed !== false };
     };
 
-    function __tmPlanFutureRepeatDates(task, completionTime) {
+    function __tmPlanFutureRepeatDates(task, completionTime, { alignToDue = false } = {}) {
         const before = __tmGetTaskRepeatRule(task);
         const target = __tmBuildLocalNoonDateFromKey(completionTime);
         if (!before.enabled || before.trigger === 'checkin' || !target) return null;
-        const state = __tmNormalizeTaskRepeatState(task.repeatState);
+        const state = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
         const plannedDate = state.planOverride?.completionTime || state.planOverride?.startDate || task.completionTime || task.startDate;
         const origin = __tmBuildLocalNoonDateFromKey(plannedDate);
         const patch = { anchorDate: completionTime };
-        if (before.type === 'weekly' && before.weekdays.length) {
+        if (alignToDue && (before.weekdays.length > 1 || before.monthDays?.length > 1)) {
+            // Resume the existing set of dates without replacing or merging its members.
+            if (before.anchorDate < completionTime) patch.anchorDate = before.anchorDate;
+        } else if (before.type === 'weekly' && before.weekdays.length) {
             const originalDay = before.weekdays.length === 1 ? before.weekdays[0] : origin?.getDay();
             if (!before.weekdays.includes(originalDay)) return null;
             patch.weekdays = before.weekdays.map(day => day === originalDay ? target.getDay() : day);
-            patch.anchorDate = before.anchorDate; // Keep the original week/month phase for interval > 1.
+            if (!alignToDue && (before.weekdays.length > 1 || completionTime >= before.anchorDate)) patch.anchorDate = before.anchorDate;
         } else if (before.type === 'monthly' && before.monthDays?.length) {
             const isMonthEnd = date => date && date.getDate() === new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
             const matches = before.monthDays.length === 1 ? before.monthDays
@@ -1166,7 +1233,7 @@
             const originalDay = matches[0];
             const targetDay = before.monthDays.includes(-1) && isMonthEnd(target) ? -1 : target.getDate();
             patch.monthDays = before.monthDays.map(day => day === originalDay ? targetDay : day);
-            patch.anchorDate = before.anchorDate;
+            if (!alignToDue && (before.monthDays.length > 1 || completionTime >= before.anchorDate)) patch.anchorDate = before.anchorDate;
         } else if (before.monthWeek) {
             patch.monthWeek = { ordinal: __tmGetTaskRepeatMonthWeekOrdinal(target), weekday: target.getDay() };
         }
@@ -1302,13 +1369,61 @@
         };
     }
 
+    // Reminder scans already read these fields in bulk. Never resolve a partial tab cache
+    // or issue a second task read for each row of a scan.
+    function __tmProjectFollowTaskContext(task, includeNext = true) {
+        if (!task?.id) return null;
+        const repeatRule = __tmGetTaskRepeatRule(task);
+        const repeatState = __tmNormalizeTaskRepeatState(task.repeatState);
+        const startDate = __tmNormalizeDateOnly(task.startDate || '');
+        const completionTime = __tmNormalizeDateOnly(task.completionTime || '');
+        const current = { ...task, startDate, completionTime, repeatRule, repeatState };
+        const occurrenceId = __tmGetTaskOccurrenceId(current);
+        const checkin = repeatRule.trigger === 'checkin';
+        const ended = !checkin && task.done === true && !repeatState.pendingNativeDoneReset;
+        const next = includeNext && !ended && repeatRule.enabled && !checkin && repeatRule.trigger !== 'complete' && repeatRule.type !== 'fsrs'
+            ? __tmBuildTaskRepeatAdvancePatch(current, repeatRule) : null;
+        return { taskId: task.id, occurrenceId, occurrenceNumber: repeatState.occurrenceCount,
+            startDate, completionTime, repeatRule, repeatState, ended,
+            nextDate: next?.completionTime || next?.startDate || '' };
+    }
+
+    async function __tmGetFollowCompletionHistory({ taskIds = [], taskId } = {}) {
+        const ids = [...new Set(taskId ? [taskId] : taskIds)];
+        const attributes = await API.batchGetBlockAttrs(ids);
+        const result = {};
+        for (const id of ids) {
+            const attrs = attributes[id];
+            if (!attrs) continue;
+            const task = {
+                id, repeatRule: attrs[__TM_TASK_REPEAT_RULE_ATTR],
+                startDate: __tmReadTaskMetaAttrValue(attrs, 'startDate'),
+                completionTime: __tmReadTaskMetaAttrValue(attrs, 'completionTime'),
+            };
+            const rule = __tmGetTaskRepeatRule(task);
+            const history = __tmNormalizeTaskRepeatHistory(attrs[__TM_TASK_REPEAT_HISTORY_ATTR]);
+            const state = __tmNormalizeTaskRepeatState(attrs[__TM_TASK_REPEAT_STATE_ATTR]);
+            result[id] = history.map((entry, index) => {
+                const advanced = !!(entry.nextDue || entry.nextStart);
+                const canRestore = !!entry.id && index === 0 && !!rule.enabled && rule.trigger !== 'checkin'
+                    && (!state.lastCompletionId || entry.id === state.lastCompletionId)
+                    && (!entry.ruleSignature || entry.ruleSignature === __tmGetTaskRepeatScheduleSignature(rule))
+                    && task.completionTime === (advanced ? entry.nextDue : entry.sourceDue)
+                    && task.startDate === (advanced ? entry.nextStart : entry.sourceStart);
+                return { completionId: entry.id, occurrenceId: entry.occurrenceId, completedAt: entry.completedAt,
+                    date: entry.sourceDue || entry.sourceStart, canRestore };
+            });
+        }
+        return result;
+    }
+
     try {
         const previousBridge = (__tmNs.reminderBridge && typeof __tmNs.reminderBridge === 'object')
             ? __tmNs.reminderBridge
             : {};
         __tmNs.reminderBridge = {
             ...previousBridge,
-            version: 4,
+            version: 5,
             capabilities: Object.freeze({
                 ...(previousBridge.capabilities || {}),
                 completeFromReminder: typeof previousBridge.completeFromReminder === 'function',
@@ -1317,18 +1432,35 @@
                 taskOwnsRepeatSchedule: true,
                 completionReceipt: true,
                 restoreCompletion: true,
+                getFollowTaskContext: true,
+                getFollowCompletionHistory: true,
             }),
+            getFollowTaskContext({ taskId, host, includeNext = true } = {}) {
+                if (host) return __tmProjectFollowTaskContext({ ...host, id: taskId }, includeNext);
+                return __tmReadTaskMutationBaseline(taskId).then(task => __tmProjectFollowTaskContext(task, includeNext));
+            },
+            getFollowCompletionHistory: __tmGetFollowCompletionHistory,
             async completeFromReminder(payload = {}) {
                 const taskId = String(payload.taskId || payload.blockId || '').trim();
-                const task = await __tmResolveTaskForRepeat(taskId);
+                const task = await __tmReadTaskMutationBaseline(taskId);
                 if (!task || !SettingsStore.data.enableTomatoIntegration) return { ok: false, applied: false, code: 'UNAVAILABLE' };
+                const requestedOccurrence = payload.taskOccurrenceId || payload.reminder?.taskRepeatState?.occurrenceId;
+                // Recovery is a receipt read. It must never start a second task transaction,
+                // even if the task changed to a check-in or its due date moved in the meantime.
+                const prior = __tmFindTaskRepeatHistoryEntryByOccurrence(task.repeatHistory, requestedOccurrence);
+                if (prior?.id) {
+                    const { receipt } = __tmBuildTaskCompletionPlan(task, { done: true, occurrenceId: requestedOccurrence }, { operationId: prior.id });
+                    return { ok: true, applied: true, completion: receipt, taskId: task.id };
+                }
+                if (payload.repairOnly || (requestedOccurrence && !__tmIsSameTaskOccurrenceRound(requestedOccurrence, __tmGetTaskOccurrenceId(task)))) {
+                    return { ok: false, applied: false, code: 'CONFLICT' };
+                }
                 if (__tmIsCheckinTask(task)) {
+                    if (payload.reminder?.taskRepeatRule?.trigger !== 'checkin') return { ok: false, applied: false, code: 'CONFLICT' };
                     const applied = await window.tmSetTaskCheckin(task.id, payload.dateKey || String(payload.occurrenceKey || '').slice(0, 10), true, { source: 'tomato-reminder-checkin' });
                     return { ok: applied === true, applied: applied === true };
                 }
-                const requestedOccurrence = payload.taskOccurrenceId || payload.reminder?.taskRepeatState?.occurrenceId;
-                const knownCompletion = !!__tmFindTaskRepeatHistoryEntryByOccurrence(task.repeatHistory, requestedOccurrence);
-                if (!knownCompletion && payload.dateKey && task.completionTime && payload.dateKey !== task.completionTime) {
+                if (payload.dateKey && payload.dateKey !== task.completionTime) {
                     return { ok: false, applied: false, code: 'CONFLICT', message: __tmT("task.theTaskWasRescheduledRefreshTheReminder") };
                 }
                 const occurrenceId = payload.taskOccurrenceId || __tmGetTaskOccurrenceId({
@@ -1347,7 +1479,7 @@
             async restoreCompletion(payload = {}) {
                 const owner = payload.owner || payload;
                 const taskId = String(payload.taskId || owner.taskId || '').trim();
-                const task = await __tmResolveTaskForRepeat(taskId);
+                const task = await __tmReadTaskMutationBaseline(taskId);
                 if (!task) return { ok: false, applied: false };
                 if (!owner.completionId && task.taskCompleteAt !== owner.completedAt) return { ok: false, applied: false, code: 'CONFLICT' };
                 const result = await globalThis.__tmRequireTaskMutation('setDone')(task.id, false, {

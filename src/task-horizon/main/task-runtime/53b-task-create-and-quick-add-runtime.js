@@ -1110,6 +1110,8 @@
             dateMode: payload.dateMode === 'rollup' ? 'rollup' : 'manual',
             completionTime: optimisticCompletionTime,
             completion_time: optimisticCompletionTime,
+            taskCompleteAt: payload.taskCompleteAt || '',
+            task_complete_at: payload.taskCompleteAt || '',
             customTime: '',
             customStatus: String(payload.customStatus || '').trim(),
             customFieldValues,
@@ -2234,7 +2236,7 @@
         return rolledBack;
     }
 
-    async function __tmCreateTaskInDocKernel({ docId, content, remark, attachments, priority, startDate, completionTime, pinned, customStatus, customFieldValues, atTop, appendToBottom, insertParentId, insertBeforeId, insertAfterId, targetHeadingId = '', targetHeading = '', targetHeadingRank, h2Id = '', h2 = '', h2Rank, requestedTaskId = '', requestedContainerId = '', initialAttrs = null, localInsert = true, scheduleSnapshotRefresh = true, backgroundCreateAttrs = false, deferCreateAttrs = false, deferResolveInsertedTaskId = false, onInserted = null, onBlockInserted = null } = {}) {
+    async function __tmCreateTaskInDocKernel({ docId, content, remark, attachments, priority, startDate, completionTime, taskCompleteAt, repeatRule, pinned, customStatus, customFieldValues, atTop, appendToBottom, insertParentId, insertBeforeId, insertAfterId, targetHeadingId = '', targetHeading = '', targetHeadingRank, h2Id = '', h2 = '', h2Rank, requestedTaskId = '', requestedContainerId = '', initialAttrs = null, localInsert = true, scheduleSnapshotRefresh = true, backgroundCreateAttrs = false, deferCreateAttrs = false, deferResolveInsertedTaskId = false, createReceipt = null, onInserted = null, onBlockInserted = null } = {}) {
         const parentDocId = String(docId || '').trim();
         let targetParentId = String(insertParentId || parentDocId).trim() || parentDocId;
         const text = String(content || '').trim();
@@ -2282,13 +2284,14 @@
         const blockData = useStableDom
             ? API.generateTaskDOM(stableTaskId, text, __tmIsTaskMarkerDone(initialMarker), { attrs: initialAttrs })
             : md;
-        const blockOptions = useStableDom ? { dataType: 'dom', requestedID: stableTaskId } : {};
+        const blockOptions = useStableDom ? { dataType: 'dom', requestedID: stableTaskId, createReceipt } : {};
         const insertedId = alreadyInserted
             ? stableTaskId
             : (columnHeadingId
                 ? await __tmInsertTaskBelowColumnHeading(targetParentId, columnHeadingId, md, {
                     requestedTaskId: stableTaskId,
                     requestedContainerId: stableContainerId,
+                    createReceipt,
                     content: text,
                     done: __tmIsTaskMarkerDone(initialMarker),
                     attrs: initialAttrs,
@@ -2313,7 +2316,7 @@
             }
         } catch (e) {}
 
-        const patch = {};
+        const patch = __tmBuildInitialTaskCompletionPatch({ customStatus, taskCompleteAt, repeatRule });
         const pin = pinned !== undefined ? !!pinned : !!SettingsStore.data.pinNewTasksByDefault;
         if (pin) patch.pinned = true;
         const pr0 = String(priority ?? '').trim();
@@ -2375,6 +2378,8 @@
             startDate: patch.startDate || '',
             start_date: patch.startDate || '',
             completionTime: patch.completionTime || '',
+            taskCompleteAt: patch.taskCompleteAt || '',
+            task_complete_at: patch.taskCompleteAt || '',
             customTime: '',
             customStatus: patch.customStatus || '',
             customFieldValues: patch.customFieldValues ? { ...patch.customFieldValues } : {},
@@ -2489,6 +2494,7 @@
         return await __tmBackendAdapter.appendBlock(targetParentId, blockData, {
             dataType: opts.dataType,
             requestedID: opts.requestedID,
+            createReceipt: opts.createReceipt,
         });
     }
 
@@ -2501,6 +2507,7 @@
         return await __tmBackendAdapter.insertBlock(targetParentId, blockData, placement, {
             dataType: opts.dataType,
             requestedID: opts.requestedID,
+            createReceipt: opts.createReceipt,
         });
     }
 
@@ -2556,6 +2563,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     hid,
                     {
                         ...(requestedContainerId ? { dataType: 'dom', requestedID: requestedContainerId } : {}),
+                        createReceipt: opts.createReceipt,
                     }
                 ) || '').trim();
                 if (!insertedID) throw new Error(__tmT("task.failedToCreateTheSuperblockColumnContainer"));
@@ -2642,11 +2650,11 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         let insertedId = stableTaskId || '';
         if (!alreadyInserted && stableTaskId) {
             const requestedListId = String(opts.requestedContainerId || '').trim() || __tmNewTaskBlockId();
-            const itemData = API.generateTaskDOM(stableTaskId, text, false, {
+            const itemData = API.generateTaskDOM(stableTaskId, text, opts.done === true, {
                 itemOnly: true,
                 attrs: opts.initialAttrs,
             });
-            const listData = API.generateTaskDOM(stableTaskId, text, false, {
+            const listData = API.generateTaskDOM(stableTaskId, text, opts.done === true, {
                 listId: childListId || requestedListId,
                 attrs: opts.initialAttrs,
             });
@@ -2660,6 +2668,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                 itemData,
                 { previousTaskID: String(opts.insertAfterTaskId || '').trim(), inheritedDateFields: opts.inheritedDateFields || [] },
             );
+            if (opts.createReceipt) opts.createReceipt.inserted = !!result?.id && result.recovered !== true;
             childListId = String(result?.listID || childListId || requestedListId).trim();
             insertedId = stableTaskId;
         } else if (!alreadyInserted && !stableTaskId) {
@@ -2798,10 +2807,11 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             ? stableTaskId
             : await __tmInsertBlockOnce(
                 listId,
-                stableTaskId ? API.generateTaskDOM(stableTaskId, text, false, { attrs: opts.initialAttrs }) : `- [ ] ${text}`,
+                stableTaskId ? API.generateTaskDOM(stableTaskId, text, opts.done === true, { attrs: opts.initialAttrs }) : `- [ ] ${text}`,
                 { previousID: sourceTaskId },
                 {
                     ...(stableTaskId ? { dataType: 'dom', requestedID: stableTaskId } : {}),
+                    createReceipt: opts.createReceipt,
                 }
             );
         try {
@@ -2973,15 +2983,16 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         const inheritedPatch = inheritedPatchInput && typeof inheritedPatchInput === 'object'
             ? __tmNormalizeSubtaskInheritedPatch(inheritedPatchInput)
             : __tmBuildSubtaskInheritedPatch(parentTask);
+        const done = __tmIsNewTaskDone(inheritedPatchInput);
 
         const nextTask = {
             id: tid,
             clientId,
             __tmClientId: clientId,
-            done: false,
+            done,
             pinned: inheritedPatch.pinned === true,
             content: text,
-            markdown: `- [ ] ${text}`,
+            markdown: `- [${done ? 'X' : ' '}] ${text}`,
             priority: inheritedPatch.priority || '',
             custom_priority: inheritedPatch.priority || '',
             duration: inheritedPatch.duration || '',
@@ -3059,14 +3070,15 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         const parentTask = parentTaskId
             ? __tmResolveOptimisticTaskForLocalUse(parentTaskId).task
             : null;
+        const done = __tmIsNewTaskDone(opts.initialPatch);
         const nextTask = {
             id: tid,
             clientId,
             __tmClientId: clientId,
-            done: false,
+            done,
             pinned: false,
             content: text,
-            markdown: `- [ ] ${text}`,
+            markdown: `- [${done ? 'X' : ' '}] ${text}`,
             priority: '',
             duration: '',
             remark: '',
@@ -3163,6 +3175,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             laneKey: `doc:${docId}`,
             data: {
                 ...opts,
+                // Freeze the completion instant before optimistic projection and the queued block write.
+                ...__tmBuildInitialTaskCompletionPatch(opts),
                 docId,
                 content,
                 clientId,

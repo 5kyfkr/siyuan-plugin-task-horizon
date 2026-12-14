@@ -21,7 +21,7 @@ assert.match(tableEntry, /tmOpenTaskTimeHub\(id, td,[\s\S]*activeField: field/,
 assert.doesNotMatch(tableEntry, /wait:\s*true|background:\s*false/,
     'table date edits must rely on the shared pending-write barrier rather than a table-only mode');
 
-assert.match(apiSource, /function __tmApplyTaskMetaPatchWithUndo\(taskId, patch, options = \{\}\) \{[\s\S]*__tmApplyTaskMetaPatchWithUndoCore\(taskId, patch, options\)[\s\S]*__tmTrackPendingTaskWrite\(taskId, request\)/,
+assert.match(apiSource, /function __tmApplyTaskMetaPatchWithUndo\(taskId, patch, options = \{\}\) \{[\s\S]*__tmApplyTaskMetaPatchWithUndoCore\(taskId, patch, options\)[\s\S]*__tmTrackPendingTaskWrite\(taskId, request, options\?\.orderDateWrites \? patch : null\)/,
     'all metadata field commits must reserve the task write ingress before identity resolution');
 assert.match(calendarSource, /finishAfterPersist\(\)\.then\(/,
     'background date commits must retain their asynchronous confirmation path');
@@ -48,13 +48,17 @@ const context = vm.createContext({
     clearTimeout,
     __tmTaskWriteIds: (taskId) => new Set([String(taskId || '').trim()]),
 });
-vm.runInContext(`${helper}\nthis.track = __tmTrackPendingTaskWrite;\nthis.wait = __tmWaitForPendingTaskWrites;`, context);
+vm.runInContext(`${helper}\nthis.track = __tmTrackPendingTaskWrite;\nthis.wait = __tmWaitForPendingTaskWrites;
+this.dates = __tmGetPendingDateWrites;`, context);
 
 (async () => {
     const events = [];
     let releaseDateWrite;
     const pendingDateWrite = new Promise((resolve) => { releaseDateWrite = resolve; });
-    context.track('task-1', pendingDateWrite);
+    const patch = { completionTime: '2026-12-31' };
+    context.track('task-1', pendingDateWrite, patch);
+    assert.equal(context.dates('task-1')[0].datePatch, patch);
+    assert.equal(context.dates('task-2').length, 0);
     const waiting = context.wait('task-1', { timeoutMs: 1000 }).then((result) => {
         events.push('completion-admitted');
         return result;
@@ -66,14 +70,16 @@ vm.runInContext(`${helper}\nthis.track = __tmTrackPendingTaskWrite;\nthis.wait =
     const result = await waiting;
     assert.equal(result.ok, true, 'completion barrier must resolve after the pending date write');
     assert.deepEqual(events, ['date-write-admitted', 'completion-admitted']);
+    assert.equal(context.dates('task-1').length, 0);
 
     let rejectDateWrite;
-    context.track('task-2', new Promise((_, reject) => { rejectDateWrite = reject; }));
+    context.track('task-2', new Promise((_, reject) => { rejectDateWrite = reject; }), patch);
     const failed = context.wait('task-2', { timeoutMs: 1000 });
     setTimeout(() => rejectDateWrite(new Error('date write failed')), 10);
     const failedResult = await failed;
     assert.equal(failedResult.ok, false);
     assert.equal(failedResult.code, 'TASK_WRITE_FAILED');
+    assert.equal(context.dates('task-2').length, 0);
 
     console.log('task date completion race contract tests passed');
 })().catch((error) => {

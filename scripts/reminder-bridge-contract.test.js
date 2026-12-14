@@ -30,7 +30,7 @@ const bridgeBlock = apiSource.slice(bridgeStart, bridgeEnd);
 assert.match(bridgeBlock, /version:\s*2/, 'Task Horizon reminder bridge must publish the check-in capable version');
 assert.match(bridgeBlock, /checkinFromReminder:\s*true/, 'the bridge must advertise date-specific check-ins');
 assert.match(bridgeBlock, /completeFromReminder[\s\S]*?__tmMaybeAdvanceRecurringTaskFromReminderRecord\(/, 'Tomato completion must enter the existing Task Horizon completion path once');
-assert.match(repeatRuntimeSource, /version:\s*4/, 'Task Horizon must upgrade the reminder bridge to v3 after recurrence services load');
+assert.match(repeatRuntimeSource, /version:\s*5/, 'Task Horizon must upgrade the reminder bridge to v5 after recurrence services load');
 assert.match(repeatRuntimeSource, /taskOwnsRepeatSchedule:\s*true/, 'bridge v3 must declare task-owned recurrence');
 assert.match(repeatRuntimeSource, /applyFollowDraft:\s*__tmApplyFollowReminderDraft/, 'bridge v3 must expose follow-draft writes');
 assert.match(repeatRuntimeSource, /clearFollowDraft:\s*__tmClearFollowReminderDraft/, 'bridge v3 must expose ownership-safe reminder cleanup');
@@ -61,7 +61,7 @@ for (const removed of [
 assert.match(lifecycleSource, /attrKey === 'custom-tomato-reminder'[\s\S]*?__tmClearReminderSnapshotCache/, 'reminder attribute events must still invalidate display caches');
 assert.match(apiSource, /excludedOccurrences:[\s\S]*?raw\.excludedOccurrences/, 'Task Horizon reminder projection must preserve deleted occurrence exceptions');
 assert.match(apiSource, /__tmIsReminderOccurrenceSuppressed[\s\S]*?__tmGetReminderExcludedSet/, 'Task Horizon reminder projection must suppress deleted occurrences');
-assert.match(apiSource, /hasDeletedCurrentOccurrence[\s\S]*?__tmGetNextFollowTaskReminderPreviewDateTime/, 'deleted follow occurrences must project the next task recurrence');
+assert.doesNotMatch(apiSource, /hasDeletedCurrentOccurrence/, 'deleting one follow time must never schedule an unconfirmed round');
 assert.match(taskDetailSource, /key === 'custom-tomato-reminder'[^{}]*\{[^{}]*__tmClearReminderSnapshotCache\(currentId\)[^{}]*scheduleReminderButtonStateRefresh\(\)/, 'an open task detail must refresh after a reminder occurrence is deleted');
 
 const calendarDoneStart = calendarSource.indexOf('async function setCalendarReminderOccurrenceDone');

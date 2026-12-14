@@ -119,6 +119,19 @@ async function run() {
     assert.equal(loaded.calls.query.length, 1);
     assert.equal(loaded.calls.query[0].options.forceFresh, true);
 
+    // The selected group can be rehydrated before the other documents when a
+    // recurring due date moves out of the visible week and then comes back.
+    const partial = createHarness();
+    partial.setScopeMatches(true);
+    partial.context.__tmResolveCalendarTaskDocIdsShared = async () => ['doc-1', 'doc-2'];
+    partial.persistedTasks[1].root_id = 'doc-2';
+    partial.context.__tmGetCalendarTaskStoreRowsSync = () => [clone(partial.persistedTasks[0])];
+    partial.complete(0, '2026-12-22', 2);
+    partial.persistedTasks[0].completionTime = '2026-12-15';
+    const visible = await partial.context.load();
+    assert.deepEqual(Array.from(visible, t => t.root_id), ['doc-1', 'doc-2'], 'a single group cannot replace the all-day source');
+    assert.equal(partial.context.__tmCalendarAllTasksCache.source, 'sql');
+
     const failed = createHarness();
     failed.setReadError(new Error('task query failed'));
     await assert.rejects(failed.context.load(), /task query failed/);

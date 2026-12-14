@@ -23,7 +23,7 @@ const context = vm.createContext({ Date, Intl, Math, Number, String, JSON, Set, 
     __tmIsTaskDoneEffective: task => task.done === true && !task.repeatState?.pendingNativeDoneReset,
 });
 vm.runInContext(model.slice(model.indexOf('    function __tmNormalizeDateOnly('), model.indexOf('    function __tmRenderRecurringInstanceBadge(')), context);
-vm.runInContext(['__tmGetTaskRepeatRule', '__tmBuildTaskTomatoBaselinePatch', '__tmBuildTaskCompletionPlan', '__tmBuildRecurringTaskRollbackPatch', '__tmGetTaskRepeatScheduleSignature', '__tmBuildTaskRepeatRuleMetaPatch'].map(name => fn(runtime, name)).join('\n'), context);
+vm.runInContext(['__tmGetTaskRepeatRule', '__tmBuildTaskTomatoBaselinePatch', '__tmPlanTaskRepeatSkip', '__tmBuildTaskCompletionPlan', '__tmBuildRecurringTaskRollbackPatch', '__tmGetTaskRepeatScheduleSignature', '__tmBuildTaskRepeatRuleMetaPatch'].map(name => fn(runtime, name)).join('\n'), context);
 const task = (patch = {}) => ({ id: '20261021120000-abcdefg', root_id: '20261021120000-doc0001', content: 'Daily task',
     done: false, customStatus: 'todo', taskCompleteAt: '', startDate: '2026-09-10', completionTime: '2026-09-12',
     repeatRule: { enabled: true, trigger: 'complete', type: 'daily', every: 1, anchorDate: '2026-09-12' },
@@ -32,6 +32,38 @@ const settings = id => ({ operationId: id, now: '2026-09-11T09:00:00.123+08:00',
     doneStatus: { customStatus: 'done' }, undoneStatus: { customStatus: 'todo' }, targetClosed: true, previousDone: false });
 const plan = (value, intent, id = 'operation-1', extra = {}) => context.__tmBuildTaskCompletionPlan(value, intent, { ...settings(id), ...extra });
 
+// Completed rows are grouped by completion time, but identify their original deadline.
+context.__tmRememberSmallCache = (cache, key, value) => value;
+vm.runInContext('const __tmTaskTimeFormatCache = new Map();' + ['__tmFormatTaskTime', '__tmFormatTaskTimeCompact', '__tmRenderRecurringInstanceBadge'].map(name => fn(model, name)).join('\n'), context);
+const historyBadge = (fields, rule = {}) => {
+    const source = task();
+    Object.assign(source.repeatRule, rule);
+    const row = context.__tmBuildRecurringInstanceTask(source, {
+        id: 'record', completedAt: '2026-12-15T12:00:00', occurrenceNumber: 2, ...fields,
+    });
+    assert.equal(row.taskCompleteAt, '2026-12-15T12:00:00');
+    return context.__tmRenderRecurringInstanceBadge(row).replace(/<[^>]+>/g, '');
+};
+assert.equal(historyBadge({ sourceStart: '2026-12-10', sourceDue: '2026-12-16' }), '循环记录 · 截止 12-16');
+assert.equal(historyBadge({ sourceDue: '2026-12-17' }), '循环记录 · 截止 12-17');
+assert.equal(historyBadge({ sourceDue: '2026-12-15' }), '循环记录 · 截止 12-15');
+assert.equal(historyBadge({ sourceStart: '2026-12-12' }), '循环记录 · 开始 12-12');
+assert.equal(historyBadge({}), '循环记录');
+assert.equal(historyBadge({ sourceDue: '2026-12-16', totalOccurrences: 10 }), '循环记录 · 第 2/10 次');
+assert.equal(historyBadge({ sourceDue: '2026-12-16' }, { maxOccurrences: 8 }), '循环记录 · 第 2/8 次');
+
+const longHistory = context.__tmNormalizeTaskRepeatHistory(Array.from({ length: 365 }, (_, i) => ({
+    id: 'record-' + i, completedAt: new Date(Date.UTC(2026, 11, 30 - i)).toISOString(), tomatoMinutes: String(365 - i),
+})));
+assert.equal(context.__tmNormalizeTaskRepeatHistory(longHistory, { readOnly: true }), longHistory);
+const writableHistory = context.__tmNormalizeTaskRepeatHistory(longHistory);
+writableHistory[0].tomatoMinutes = '0';
+assert.equal(longHistory[0].tomatoMinutes, '365', 'mutations do not share history entries');
+const guardedHistory = new Proxy(longHistory, { get(target, key) {
+    if (key === '1') throw Error('focus must not read older rounds');
+    return Reflect.get(target, key);
+} });
+assert.equal(context.__tmGetTaskTomatoFocusValues(task({ tomatoMinutes: '380', repeatHistory: guardedHistory })).tomatoMinutes, 15);
 const initial = task();
 const first = plan(initial, { done: true });
 assert.equal(first.patch.done, false);
@@ -226,6 +258,59 @@ async function testExecutor() {
     assert.deepEqual(stored, before);
     assert.equal(calls.locals, localCount, 'failed persistence must not publish a final state');
     assert.equal(calls.undos.length, undoCount);
+
+    // Detail deletion keeps the schedule. Only the record owning the active
+    // checkbox is allowed to clear the marker, in the same write as its history.
+    failWrite = false;
+    const source = 'detail-repeat-history-delete';
+    vm.runInContext(fn(runtime, '__tmDeleteTaskRepeatHistoryEntry'), context);
+    Object.assign(context, {
+        __tmResolveTaskForRepeat: async () => clone(stored),
+        __tmRequireTaskMutation: name => {
+            assert.equal(name, 'setDone');
+            return (_id, done, opts) => context.__tmExecuteTaskCompletion({ id: 'delete-current',
+                data: { taskId: stored.id, done, previousDone: stored.done, ...opts } });
+        },
+        __tmApplyTaskMetaPatchWithUndo: async (_id, patch) => {
+            assert.deepEqual(Object.keys(patch), ['repeatHistory']);
+            stored = { ...stored, ...clone(patch) };
+        },
+        __tmPurgeRecurringInstanceTasks() {},
+    });
+    const remove = key => context.__tmDeleteTaskRepeatHistoryEntry(stored.id, key, { source });
+    for (const final of [false, true]) {
+        const base = task({ repeatRule: { ...initial.repeatRule, trigger: 'due', maxOccurrences: final ? 1 : 0 } });
+        stored = { ...base, ...clone(plan(base, { done: true }, 'latest', { keepNativeDone: true }).patch), taskMarker: 'X' };
+        assert.equal(stored.repeatState.pendingNativeDoneReset, !final);
+        const latest = stored.repeatHistory[0];
+        stored.repeatHistory.push({ ...latest, id: 'older', occurrenceId: 'older-round' });
+        const writes = calls.writes;
+        await assert.rejects(remove(latest.completedAt), /同一|相同|多条/);
+        assert.equal(await remove('older'), true);
+        assert.equal(stored.done, true);
+        assert.equal(stored.taskMarker, 'X');
+        assert.equal(calls.writes, writes);
+        assert.equal(await remove('older'), false);
+        const checked = clone(stored);
+        assert.equal(await remove('latest'), true);
+        assert.equal(calls.writes, writes + 1);
+        assert.deepEqual([stored.done, stored.taskMarker, stored.customStatus, stored.taskCompleteAt], [false, ' ', 'todo', '']);
+        assert.equal(stored.repeatHistory.length, 0);
+        assert.equal(stored.repeatState.pendingNativeDoneReset, false);
+        assert.ok(!stored.repeatState.lastCompletionId);
+        assert.equal(stored.repeatState.occurrenceCount, checked.repeatState.occurrenceCount);
+        assert.equal(stored.repeatState.occurrenceId, checked.repeatState.occurrenceId);
+        assert.deepEqual([stored.startDate, stored.completionTime], [checked.startDate, checked.completionTime]);
+        const undo = calls.undos.at(-1);
+        assert.equal(undo.removedCompletion.id, 'latest');
+        const reapplied = plan(stored, { done: true, restoreState: { patch: undo.inversePatch,
+            historyEntry: undo.removedCompletion, expectedOccurrenceId: undo.expectedOccurrenceId } }, 'undo-delete');
+        assert.equal(reapplied.patch.done, true);
+        assert.equal(reapplied.patch.repeatHistory[0].id, 'latest');
+        assert.equal(reapplied.patch.repeatState.pendingNativeDoneReset, !final);
+        assert.throws(() => plan({ ...checked, repeatState: { ...checked.repeatState, lastCompletionId: 'newer' } },
+            { source, done: false, restoreCompletionId: 'latest' }, 'stale-delete'), /刷新/);
+    }
 }
 async function testRestoredEffects() {
     const notifications = [], rewards = [];
@@ -426,8 +511,9 @@ async function testSkipCompletionBasedRound() {
     let current = null;
     Object.assign(context, {
         window: {},
-        __tmT: key => key,
         __tmResolveTaskForRepeat: async () => clone(current),
+        __tmReadTaskMutationBaseline: async () => clone(current),
+        __tmSettleTomatoAfterTaskDone: async () => false,
         __tmApplyTaskMetaPatchWithUndo: async (taskId, patch) => { writes.push(clone(patch)); return {}; },
     });
     const start = runtime.indexOf('    window.tmSkipRecurringTaskOccurrence = async function');
@@ -446,6 +532,40 @@ async function testSkipCompletionBasedRound() {
     current = task({ startDate: '', completionTime: '2026-11-09', repeatState: { occurrenceCount: 1 },
         repeatRule: { enabled: true, trigger: 'due', type: 'weekly', every: 1, weekdays: [1], anchorDate: '2026-11-02' } });
     assert.equal((await context.window.tmSkipRecurringTaskOccurrence(current.id)).nextDue, '2026-11-16', 'due-based skipping is unchanged');
+    current = task({ startDate: '', completionTime: '2026-11-08', tomatoMinutes: '70',
+        repeatState: { occurrenceCount: 1, tomatoBaselineSet: true, tomatoBaselineMinutes: 50 } });
+    context.__tmSettleTomatoAfterTaskDone = async (id, opts) => {
+        assert.equal(opts.timerOnly, true);
+        current.tomatoMinutes = '75';
+        return true;
+    };
+    const jump = await context.window.tmSkipRecurringTaskOccurrence(current.id, { after: '2026-11-11' });
+    assert.equal(jump.nextDue, '2026-11-12');
+    assert.equal(writes.length, 4, 'jump performs just one write');
+    const patch = writes.at(-1);
+    assert.equal(patch.repeatState.occurrenceCount, 5);
+    assert.equal(patch.repeatState.lastCompletedAt, '');
+    assert.equal(patch.repeatState.tomatoBaselineMinutes, 75);
+    assert.equal(context.__tmGetTaskTomatoFocusValues({ ...current, ...patch }).tomatoMinutes, 0);
+    assert.equal(patch.repeatHistory, undefined);
+    await assert.rejects(context.window.tmSkipRecurringTaskOccurrence(current.id, { occurrenceId: 'stale' }), /循环或日期已变更/);
+    current.repeatRule.maxOccurrences = 3;
+    await assert.rejects(context.window.tmSkipRecurringTaskOccurrence(current.id, { after: '2026-11-11' }), /没有可跳过/);
+    context.__tmSettleTomatoAfterTaskDone = async () => { throw Error('pending'); };
+    await assert.rejects(context.window.tmSkipRecurringTaskOccurrence(current.id), /pending/);
+    assert.equal(writes.length, 4, 'invalid or unsettled skips never advance');
+    const lunar = task({ startDate: '', completionTime: '2027-11-30', repeatRule: {
+        enabled: true, trigger: 'due', type: 'yearly', calendarMode: 'lunar', anchorDate: '2026-12-11',
+    } });
+    const nextLunar = context.__tmPlanTaskRepeatSkip(lunar, context.__tmGetTaskRepeatRule(lunar), { after: '2029-12-07' });
+    assert.equal(nextLunar.completionTime, '2030-11-27');
+    assert.equal(nextLunar.repeatState.occurrenceCount, 4);
+    const untilRule = { ...lunar.repeatRule, until: '2029-12-07' };
+    assert.equal(context.__tmPlanTaskRepeatSkip(lunar, untilRule, { after: '2029-12-07' }), null);
+    const range = task({ startDate: '2026-12-01', completionTime: '2026-12-03', repeatRule: { enabled: true, type: 'daily', trigger: 'due' } });
+    const future = context.__tmPlanTaskRepeatSkip(range, range.repeatRule, { after: '2026-12-14' });
+    assert.equal(future.completionTime, '2026-12-15');
+    assert.equal(future.startDate, '2026-12-13');
 }
 
 testRepeatRuleClearsStartDate().then(testSkipCompletionBasedRound).then(testExecutor).then(testRestoredEffects).then(testRecoveredCompletionDoesNotReward).then(testHeldOccurrenceResetPreservesCompletion).then(testCapturedIntent).then(() => console.log('recurring transition, dates, identity, undo, index and single-write behavior passed')).catch(error => { console.error(error); process.exitCode = 1; });

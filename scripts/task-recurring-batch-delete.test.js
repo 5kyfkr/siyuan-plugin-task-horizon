@@ -110,7 +110,7 @@ async function testMixedBatchRoutesRecurringRecords() {
     ], 'records from one series must be deleted newest first');
     harness.calls.recurring.forEach((item) => {
         assert.equal(item.options?.source, 'multi-select-batch-delete-recurring');
-        assert.equal(item.options?.resetNativeDone, true);
+        assert.notEqual(item.options?.resetNativeDone, true);
     });
     assert.equal(result.successCount, 3);
     assert.equal(result.failureCount, 0);

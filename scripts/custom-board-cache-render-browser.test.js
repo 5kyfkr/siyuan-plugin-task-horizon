@@ -163,7 +163,14 @@ runtime = runtime.slice(0, startup) + `
                     const opts = { allowMountedInactive: true, source: 'quickbar-attr', background: true, wait: false,
                         skipInteractionGate: true, renderOptimistic: true, recordUndo: false, attrTargetId: taskId };
                     if (attrKey === 'custom-start-date' || attrKey === 'custom-completion-time') {
-                        await window.tmUpdateTaskDates(taskId, __tmBuildMetaPatchFromAttrUpdate(attrKey, value).patch, opts);
+                        const patch = __tmBuildMetaPatchFromAttrUpdate(attrKey, value).patch;
+                        await window.tmUpdateTaskDates(taskId, patch, opts);
+                        // Background date edits can still be queued behind a previous date write.
+                        // This case exercises an echo of an already projected value.
+                        const settled = await __tmWaitForPendingTaskWrites(taskId);
+                        if (!settled.ok) throw Error(settled.message || settled.code);
+                        const task = globalThis.__tmTaskStore.getProjected(taskId);
+                        if (Object.keys(patch).some(key => task[key] !== patch[key])) throw Error('Date not projected: ' + attrKey);
                     } else {
                         await __tmApplyTaskAttrUpdateWithUndo(taskId, attrKey, value, opts);
                     }

@@ -683,7 +683,11 @@
         const run = (async () => {
             if (storeScopeMatch) {
                 const storeTasks = __tmGetCalendarTaskStoreRowsSync();
-                if (storeTasks.length > 0) {
+                // A document reload can leave the scope metadata intact while the
+                // flat store only contains one group. Verify coverage before publishing
+                // a complete result. SQL also resolves legitimately empty documents.
+                const representedDocs = new Set(storeTasks.map(task => task.root_id || task.docId));
+                if (storeTasks.length > 0 && allDocIds.every(id => representedDocs.has(id))) {
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(storeTasks);
                     const out = [];
                     storeTasks.forEach((task) => __tmAppendCalendarTaskAndRepeatHistory(out, task));
@@ -715,7 +719,8 @@
             if (opts.failOnTruncation === true && res?.limitReached) {
                 throw new Error(__tmT("calendar.taskCountExceedsTheReadLimit"));
             }
-            const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
+            if (!Array.isArray(res?.tasks)) throw new Error(__tmT("calendar.failedToReadTaskDates"));
+            const tasks = res.tasks;
             await globalThis.__tmProjectVisibility?.prepareTaskHeadings(tasks);
             const out = __tmNormalizeCalendarTaskRows(tasks);
             window.__tmCalendarAllTasksCache = {
@@ -1728,10 +1733,17 @@
         return String(state.draggingTaskId || '').trim();
     };
 
+    // A background publication can run before any task view opens, or while
+    // the active view excludes completed tasks. Read only the linked IDs.
+    window.tmReadCalendarScheduleTasks = async function(ids) {
+        const rows = await API.getTasksByIds(ids);
+        return new Map(__tmNormalizeCalendarTaskRows(rows).map(task => [task.id, task]));
+    };
+
     window.tmIsTaskDone = function(id, options = {}) {
         const tid = String(id || '').trim();
         if (!tid) return false;
-        let task = __tmGetCalendarFlatTaskByIdSync(tid);
+        let task = options?.taskSnapshot || __tmGetCalendarFlatTaskByIdSync(tid);
         if (!task) {
             try {
                 task = window.__tmCalendarAllTasksCache?.tasks?.find((item) => String(item?.id || '').trim() === tid);
@@ -1795,6 +1807,11 @@
         if (!persistId) {
             throw new Error(__tmT("kernel.noTaskFound"));
         }
+        // An earlier click may still be resolving its attribute host, before the
+        // optimistic store sees its adjusted range or recurrence rule.
+        if (task && (hasStartDate || hasCompletionTime) && typeof __tmGetPendingDateWrites === 'function') {
+            for (const { datePatch } of __tmGetPendingDateWrites(persistId)) task = { ...task, ...datePatch };
+        }
         if ((hasStartDate || hasCompletionTime) && globalThis.__tmIsTaskDateRollup?.(task)) {
             if (String(opts.source || '').trim() === 'calendar-schedule-dates-follow') {
                 return { id: persistId, requestedId, skipped: true, reason: 'date-rollup' };
@@ -1840,18 +1857,22 @@
             completionTime: nextEnd || prevEnd,
         });
         if ((shouldPersistStartDate || shouldPersistCompletionTime) && repeatRule.enabled) {
+            const state = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state);
+            const planOverride = state.planOverride || { startDate: prevStart, completionTime: prevEnd };
+            // A manual due date anchors the series, even after a completion or a previous one-off edit.
+            const alignToDue = !opts.repeatScope && hasCompletionTime && !!nextEnd && repeatRule.trigger === 'due';
             attrPatch.repeatState = __tmNormalizeTaskRepeatState({
-                ...(task?.repeatState && typeof task.repeatState === 'object' ? task.repeatState : {}),
+                ...state,
                 occurrenceId: __tmGetTaskOccurrenceId(task),
-                planOverride: task?.repeatState?.planOverride || { startDate: prevStart, completionTime: prevEnd },
+                planOverride,
                 lastInstanceStart: nextStart,
                 lastInstanceDue: nextEnd,
             });
             if (repeatRule.type === 'fsrs' && attrPatch.repeatState.fsrsCard && nextEnd) {
                 attrPatch.repeatState.fsrsCard.due = __tmBuildLocalNoonDateFromKey(nextEnd).toISOString();
             }
-            if (opts.repeatScope === 'future' || opts.repeatScope === 'all') {
-                const plan = __tmPlanFutureRepeatDates(task, nextEnd || nextStart);
+            if (alignToDue || opts.repeatScope === 'future' || opts.repeatScope === 'all') {
+                const plan = __tmPlanFutureRepeatDates(task, nextEnd || nextStart, { alignToDue });
                 if (!plan) throw new Error(__tmT("calendar.editTheMultiDateRuleInRepeatSettingsOr"));
                 if (opts.repeatDateBaseline && plan.baseline !== opts.repeatDateBaseline) {
                     throw new Error(__tmT("kernel.theTaskHasChangedRefreshAndTryAgain"));
@@ -1890,6 +1911,7 @@
         try {
             persistPromise = __tmApplyTaskMetaPatchWithUndo(persistId, attrPatch, {
                 source: refreshReason,
+                orderDateWrites: shouldPersistStartDate || shouldPersistCompletionTime,
                 label: __tmBuildUndoLabelFromMetaPatch(attrPatch, __tmT("calendar.date")),
                 skipNoopCheck: opts.skipNoopCheck === true || opts.background === true,
                 hard: opts.hard === true,
@@ -1939,7 +1961,11 @@
             completionTime: nextEnd,
             taskDateColor: nextColor,
             color: nextColor,
+            ...(attrPatch.repeatState ? { repeatState: attrPatch.repeatState } : {}),
+            ...(attrPatch.repeatRule ? { repeatRule: attrPatch.repeatRule } : {}),
         };
+        // The picker can display the exact plan being saved even when it waits for confirmation.
+        try { opts.onDatePlan?.(resultPatch); } catch (e) {}
         const finishAfterPersist = async () => {
             try {
                 await persistPromise;

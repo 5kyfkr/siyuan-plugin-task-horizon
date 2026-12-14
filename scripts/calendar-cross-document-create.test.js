@@ -53,6 +53,7 @@ function createHarness() {
         __tmGenerateTempTaskId: () => 'client-' + sequence,
         __tmBuildSubtaskInheritedPatch: (task) => ({ priority: task.priority || '', startDate: task.startDate || '' }),
         __tmNormalizeSubtaskInheritedPatch: (patch) => patch,
+        __tmIsNewTaskDone: data => data?.customStatus === 'done',
         __tmApplyQueuedTaskFieldPatchToTask: (task, patch) => Object.assign(task, patch),
         __tmEnsureEditableTaskLike: (task) => task.readOnly !== true,
         __tmSplitTaskInputLines: (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),

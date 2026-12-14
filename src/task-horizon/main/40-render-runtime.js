@@ -7637,7 +7637,7 @@
         task.customFieldValues = __tmNormalizeTaskCustomFieldValues(rawCustomFieldValues, metaCustomFieldValues, {
             customFieldDefs,
         });
-        if (metaCustomFieldValues && Object.keys(metaCustomFieldValues).length) {
+        if (opts.allowCustomFieldBackfill !== false && metaCustomFieldValues && Object.keys(metaCustomFieldValues).length) {
             try { __tmMaybeBackfillTaskCustomFieldAttrs(task, meta, { customFieldDefMap }); } catch (e) {}
         }
         task.taskCompleteAt = __tmNormalizeTaskCompleteAtValue(task.taskCompleteAt);

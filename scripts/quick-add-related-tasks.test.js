@@ -73,6 +73,7 @@ async function runCase(relation, { fail = false, partial = false, newDraft = fal
         __tmRefreshQuickAddInputLayout: () => {},
         __tmClearSubmittedQuickAddImages: () => {},
         __tmGetStatusOptions: value => value,
+        __tmDoesStatusIdResolveToDone: id => id === 'done',
         __tmBuildTaskRepeatRuleMetaPatch: (task, repeatRule) => ({ repeatRule, repeatState: {} }),
         __tmBuildAttrPayloadFromPatch: patch => Object.fromEntries(Object.entries(patch).map(([key, value]) => [`custom-${key}`, value])),
         __tmResolveDefaultNewTaskInsertOptions: () => { throw new Error('Related tasks must not use the default document position'); },

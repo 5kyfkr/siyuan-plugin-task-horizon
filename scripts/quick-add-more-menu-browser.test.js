@@ -137,6 +137,7 @@ async function setup(page, theme = 'dark') {
         window.__tmBuildStatusChipStyle = () => '';
         window.__tmResolveUndoneStatusValue = value => value;
         window.__tmGetStatusOptions = values => values;
+        window.__tmDoesStatusIdResolveToDone = id => id === 'done';
         window.__tmFormatTaskTimeCompact = value => value;
         window.__tmFormatTaskTime = value => value;
         window.__tmNormalizeDateOnly = value => value;

@@ -9,6 +9,16 @@
         const rules = () => Array.isArray(state.filterRules) ? state.filterRules : [];
         const tabGroups = groupId => (SettingsStore.data.docTabCustomGroups || [])
             .filter(group => __tmGetDocTabCustomGroupScopeId(group) === groupId);
+        const otherBlockTabId = typeof __TM_OTHER_BLOCK_TAB_ID === 'string' && __TM_OTHER_BLOCK_TAB_ID
+            ? __TM_OTHER_BLOCK_TAB_ID : '__tm_other_blocks__';
+        const isOtherBlockTab = value => text(value) === otherBlockTabId;
+        const hasOtherBlocks = groupId => {
+            const gid = text(groupId);
+            if (!gid || gid === 'all') return false;
+            if (typeof __tmGetOtherBlockRefsByGroup === 'function') return __tmGetOtherBlockRefsByGroup(gid).length > 0;
+            const group = groups().find(entry => entry.id === gid);
+            return Array.isArray(group?.otherBlockRefs) && group.otherBlockRefs.length > 0;
+        };
         const documentName = id => documentNames.get(id) || [...(state.allDocuments || []), ...(state.taskTree || [])].find(doc => doc.id === id)?.name || '';
         function normalize(input) {
             const seen = new Set();
@@ -22,10 +32,13 @@
                     : { type: 'phosphor', name: /^[a-z0-9-]+$/.test(source.icon?.name || '') ? source.icon.name : 'star' };
                 const viewId = text(source.viewId) || 'checklist';
                 const comboBoardShortcut = viewId === 'comboBoard';
+                const rawTabGroupId = text(source.tabGroupId), rawDocId = text(source.docId) || 'all';
+                const otherBlocksTarget = !comboBoardShortcut
+                    && (isOtherBlockTab(rawDocId) || isOtherBlockTab(rawTabGroupId));
                 return [{ id, name, icon,
                     groupId: comboBoardShortcut ? 'all' : (text(source.groupId) || 'all'),
-                    tabGroupId: comboBoardShortcut ? '' : text(source.tabGroupId),
-                    docId: comboBoardShortcut ? 'all' : (text(source.docId) || 'all'), viewId,
+                    tabGroupId: comboBoardShortcut || otherBlocksTarget ? '' : rawTabGroupId,
+                    docId: comboBoardShortcut ? 'all' : (otherBlocksTarget ? otherBlockTabId : rawDocId), viewId,
                     ruleId: comboBoardShortcut ? '' : text(source.ruleId),
                     groupMode: comboBoardShortcut ? '' : __tmNormalizeGroupModeValue(source.groupMode, ''),
                     kanbanBoardMode: __tmNormalizeKanbanBoardMode(source.kanbanBoardMode),
@@ -38,7 +51,9 @@
             return {
                 group: groups().find(group => group.id === item.groupId)?.name || item.targetNames?.group || item.groupId,
                 tabGroup: tabGroups(item.groupId).find(group => group.id === item.tabGroupId)?.name || item.targetNames?.tabGroup || item.tabGroupId,
-                doc: item.docId === 'all' ? __tmT("task.allTabs2") : documentName(item.docId) || item.targetNames?.doc || item.docId,
+                doc: item.docId === 'all' ? __tmT("task.allTabs2")
+                    : isOtherBlockTab(item.docId) ? __tmT("task.otherBlocks")
+                    : documentName(item.docId) || item.targetNames?.doc || item.docId,
                 view: item.viewId === 'home' ? __tmT("task.home") : __TM_ALL_VIEWS.find(view => view.id === item.viewId)?.label || item.viewId,
                 groupMode: item.groupMode ? __tmGetGroupModeLabel(item.groupMode) : __tmT("task.keepCurrentGroup"),
                 kanbanBoardMode: item.kanbanBoardMode ? __tmGetKanbanBoardModeLongLabel(item.kanbanBoardMode) : __tmT("task.keepCurrentKanbanMode"),
@@ -56,11 +71,15 @@
                 }
                 return result;
             }
-            if (!groups().some(group => group.id === item.groupId)) result.push(__tmT("task.documentGroupWasDeletedOrUnavailable", { group: labels.group }));
+            const groupExists = groups().some(group => group.id === item.groupId);
+            if (!groupExists) result.push(__tmT("task.documentGroupWasDeletedOrUnavailable", { group: labels.group }));
             if (item.tabGroupId && !tabGroups(item.groupId).some(group => group.id === item.tabGroupId)) result.push(__tmT("task.tabGroupWasDeletedOrDoesNotBelongTo", { tabGroup: labels.tabGroup }));
+            if (isOtherBlockTab(item.docId) && groupExists && !hasOtherBlocks(item.groupId)) {
+                result.push(__tmT("task.otherBlocksTabWasRemovedOrUnavailable", { group: labels.group }));
+            }
             if (item.ruleId && !rules().some(rule => rule.id === item.ruleId && rule.enabled !== false)) result.push(__tmT("task.ruleWasDeletedOrDisabled", { rule: labels.rule }));
             const scope = documentScopes.get(item.groupId + '|' + item.tabGroupId);
-            if (checkDocument && item.docId !== 'all' && scope && scope.version === Number(SettingsStore.data.docGroupSettingsUpdatedAt || 0) && !scope.ids.has(item.docId)) result.push(__tmT("task.documentWasDeletedOrMovedOutOfTheSelected", { doc: labels.doc }));
+            if (checkDocument && item.docId !== 'all' && !isOtherBlockTab(item.docId) && scope && scope.version === Number(SettingsStore.data.docGroupSettingsUpdatedAt || 0) && !scope.ids.has(item.docId)) result.push(__tmT("task.documentWasDeletedOrMovedOutOfTheSelected", { doc: labels.doc }));
             return result;
         }
         async function documents(groupId, tabGroupId = '', withNames = false) {
@@ -167,7 +186,7 @@
                 await persistSession();
                 return false;
             }
-            if (!isComboBoardShortcut && value.docId !== 'all') {
+            if (!isComboBoardShortcut && value.docId !== 'all' && !isOtherBlockTab(value.docId)) {
                 let docs;
                 try { docs = await documents(value.groupId, value.tabGroupId); } catch (e) { return false; }
                 if (request !== generation || key !== sessionKey() || !isCurrent()) return false;
@@ -243,9 +262,10 @@
             const item = items().find(entry => entry.id === id);
             if (!item) return false;
             const isComboBoardShortcut = item.viewId === 'comboBoard';
+            const opensOtherBlocks = !isComboBoardShortcut && isOtherBlockTab(item.docId);
             await Promise.all([__tmShortcutSidebar.closeDrawer(), __tmEnsureFilterRulesLoaded()]);
             let invalid = issues(item, false);
-            if (!invalid.length && !isComboBoardShortcut && item.docId !== 'all') {
+            if (!invalid.length && !isComboBoardShortcut && item.docId !== 'all' && !opensOtherBlocks) {
                 try {
                     const docs = await documents(item.groupId, item.tabGroupId);
                     if (!docs.some(doc => doc.id === item.docId)) invalid.push(__tmT("task.documentWasDeletedOrMovedOutOfTheSelected", { doc: names(item).doc }));
@@ -320,7 +340,7 @@
                         skipDocSessionRestoreFirstPaint: true,
                     });
                     if (loaded === false) throw new Error(__tmT("task.failedToLoadTasksTryAgainLater"));
-                } else if (groupChanged && !applied.customFieldReloadNeeded) {
+                } else if (groupChanged && !applied.customFieldReloadNeeded && !opensOtherBlocks) {
                     const readGeneration = state.__tmDocumentLoadGeneration;
                     const cached = await __tmLoadValidatedDocGroupSnapshot({
                         groupId: item.groupId, isCurrent, runtimeMobileFastPath: __tmIsRuntimeMobileClient(), fallback,
@@ -331,7 +351,7 @@
                         groupId: item.groupId, docIds: cached.docIds, taskCountMap: cached.taskCountMap,
                     });
                 }
-                if (!isComboBoardShortcut && !snapshotRestored && (groupChanged || applied.customFieldReloadNeeded || !(state.taskTree || []).length)) {
+                if (!isComboBoardShortcut && !snapshotRestored && (groupChanged || applied.customFieldReloadNeeded || opensOtherBlocks || !(state.taskTree || []).length)) {
                     const loaded = await loadSelectedDocuments({ source: 'shortcut', showInlineLoading: true,
                         forceFreshTasks: fallback.forceFresh === true,
                         skipSnapshotFirstPaint: true, skipSessionRestoreFirstPaint: true,
@@ -410,6 +430,6 @@
             }
             return result;
         }
-        return { normalize, items, groups, rules, tabGroups, names, issues, documents, context,
+        return { normalize, items, groups, rules, tabGroups, names, issues, documents, context, hasOtherBlocks, isOtherBlockTab, otherBlockTabId,
             clearContext, updateContext, persistSession, restoreSession, activeId, save, open, views, filterHomepageTasks, counts, countKey };
     })();

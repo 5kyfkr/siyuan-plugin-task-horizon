@@ -147,8 +147,8 @@ const weekReminder = context.__tmNormalizeReminderRecord({ ...rawReminder, every
 assert.equal(dateKey(context.__tmGetNextReminderDateTime(weekReminder, new Date('2026-09-10T19:00:00'))), '2026-09-25');
 assert.equal(dateKey(context.__tmGetLastDueReminderDateTime(weekReminder, new Date('2026-10-31T19:00:00'))), '2026-10-30');
 const followMonth = { ...reminder, repeatMode: 'followTaskRepeat', interval: 'once', taskCompletionTime: '2026-09-10', taskRepeatRule: rule({ every: 2, monthDays: [10, 11], maxOccurrences: 2 }), taskRepeatState: { occurrenceCount: 1 } };
-assert.equal(dateKey(context.__tmGetNextFollowTaskReminderPreviewDateTime(followMonth, new Date('2026-09-10T19:00:00'))), '2026-09-11');
-assert.equal(context.__tmGetNextFollowTaskReminderPreviewDateTime(followMonth, new Date('2026-09-11T19:00:00')), null);
+assert.equal(context.__tmGetNextReminderDateTime(followMonth, new Date('2026-09-10T19:00:00')), null);
+assert.equal(context.__tmGetNextReminderDateTime(followMonth, new Date('2026-09-11T19:00:00')), null);
 for (const [fields, after, expected] of [
     [{ type: 'daily', every: 1 }, '2026-09-30', '2026-10-01'],
     [{ type: 'daily', every: 2 }, '2026-09-30', '2026-10-02'],
@@ -160,7 +160,6 @@ for (const [fields, after, expected] of [
     const checkin = { ...followMonth, times: ['09:00'], taskRepeatRule: { enabled: true, trigger: 'checkin', anchorDate: '2026-09-28', ...fields }, taskRepeatState: { occurrenceCount: 200 } };
     const at = new Date(`${after}T19:00:00`);
     assert.equal(dateKey(context.__tmGetNextReminderDateTime(checkin, at)), expected, `check-in reminders progress without completion: ${fields.type}`);
-    assert.equal(dateKey(context.__tmGetNextFollowTaskReminderPreviewDateTime(checkin, at)), expected);
     assert.equal(dateKey(context.__tmGetLastDueReminderDateTime(checkin, new Date(`${expected}T10:00:00`))), expected);
 }
 const singleCheckin = { ...followMonth, times: ['09:00'], taskRepeatRule: { enabled: true, trigger: 'checkin', type: 'weekly', every: 1, weekdays: [3, 5], anchorDate: '2026-09-28', maxOccurrences: 1 } };

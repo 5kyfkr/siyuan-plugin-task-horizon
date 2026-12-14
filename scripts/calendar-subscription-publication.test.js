@@ -741,6 +741,14 @@ function enableAllSubscriptionSources(h) {
         normalizeCalendarScheduleTitleText: (title, fallback) => title || fallback,
         collectScheduleOccurrencesInRange: (item) => [{ startMs: Date.parse(item.start), endMs: Date.parse(item.end) }],
         isScheduleOccurrenceDone: (item) => item.done === true,
+        tmReadCalendarScheduleTasks: async () => new Map(),
+        tmIsTaskDone: () => null,
+        getScheduleCompletionTaskId: (item) => item.taskId || '',
+        isScheduleCompletionIndependent: (item) => item.completionMode === 'independent',
+        getScheduleRepeatType: () => 'none',
+        isVirtualRecurringTaskScheduleItem: () => false,
+        getScheduleSingleCompletionDone: (item) => item.scheduleDone ?? item.done === true,
+        isCalendarTaskRecurringSnapshot: () => false,
         getCalendarTaskSnapshotById: () => null,
         __tmCalendarAllTasksCache: { tasks: [{ id: 'task-1', remark: 'Task note' }] },
         normalizeCalendarCustomHolidayOverrides: (value) => value || {},
@@ -837,6 +845,66 @@ test('the first sync completion during a manual publication releases startup wit
     h.settings.icsPublishMode = 'manual';
     h.api.reconcile();
     assert.equal(h.timers.size, 0);
+});
+
+test('schedule exclusion alone observes task completion and undo without enabling task dates', async () => {
+    const h = harness({ settings: { icsExcludeCompletedSchedules: true } });
+    const { schedules } = enableAllSubscriptionSources(h);
+    Object.assign(h.settings, { icsIncludeTaskDates: false, icsIncludeTaskNotes: false, icsIncludeTomatoReminders: false, icsIncludeCustomHolidays: false });
+    schedules.push({ ...schedules[0], id: 'second' },
+        { ...schedules[0], id: 'independent', title: 'Separate', taskId: 'task-2', completionMode: 'independent' });
+    const support = fs.readFileSync(path.join(__dirname, '..', 'src/task-horizon/main/render/48-render-calendar-support-runtime.js'), 'utf8');
+    vm.runInContext(support.slice(support.indexOf('    window.tmReadCalendarScheduleTasks ='), support.indexOf('    window.tmUpdateTaskDates =')), h.context);
+    let done = false;
+    const reads = [];
+    Object.assign(h.context, {
+        API: { getTasksByIds: async ids => { reads.push(Array.from(ids)); return [{ id: 'task-1', done }]; } },
+        __tmNormalizeCalendarTaskRows: rows => rows,
+        __tmGetCalendarFlatTaskByIdSync: () => ({ done: !done }), // stale view
+        __tmIsCalendarTaskDoneSync: task => task.done,
+    });
+    const uploaded = () => {
+        const put = h.requests.findLast(r => r.url === '/api/network/forwardProxy' && JSON.parse(r.init.body).method === 'PUT');
+        return Buffer.from(JSON.parse(put.init.body).payload, 'base64').toString('utf8');
+    };
+    h.bind();
+    await h.api.publishNow({ force: true });
+    assert.match(uploaded(), /SUMMARY:Meeting/);
+    const initial = h.publisher.dirtySeq;
+    done = true;
+    h.dispatch('task-horizon:task-completed');
+    assert.equal(h.publisher.dirtySeq, initial + 1);
+    await h.advance(30000);
+    assert.doesNotMatch(uploaded(), /SUMMARY:Meeting/);
+    assert.match(uploaded(), /SUMMARY:Separate/);
+    done = false;
+    h.mutate({ phase: 'commit', type: 'setDone', patch: { done: false } });
+    assert.equal(h.publisher.dirtySeq, initial + 2);
+    h.mutate({ phase: 'commit', type: 'taskPatch', patch: { title: 'Rename' } });
+    assert.equal(h.publisher.dirtySeq, initial + 2, 'unrelated edits do not republish schedules');
+    await h.advance(30000);
+    assert.match(uploaded(), /SUMMARY:Meeting/);
+    assert.deepEqual(reads, [['task-1'], ['task-1'], ['task-1']]);
+    assert.equal(h.taskReads.length, 0);
+    h.settings.icsExcludeCompletedSchedules = false;
+    h.dispatch('task-horizon:task-completed');
+    h.mutate({ phase: 'commit', type: 'setDone' });
+    assert.equal(h.publisher.dirtySeq, initial + 2);
+});
+
+test('unavailable linked task state must not replace a successful subscription', async () => {
+    const h = harness();
+    enableAllSubscriptionSources(h);
+    const first = await h.api.publishNow({ force: true });
+    assert.equal(first.eventCount, 4);
+    const puts = () => h.requests.filter(r => r.url === '/api/network/forwardProxy' && JSON.parse(r.init.body).method === 'PUT');
+    h.context.tmReadCalendarScheduleTasks = async () => { throw new Error('task read failed'); };
+    assert.equal((await h.api.publishNow({ force: true })).ok, false);
+    delete h.context.tmReadCalendarScheduleTasks;
+    assert.equal((await h.api.publishNow({ force: true })).ok, false);
+    assert.equal(puts().length, 1);
+    h.settings.icsExcludeCompletedSchedules = false;
+    assert.equal((await h.api.publishNow({ force: true })).eventCount, 5);
 });
 
 test('real task mutations invalidate the old snapshot and publish the latest task date', async () => {

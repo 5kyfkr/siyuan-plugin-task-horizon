@@ -129,8 +129,82 @@ this.preview = __tmPreviewFollowReminderDateChange;`, context);
             repeatRule: { enabled: true, trigger: 'due', every: 1, ...rule },
             repeatState: { occurrenceCount: 3, occurrenceId: 'round-3', ...(override ? { planOverride: { completionTime: override } } : {}) } };
     };
+    // Rewinding an advanced Tuesday task to Wednesday: history must not act as a date blacklist.
+    for (const history of [[], ['2026-12-08', '2026-12-15', '2026-12-22', '2026-12-29']]) {
+        setup('2027-01-05', { type: 'weekly', anchorDate: '2026-12-01', weekdays: [2] });
+        task.startDate = '';
+        task.repeatHistory = history.map((date, i) => ({ id: 'done-' + i, sourceDue: date, completedAt: date + 'T09:00:00' }));
+        await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-09' }, { source: 'task-time-hub-date' });
+        assert.equal(task.completionTime, '2026-12-09');
+        const next = () => context.__tmBuildTaskRepeatAdvancePatch(task, task.repeatRule).completionTime;
+        assert.equal(next(), '2026-12-16');
+        assert.equal(task.repeatState.planOverride, undefined);
+        assert.deepEqual(clone(task.repeatRule.weekdays), [3]);
+        assert.deepEqual(task.repeatHistory.map(row => row.sourceDue), history);
+    }
+    setup('2027-01-05', { type: 'weekly', anchorDate: '2026-12-01', weekdays: [2] });
+    await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-09' }, { repeatScope: 'one' });
+    assert.equal(task.repeatState.planOverride.completionTime, '2027-01-05');
+    const dates = await context.preview({ taskId: task.id, completionTime: '2026-12-09', nextDates: true });
+    assert.equal(dates.nextOne.date, '2027-01-12');
+    assert.equal(dates.nextFuture.date, '2026-12-16');
     const weekly = { type: 'weekly', anchorDate: '2026-11-30', weekdays: [1, 3, 5] };
     const monthly = { type: 'monthly', anchorDate: '2026-12-05', monthDays: [5, 15, 25] };
+    for (const [rule, due, expected] of [
+        [{ type: 'weekly', every: 2, anchorDate: '2026-12-01', weekdays: [2] }, '2026-12-08', '2026-12-22'],
+        [{ ...weekly, anchorDate: '2027-01-04' }, '2026-12-08', '2026-12-09'],
+        [monthly, '2026-12-09', '2026-12-15'],
+        [{ type: 'monthly', monthDays: [-1] }, '2026-12-31', '2027-01-31'],
+        [{ type: 'yearly', calendarMode: 'lunar' }, '2026-12-11', '2027-11-30'],
+    ]) {
+        setup('2028-01-05', rule);
+        task.startDate = '';
+        await context.window.tmUpdateTaskDates(task.id, { completionTime: due });
+        assert.equal(context.__tmProjectFollowTaskContext(task).nextDate, expected);
+        if (rule.weekdays) assert.deepEqual(clone(task.repeatRule.weekdays), rule.weekdays);
+        if (rule.monthDays) assert.deepEqual(clone(task.repeatRule.monthDays), rule.monthDays);
+    }
+    // Moving a first deadline forward is part of setting up the series. An
+    // explicit single-occurrence change must still keep the old cadence.
+    for (const [rule, scope, expected] of [
+        [{ type: 'weekly', weekdays: [2] }, 'one', '2026-12-22'],
+        [{ type: 'weekly', weekdays: [2] }, '', '2026-12-24'],
+        [{ type: 'weekly', weekdays: [2, 5] }, '', '2026-12-18'],
+        [{ type: 'monthly' }, '', '2027-01-17'],
+        [{ type: 'yearly' }, '', '2027-12-17'],
+    ]) {
+        setup('2026-12-15', { ...rule, anchorDate: '2026-12-15' });
+        task.repeatState = { occurrenceCount: 1, occurrenceId: 'first' };
+        await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-17' }, { repeatScope: scope });
+        assert.equal(context.__tmProjectFollowTaskContext(task).nextDate, expected);
+        if (rule.weekdays?.length > 1) assert.deepEqual(clone(task.repeatRule.weekdays), rule.weekdays);
+    }
+    // Re-saving the displayed date also repairs an old backdated one-off override.
+    setup('2026-12-15', { type: 'daily' }, '2026-12-18');
+    await context.window.tmUpdateTaskDates(task.id, { startDate: '2026-12-14' });
+    assert.equal(task.repeatState.planOverride.completionTime, '2026-12-18');
+    await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-15' });
+    assert.equal(context.__tmProjectFollowTaskContext(task).nextDate, '2026-12-16');
+    await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-17' });
+    assert.equal(task.repeatState.planOverride, undefined);
+    assert.equal(context.__tmProjectFollowTaskContext(task).nextDate, '2026-12-18');
+    await context.window.tmUpdateTaskDates(task.id, { completionTime: '2026-12-19' }, { repeatScope: 'one' });
+    assert.equal(task.repeatState.planOverride.completionTime, '2026-12-17', 'explicitly moving one round preserves the original plan');
+
+    // Repair an already saved one-off override even when the user reselects the displayed due date.
+    setup('2026-12-31', { type: 'weekly', weekdays: [2], anchorDate: '2026-12-08', maxOccurrences: 10 }, '2026-12-15');
+    task.repeatState.tomatoBaselineMinutes = 25;
+    task.repeatState.tomatoBaselineSet = true;
+    for (const [due, next] of [['2026-12-31', '2027-01-07'], ['2026-12-16', '2026-12-23'], ['2026-12-25', '2027-01-01']]) {
+        await context.window.tmUpdateTaskDates(task.id, { completionTime: due });
+        assert.equal(task.repeatState.planOverride, undefined);
+        assert.equal(task.repeatRule.anchorDate, due);
+        assert.equal(context.__tmProjectFollowTaskContext(task).nextDate, next);
+        assert.equal(task.repeatRule.maxOccurrences, 10);
+        assert.equal(task.repeatState.occurrenceCount, 3);
+        assert.equal(task.repeatState.occurrenceId, 'round-3');
+        assert.equal(task.repeatState.tomatoBaselineMinutes, 25);
+    }
     const previewDates = completionTime => context.preview({ taskId: task.id, completionTime, nextDates: true });
     async function reschedule(target, expectedDays, key, nextDue) {
         const baselineCount = changes.length;

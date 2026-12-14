@@ -25,6 +25,8 @@ const context = {
 };
 context.globalThis = context;
 vm.createContext(context);
+const model = fs.readFileSync(path.resolve(__dirname, '../src/task-horizon/main/task-runtime/50-task-model-and-repeat-utils.js'), 'utf8');
+vm.runInContext(model.slice(model.indexOf('    function __tmNormalizeDateOnly('), model.indexOf('    function __tmIsRecurringInstanceTask(')), context);
 vm.runInContext(`${source.slice(start, end)}\nthis.__test = { __tmNormalizeReminderRecord, __tmGetNextReminderDateTime };`, context);
 
 const rawReminder = {
@@ -50,13 +52,34 @@ const rawReminder = {
 
 const normalized = context.__test.__tmNormalizeReminderRecord(rawReminder, 'task-id');
 assert.equal(normalized.excludedOccurrences.length, 1, 'normalization must preserve deleted occurrence exceptions');
-const next = context.__test.__tmGetNextReminderDateTime(normalized, new Date('2026-07-18T08:00:00'));
-assert.ok(next instanceof Date && !Number.isNaN(next.getTime()));
-assert.equal(next.getFullYear(), 2026);
-assert.equal(next.getMonth(), 6);
-assert.equal(next.getDate(), 19, 'Task Horizon must display the next follow recurrence after deleting the current reminder');
-assert.equal(next.getHours(), 9);
-assert.equal(next.getMinutes(), 0);
+// Live reminders must wait for the task to advance.
+const from = new Date('2026-07-18T08:00:00');
+assert.equal(context.__test.__tmGetNextReminderDateTime(normalized, from), null);
+const sameDate = { ...normalized, taskRepeatState: { occurrenceCount: 5, occurrenceId: 'new-round' },
+    excludedOccurrences: [{ date: '2026-07-18', time: '09:00', taskOccurrenceId: 'old-round' }],
+    completedOccurrences: [{ date: '2026-07-18', time: '09:00', taskOccurrenceId: 'old-round' }] };
+assert.equal(context.__test.__tmGetNextReminderDateTime(sameDate, from)?.getDate(), 18, 'a reused date belongs to a new round');
+assert.equal(context.__test.__tmGetNextReminderDateTime({ ...sameDate,
+    excludedOccurrences: [{ date: '2026-07-18', time: '09:00', taskOccurrenceId: 'new-round' }] }, from), null);
+assert.equal(context.__test.__tmGetNextReminderDateTime({ ...sameDate,
+    excludedOccurrences: rawReminder.excludedOccurrences }, from)?.getDate(), 18, 'legacy exclusions do not suppress a new round');
+assert.equal(context.__test.__tmGetNextReminderDateTime({ ...sameDate, taskEnded: true }, from), null);
+
+const advanced = { ...sameDate, taskRepeatState: { ...sameDate.taskRepeatState, lastAdvancedAt: '2026-07-18T08:00:00+08:00' } };
+const afterLegacyDelete = excludedAt => context.__test.__tmGetNextReminderDateTime({ ...advanced,
+    excludedOccurrences: [{ date: '2026-07-18', time: '09:00', excludedAt }] }, from);
+assert.equal(afterLegacyDelete('2026-07-18T00:01:00Z'), null, 'current legacy exclusion is retained');
+assert.equal(afterLegacyDelete('2026-07-18T00:00:00Z'), null);
+assert.equal(afterLegacyDelete('2026-07-17T23:59:59.999Z')?.getHours(), 9, 'same-day advance releases old exclusions');
+assert.equal(afterLegacyDelete('invalid')?.getHours(), 9);
+
+const firstRound = { ...normalized, taskRepeatState: { occurrenceCount: 1, occurrenceId: 'first' },
+    excludedOccurrences: [{ date: '2026-07-18', time: '09:00', excludedAt: '2026-07-17T22:00:00Z' }] };
+assert.equal(context.__test.__tmGetNextReminderDateTime(firstRound, from), null,
+    'the first round may have an ID without an advance timestamp');
+assert.equal(context.__test.__tmGetNextReminderDateTime({ ...advanced, excludedOccurrences: [{
+    ...firstRound.excludedOccurrences[0], taskOccurrenceId: 'new-round' }] }, from), null,
+    'a matching explicit ID wins over timestamps');
 
 const severalDeleted = context.__test.__tmNormalizeReminderRecord({
     ...rawReminder,
@@ -65,9 +88,7 @@ const severalDeleted = context.__test.__tmNormalizeReminderRecord({
         time: '09:00',
     })),
 }, 'task-id');
-const nextAfterSeveralDeletes = context.__test.__tmGetNextReminderDateTime(severalDeleted, new Date('2026-07-18T08:00:00'));
-assert.ok(nextAfterSeveralDeletes instanceof Date && !Number.isNaN(nextAfterSeveralDeletes.getTime()));
-assert.equal(nextAfterSeveralDeletes.getDate(), 28, 'Task Horizon must skip every consecutively deleted reminder occurrence');
+assert.equal(context.__test.__tmGetNextReminderDateTime(severalDeleted, from), null);
 
 const finalOccurrence = context.__test.__tmNormalizeReminderRecord({
     ...rawReminder,
@@ -91,8 +112,7 @@ const weeklyFollow = context.__test.__tmNormalizeReminderRecord({
     },
     excludedOccurrences: [{ date: '2026-07-20', time: '09:00' }],
 }, 'task-id');
-const weeklyFollowNext = context.__test.__tmGetNextReminderDateTime(weeklyFollow, new Date('2026-07-20T08:00:00'));
-assert.equal(weeklyFollowNext?.getDate(), 22, 'follow-task reminder projection must preserve the next selected weekday');
+assert.equal(context.__test.__tmGetNextReminderDateTime(weeklyFollow, new Date('2026-07-20T08:00:00')), null);
 
 const emptyWeeklyFollow = context.__test.__tmNormalizeReminderRecord({
     ...rawReminder,
@@ -107,8 +127,7 @@ const emptyWeeklyFollow = context.__test.__tmNormalizeReminderRecord({
     excludedOccurrences: [{ date: '2026-07-20', time: '09:00' }],
 }, 'task-id');
 assert.deepEqual(Array.from(emptyWeeklyFollow.taskRepeatRule.weekdays), [], 'reminder projection must preserve an empty weekday selection');
-const emptyWeeklyFollowNext = context.__test.__tmGetNextReminderDateTime(emptyWeeklyFollow, new Date('2026-07-20T08:00:00'));
-assert.equal(emptyWeeklyFollowNext?.getDate(), 27, 'empty weekly reminders must follow the task due weekday');
+assert.equal(context.__test.__tmGetNextReminderDateTime(emptyWeeklyFollow, new Date('2026-07-20T08:00:00')), null);
 
 const weeklyIndependent = context.__test.__tmNormalizeReminderRecord({
     enabled: true,

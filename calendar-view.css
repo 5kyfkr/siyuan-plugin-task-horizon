@@ -3612,6 +3612,10 @@
     .tm-proto-event-popover-actions button{ min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-left:6px !important; padding-right:6px !important; font-size:11px !important; }
 }
 
+/* Scope selection is a child of the inline editor, including its date picker. */
+.tm-calendar-edit-modal.tm-calendar-recurring-scope {
+    z-index: 200150 !important;
+}
 .tm-proto-event-popover{
     position: fixed;
     /* The mobile plugin shell is itself z-index:100001. Body-level detail

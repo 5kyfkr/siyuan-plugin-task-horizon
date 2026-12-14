@@ -32,7 +32,7 @@ async function fixture(browser, kind, width = 1280) {
     const model = read('src/task-horizon/main/task-runtime/50-task-model-and-repeat-utils.js');
     await page.addScriptTag({ content: model.slice(model.indexOf('function __tmParseTaskRepeatJson'), model.indexOf('function __tmGetTaskRepeatWeekdayLabel')) });
     for (const name of ['date','store','layout','renderer','interaction','engine']) await page.addScriptTag({ content: read(`src/calendar/calendar-${name}.js`) });
-    await page.addScriptTag({ content: read('calendar-view.js').replace('    globalThis.__tmCalendar = {', '    window.__railHosts = { state, getSettings, renderPrototypeSelectionPreview, closeTrackedPrototypeEventPopover, refreshCalendarNowIndicators };\n    globalThis.__tmCalendar = {') });
+    await page.addScriptTag({ content: read('calendar-view.js').replace('    globalThis.__tmCalendar = {', '    window.__railHosts = { state, showScheduleRecurringEditScopeDialog, showScheduleRecurringDeleteScopeDialog, getSettings, renderPrototypeSelectionPreview, closeTrackedPrototypeEventPopover, refreshCalendarNowIndicators };\n    globalThis.__tmCalendar = {') });
     const mounted = await page.evaluate(kind => {
         if (kind === 'side') return __tmCalendar.mountSideDayTimeline(document.querySelector('#tmCalendarSideDockTimeline'), { settingsStore:hostStore, date:'2026-11-16', enableExternalDrag:false });
         __tmCalendar.navigateToDate('2026-11-16');

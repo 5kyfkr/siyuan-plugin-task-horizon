@@ -341,6 +341,168 @@ function testCanceledTasksUseCompletedGroups() {
         'the standalone kanban completed column must use the same grouping predicate as tail groups');
 }
 
+async function testCreatedTaskCompletion() {
+    const context = createStatusContext();
+    const options = statusRules.normalizeOptions([
+        { id: 'todo', marker: ' ' }, { id: 'doing', marker: '/' },
+        { id: 'done', marker: 'X' }, { id: 'shipped', marker: 'X' },
+    ], false, false);
+    const events = [];
+    const settings = context.SettingsStore.data;
+    Object.assign(settings, {
+        customStatusOptions: options, completedTasksTodayOnly: true, enablePointsRewardIntegration: true,
+        priorityScoreConfig: { base: 100, importanceDelta: { high: 20 }, statusDelta: { todo: 5, done: -80, shipped: -100 } },
+    });
+    const doc = { id: 'doc', name: 'Doc', tasks: [] };
+    const source = { id: 'parent', docId: doc.id };
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    let clock, projected, inserted, committed, operation;
+    Object.assign(context, {
+        window: { dispatchEvent: event => events.push(event) },
+        CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
+        __tmUndoState: { applying: false },
+        __tmGetCustomFieldDefMap: () => new Map(), __tmGetPriorityGroupDeltaForDoc: () => 0,
+        __tmGetTaskEffectiveCompletionTimeInfo: () => ({ ts: 0 }), __tmParseDurationMinutes: () => null,
+        __tmIsTaskPinned: task => !!task.pinned, __tmNormalizeGroupDocEntries: group => group.docs,
+        state: { allDocuments: [doc], taskTree: [doc] },
+        __tmGetStatusOptions: () => options,
+        __tmFindStatusOptionById: id => options.find(option => option.id === id),
+        __tmGetTaskMetaAttrKey: key => key === 'taskCompleteAt' ? 'custom-task-complete-at' : 'custom-' + key,
+        __tmNowInChinaTimezoneIso: () => clock,
+        __tmNormalizeTaskCompleteAtValue: value => value,
+        __tmParseTimeToTs: value => Date.parse(value),
+        __tmNormalizeTaskRepeatRule: rule => rule || {}, __tmNormalizeTaskRepeatState: () => ({}),
+        __tmNormalizeTaskRepeatHistory: () => [], __tmNormalizeTaskAttachmentPaths: () => [],
+        __tmGetCustomFieldDefs: () => [], __tmNormalizeHeadingText: value => value,
+        __tmNewTaskBlockId: () => 'new-list', __tmGenerateTempTaskId: () => 'client',
+        __tmResolveOptimisticTaskForLocalUse: id => ({ id, task: source }),
+        __tmIsDocInCurrentTaskScope: () => false, __tmIsMutationTaskPendingDeleted: () => false,
+        __tmIsTaskListItemBlockId: async () => false, __tmResolveTaskListBlockId: async () => 'list',
+        __tmBuildSubtaskInheritedPatch: () => ({}), __tmPublishQueuedOpMutation: () => {},
+        __TM_PENDING_INSERTED_TASK_KEEPALIVE_MS: 1000,
+        __tmTaskStore: { createPendingTask: task => (projected = task), getProjected: () => projected },
+        __tmGuardBackendWrite: (_, write) => write, __tmGetActiveTaskMutationLaneId: id => id,
+        __tmExecuteTaskCommandGateway: async ({ operation: write }) => {
+            inserted = JSON.parse(write.itemData || write.data);
+            if (write.listData) assert.equal(JSON.parse(write.listData).done, inserted.done);
+            if (inserted.id === 'failed') throw new Error('write failed');
+            return { value: { id: inserted.id, listID: write.listID, recovered: inserted.id.startsWith('recovered-') } };
+        },
+        __tmEnqueueQueuedOp: async op => {
+            operation = op;
+            const count = events.length;
+            assert.ok(context.__tmApplyQueuedOpOptimistic(op));
+            clock = new Date(today.getTime() + 5000).toISOString();
+            committed = await context.__tmExecuteQueuedOp(op);
+            assert.equal(events.length, count, 'creation must not reward before commit');
+            context.__tmCommitQueuedOp(op, committed);
+            return committed;
+        },
+    });
+    vm.runInContext(apiSource.slice(apiSource.indexOf('    function __tmStripTaskRewardListMarker('),
+        apiSource.indexOf('    const __TM_POINTS_PENALTY_LEDGER_KEY')), context);
+    vm.runInContext(apiSource.slice(apiSource.indexOf('    const __tmBackendAdapter = {'),
+        apiSource.indexOf('    try { globalThis.__tmTaskHorizonBackendAdapter =')), context);
+    context.API.generateTaskDOM = (id, text, done, { attrs }) => JSON.stringify({ id, done, attrs });
+    context.API.getTaskById = async () => source;
+    for (const [src, names] of [
+        [apiSource, ['__tmDoesStatusIdResolveToDone', '__tmIsNewTaskDone', '__tmBuildInitialTaskCompletionPatch',
+            '__tmBuildTaskCompleteAtPatch', '__tmNormalizeCreateTaskCustomFieldValues',
+            '__tmBuildAttrPayloadFromPatch', '__tmBuildAtomicCreateAttrs', '__tmBuildCreateTaskInDocAttrPatchFromPayload',
+            '__tmApplyQueuedOpOptimistic', '__tmExecuteQueuedOp', '__tmNormalizeQueueTaskValue', '__tmApplyQueuedTaskFieldPatchToTask',
+            '__tmResolveQueuedCreateTaskSnapshot', '__tmNormalizeQueuedKernelTaskSnapshot', '__tmCommitQueuedOp',
+            '__tmResolveTaskStatusId']],
+        [listRuntimeSource, ['__tmGetTaskAttrHostId']],
+        [taskModelSource, ['__tmIsCheckinTask', '__tmNormalizeDateOnly', '__tmResolveTaskCompletedAtRaw',
+            '__tmFormatDateKeyFromDate', '__tmGetTaskCompletedAtDateKey', '__tmIsTaskCompletedToday']],
+        [storesSource, ['__tmNormalizeSubtaskInheritedPatch', '__tmNormalizeInheritedTaskStatus', '__tmNormalizeInheritedTaskPriority',
+            '__tmFilterSubtaskInheritedDates']],
+        [writerRuntimeSource, ['__tmShouldShowTaskInCompletedRootGroup', '__tmEnsureTaskPriorityScore', '__tmComputePriorityScore',
+            '__tmGetPriorityScoreDueRanges', '__tmResolvePriorityScoreCacheUntil']],
+        [doneRuntimeSource, ['__tmInsertBlockOnce', '__tmAppendBlockOnce',
+            '__tmQueueCreateTaskInDoc', '__tmApplyOptimisticDocTask', '__tmCreateTaskInDocKernel',
+            '__tmQueueCreateSubtask', '__tmApplyOptimisticSubtask', '__tmCreateSubtaskForTaskKernel',
+            '__tmQueueCreateSiblingTask', '__tmApplyOptimisticSiblingTask', '__tmCreateSiblingTaskForTaskKernel']],
+    ]) {
+        for (const name of names) vm.runInContext(extractFunction(src, name), context, { filename: name + '.js' });
+    }
+    const explicit = { customStatus: 'done', taskCompleteAt: '2026-02-03T09:00:00+08:00' };
+    assert.equal(context.__tmBuildCreateTaskInDocAttrPatchFromPayload(explicit).taskCompleteAt, explicit.taskCompleteAt);
+    const checkin = { customStatus: 'done', repeatRule: { enabled: true, type: 'daily', trigger: 'checkin' } };
+    assert.equal(context.__tmBuildCreateTaskInDocAttrPatchFromPayload(checkin).taskCompleteAt, undefined);
+    for (const kind of ['doc', 'subtask', 'sibling']) {
+        for (const customStatus of ['done', 'shipped', 'todo', 'doing']) {
+            const id = kind + '-' + customStatus;
+            const before = events.length;
+            const payload = { docId: doc.id, requestedTaskId: id, content: id, customStatus, priority: 'high', completionTime: '2030-05-06' };
+            clock = today.toISOString();
+            if (kind === 'doc') await context.__tmQueueCreateTaskInDoc(payload);
+            else {
+                const initialPatch = context.__tmBuildCreateTaskInDocAttrPatchFromPayload(payload);
+                const create = kind === 'subtask' ? context.__tmQueueCreateSubtask : context.__tmQueueCreateSiblingTask;
+                await create(source.id, id, { requestedTaskId: id, initialPatch, silent: true });
+            }
+            const done = customStatus === 'done' || customStatus === 'shipped';
+            const expected = done ? today.toISOString() : '';
+            assert.equal(projected.done, done, id + ' optimistic checkbox');
+            assert.equal(projected.taskCompleteAt || '', expected, id + ' optimistic completion');
+            assert.equal(inserted.attrs['custom-task-complete-at'] || '', expected, id + ' atomic completion');
+            assert.equal(inserted.attrs['custom-completionTime'], payload.completionTime, id + ' deadline');
+            assert.equal(inserted.done, done, id + ' persisted checkbox');
+            assert.equal(committed.task.taskCompleteAt || '', expected, id + ' committed snapshot');
+            assert.equal(context.__tmShouldShowTaskInCompletedRootGroup(committed.task), done, id + ' today filter');
+            assert.equal(context.__tmShouldShowTaskInCompletedRootGroup({ done: inserted.done, ...inserted.attrs }), done, id + ' reload');
+            assert.equal(events.length - before, done ? 1 : 0, id + ' reward count');
+            if (!done) continue;
+            const { type, detail } = events.at(-1);
+            assert.equal(type, 'task-horizon:task-completed');
+            assert.equal(detail.taskId, id);
+            assert.equal(detail.attrHostId, id);
+            assert.equal(detail.docId, doc.id);
+            assert.equal(detail.content, id);
+            assert.equal(detail.completedAt, expected);
+            assert.equal(detail.priorityScore, 125, 'score as if completing the same task from its default open status');
+            assert.ok(detail.idempotencyKey);
+            assert.equal(committed.task.done, true, 'scoring must not reopen the committed task');
+            assert.notEqual(committed.task.priorityScore, 125, 'do not cache the open score on a completed task');
+            context.__tmCommitQueuedOp(operation, committed);
+            assert.equal(events.length - before, 1, 'duplicate commit');
+        }
+    }
+    const count = events.length;
+    const createDone = (id, extra = {}) => context.__tmQueueCreateTaskInDoc({
+        docId: doc.id, requestedTaskId: id, content: id, customStatus: 'done', ...extra,
+    });
+    settings.enablePointsRewardIntegration = false;
+    await createDone('disabled');
+    settings.enablePointsRewardIntegration = true;
+    settings.docGroups = [{ id: 'excluded', docs: [doc] }];
+    settings.pointsRewardExcludedGroupIds = ['excluded'];
+    await createDone('excluded');
+    settings.pointsRewardExcludedGroupIds = [];
+    context.__tmUndoState.applying = true;
+    await createDone('undo');
+    context.__tmUndoState.applying = false;
+    context.state.pendingDeletedTasks = { deleted: {} };
+    await createDone('deleted');
+    await createDone('checkin', checkin);
+    context.__tmIsTaskListItemBlockId = async id => id === 'existing';
+    await createDone('existing');
+    settings.priorityScoreConfig.base = -100;
+    await createDone('nonpositive');
+    settings.priorityScoreConfig.base = 100;
+    await createDone('recovered-doc');
+    await createDone('recovered-append', { appendToBottom: true });
+    for (const create of [context.__tmQueueCreateSubtask, context.__tmQueueCreateSiblingTask]) {
+        const id = 'recovered-' + create.name;
+        await create(source.id, id, { requestedTaskId: id, initialPatch: explicit, silent: true });
+    }
+    await assert.rejects(createDone('failed'), /write failed/);
+    context.__tmCommitQueuedOp(operation, { skipped: true });
+    assert.equal(events.length, count, 'ineligible, repeated and unsuccessful creations must not reward');
+}
+
 function testStatusTransitionCompletionTime() {
     const context = createStatusContext();
     const options = statusRules.normalizeOptions([
@@ -1639,6 +1801,7 @@ async function run() {
     await testMarkerRulesAndStatusResolution();
     testStatusOptionsCacheReusesNormalizedArray();
     testTaskDetailPreservesConfiguredStatusMarkers();
+    await testCreatedTaskCompletion();
     testStatusTransitionCompletionTime();
     testCanceledTasksUseCompletedGroups();
     await testMarkerReadbackAndFallback();
@@ -1690,8 +1853,8 @@ async function run() {
         'unchecking a held recurring task inside the plugin must use the history rollback transaction');
     assert.match(apiSource, /kernelPreviousDone[\s\S]*nativeDoneHeld[\s\S]*effectivePreviousDone[\s\S]*const previousDone = data\.nativeObserved[\s\S]*effectivePreviousDone === false/,
         'a held native completion must use the plugin effective state as the next occurrence baseline');
-    assert.match(listRuntimeSource, /__tmDeleteTaskRepeatHistoryEntry\(recurringSourceTaskId, recurringCompletedAt, \{[\s\S]*resetNativeDone: true/,
-        'deleting the latest visible recurring record must not leave its native completion marker behind');
+    assert.doesNotMatch(listRuntimeSource, /__tmDeleteTaskRepeatHistoryEntry\(recurringSourceTaskId, recurringCompletedAt, \{[^}]*resetNativeDone: true/,
+        'removing a visible record must use the shared checkbox ownership test without rolling back dates');
     assert.match(listRuntimeSource, /__tmIsRecurringNativeDoneHeld\(task\)[\s\S]*循环完成记录已丢失/,
         'a held task without a matching history record must fail visibly instead of becoming a no-op');
     assert.doesNotMatch(nativeCheckboxLocalStateSource, /doneOverrides/,
