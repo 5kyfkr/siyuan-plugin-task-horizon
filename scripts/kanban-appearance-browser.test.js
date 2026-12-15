@@ -185,6 +185,49 @@ runtime = runtime.slice(0, startup) + `
             return result;
         });
         assert.deepEqual(nativeSweep,{bodyReplacements:0,bodyKept:true,cardKept:true},'repeated native synchronization of hidden completed tasks must not rebuild the mobile board');
+        await page.evaluate(() => { kanbanTest.state.modal.classList.add('tm-modal--mobile'); kanbanTest.mount(); });
+        // Let content-visibility and the initial ResizeObserver delivery settle.
+        await page.waitForFunction(() => !kanbanTest.session().frame);
+        await settle();
+        const laneUpdates = await page.evaluate(async () => {
+            const session = kanbanTest.session();
+            const { body, board, canvas } = session;
+            const column = board.querySelector('.tm-kanban-col');
+            const card = column.querySelector('.tm-kanban-card');
+            const ctx = canvas.getContext('2d');
+            const fill = ctx.fillRect, measure = board.getBoundingClientRect;
+            const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            let paints = 0, reads = 0;
+            ctx.fillRect = function (...args) { paints++; return fill.apply(this, args); };
+            board.getBoundingClientRect = function () { reads++; return measure.call(this); };
+            try {
+                card.classList.add('tm-task-touch-press');
+                await frames();
+                card.classList.remove('tm-task-touch-press');
+                await frames();
+                const press = [reads, paints];
+                body.__tmKanbanSnapPanActive = true;
+                column.style.setProperty('--tm-kanban-lane-color', '#bc3947');
+                await frames();
+                body.__tmKanbanSnapPanActive = false;
+                body.__tmKanbanSnapAnimRaf = 1;
+                column.style.setProperty('--tm-kanban-lane-color', '#3c9847');
+                await frames();
+                const moving = [reads, paints];
+                body.__tmKanbanSnapAnimRaf = 0;
+                await frames();
+                const resumed = paints;
+                session.schedule();
+                await frames();
+                return { press, moving, resumed, unchanged: paints };
+            } finally {
+                ctx.fillRect = fill;
+                board.getBoundingClientRect = measure;
+                kanbanTest.state.modal.classList.remove('tm-modal--mobile');
+            }
+        });
+        assert.deepEqual(laneUpdates, { press: [0, 0], moving: [0, 0], resumed: 1, unchanged: 1 },
+            'touch feedback and horizontal motion skip lane work; the latest change paints once after settling');
         await page.setViewportSize({width:1200,height:800});
         const headingProgress = await page.evaluate(async () => {
             kanbanTest.state.activeDocId='20261012000000-aaaaaaa'; kanbanTest.applyFilters(); kanbanTest.mount();

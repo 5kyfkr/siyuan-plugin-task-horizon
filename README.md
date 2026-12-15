@@ -6,6 +6,17 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.4
+
+**Mobile · Kanban and board sets**
+
+- Swiping between columns is smoother, especially with vertical lanes.
+- Fixed an issue where a second swipe could be ignored if the previous column was still snapping into place.
+- More tasks load sooner as you scroll toward the bottom of a column, without needing an extra swipe.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.3
 
 **Document tree and shortcuts**
@@ -30,9 +41,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Task creation**
 
 - Tasks created as completed now record their completion time and trigger rewards when points integration is enabled.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.2
 

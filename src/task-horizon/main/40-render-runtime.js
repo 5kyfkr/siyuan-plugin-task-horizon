@@ -4833,7 +4833,7 @@
             || state.modal?.querySelector?.('.tm-body.tm-body--kanban')
             || null;
         if (!(bodyEl instanceof HTMLElement)) return false;
-        try { __tmMarkHighPriorityInteraction('kanban-nav-jump', 520); } catch (e) {}
+        try { __tmMarkHighPriorityInteraction('kanban-nav-jump', 140); } catch (e) {}
         const colCount = (() => {
             try { return bodyEl.querySelectorAll('.tm-kanban-col').length; } catch (e) { return 0; }
         })();
@@ -4889,10 +4889,15 @@
         return positions[targetIndex];
     }
 
+    // 1.0 preserves the original HarmonyOS-style spring speed.
+    const __TM_KANBAN_SNAP_TIME_SCALE = 1.0;
+
     function __tmGetKanbanHarmonySpringProgress(seconds, velocity = 0) {
         const t = Math.max(0, Number(seconds) || 0);
         if (t <= 0) return 0;
         const mass = 1;
+        // Keep the original HarmonyOS spring tuning; animation speed comes
+        // from __TM_KANBAN_SNAP_TIME_SCALE, not from changing its damping curve.
         const stiffness = 520;
         const damping = 46;
         const v0 = Math.max(-4, Math.min(14, Number(velocity) || 0));
@@ -4941,8 +4946,12 @@
         const clientWidth = Math.max(1, Number(bodyEl.clientWidth || 0) || 1);
         const distanceRatio = Math.max(0, Math.min(1.6, distance / clientWidth));
         const requestedDuration = Math.max(120, Number(durationMs) || 200);
-        const maxDuration = Math.max(520, Math.min(760, requestedDuration + 260 + distanceRatio * 90));
-        try { __tmMarkHighPriorityInteraction('kanban-scroll-anim', maxDuration + 120); } catch (e) {}
+        const maxDuration = Math.max(320, Math.min(560, requestedDuration + 180 + distanceRatio * 60));
+        // Mark while frames are actually running rather than reserving the
+        // whole safety cap up front. The spring usually settles well before
+        // maxDuration; this lets deferred loading resume right after it does.
+        const framePriorityMs = 100;
+        try { __tmMarkHighPriorityInteraction('kanban-scroll-anim', framePriorityMs); } catch (e) {}
         const navTargetIndex = __tmGetKanbanBoardNavIndex(bodyEl, target);
         if (navTargetIndex >= 0) {
             try {
@@ -4960,19 +4969,25 @@
         const initialVelocity = Math.abs(delta) > 0.5 && Number.isFinite(rawVelocity)
             ? Math.max(-4, Math.min(14, (rawVelocity * 1000) / delta))
             : 0;
+        const timeScale = __TM_KANBAN_SNAP_TIME_SCALE;
+        // Compressing time multiplies the curve's initial slope. Divide the
+        // spring velocity by the same factor so the release velocity handoff
+        // (px/ms) still matches the finger.
+        const springVelocity = initialVelocity / timeScale;
         let lastAnimLeft = start;
         let lastAnimTs = startTs;
         const step = (ts) => {
             if (bodyEl.__tmKanbanSnapAnimToken !== token) return;
             const now = Number(ts) || Date.now();
             const elapsedMs = Math.max(0, now - startTs);
-            const progress = __tmGetKanbanHarmonySpringProgress(elapsedMs / 1000, initialVelocity);
+            const progress = __tmGetKanbanHarmonySpringProgress((elapsedMs / 1000) * timeScale, springVelocity);
             const nextLeft = start + delta * progress;
             const frameDt = Math.max(1, now - lastAnimTs);
             const velocityPxPerMs = Math.abs(nextLeft - lastAnimLeft) / frameDt;
             lastAnimLeft = nextLeft;
             lastAnimTs = now;
             bodyEl.scrollLeft = nextLeft;
+            try { __tmMarkHighPriorityInteraction('kanban-scroll-anim', framePriorityMs); } catch (e) {}
             const remaining = Math.abs(target - nextLeft);
             if ((remaining > 1.1 || velocityPxPerMs > 0.009) && elapsedMs < maxDuration) {
                 bodyEl.__tmKanbanSnapAnimRaf = requestAnimationFrame(step);
@@ -5142,8 +5157,16 @@
             __tmScheduleKanbanSnapSettle(bodyEl, 28);
         };
         const onScroll = () => {
+            const snapAnimating = Number(bodyEl.__tmKanbanSnapAnimRaf) > 0;
+            // The snap animation already targets the correct board-nav item.
+            // Its per-frame scroll events must not trigger repeated geometry
+            // reads and velocity work that are only needed for a user scroll.
+            if (snapAnimating) return;
+            const gestureActive = bodyEl.__tmKanbanSnapPointerActive || __tmIsKanbanSnapPanActive(bodyEl);
             try {
-                if (__tmIsKanbanColumnSnapMode(bodyEl)) __tmMarkHighPriorityInteraction('kanban-scroll', 180);
+                if (__tmIsKanbanColumnSnapMode(bodyEl) && !gestureActive) {
+                    __tmMarkHighPriorityInteraction('kanban-scroll', 180);
+                }
             } catch (e) {}
             const left = Number(bodyEl.scrollLeft || 0);
             const now = getNow();
@@ -5156,7 +5179,6 @@
             bodyEl.__tmKanbanSnapLastScrollLeft = left;
             bodyEl.__tmKanbanSnapLastScrollTs = now;
             __tmScheduleKanbanBoardNavSync(bodyEl);
-            if (Number(bodyEl.__tmKanbanSnapAnimRaf) > 0) return;
             if (bodyEl.__tmKanbanSnapPointerActive) return;
             __tmScheduleKanbanSnapSettle(bodyEl, 72);
         };
@@ -5365,7 +5387,6 @@
 
     function __tmStartKanbanMomentum(bodyEl, initialVelocity, options = {}) {
         if (!(bodyEl instanceof HTMLElement)) return false;
-        try { __tmMarkHighPriorityInteraction('kanban-momentum-start', 620); } catch (e) {}
         __tmStopKanbanMomentum();
         __tmFlushKanbanScrollLeftRaf(bodyEl);
         const snapMode = __tmSyncKanbanSnapMetrics(bodyEl);
@@ -5381,6 +5402,10 @@
             return false;
         }
         let velocity = Number(initialVelocity) || 0;
+        // Momentum frames extend this marker while they run; the animation
+        // used to reserve 620ms up front even when it finished or snapped much
+        // earlier, leaving loading and refreshes unnecessarily deferred.
+        try { __tmMarkHighPriorityInteraction('kanban-momentum-start', 140); } catch (e) {}
         if (!Number.isFinite(velocity) || Math.abs(velocity) < 0.08) {
             __tmSnapKanbanToNearestColumn(bodyEl, { behavior: 'smooth' });
             return false;
@@ -5935,7 +5960,14 @@
         };
         const onScroll = (e2) => {
             const target = e2?.target;
-            if (target instanceof Element && (bodyEl.contains(target) || target.contains(cardEl))) yieldToScroll();
+            if (!(target instanceof Element)) return;
+            // Only a vertical scroll inside this card's column means the
+            // gesture chose scrolling. The board body itself also scrolls
+            // horizontally during a snap, and a queued scroll event from the
+            // previous animation must not turn the next touch into a scroll
+            // gesture that swallows the swipe.
+            if (target === bodyEl) return;
+            if (bodyEl.contains(target) || target.contains(cardEl)) yieldToScroll();
         };
 
         if (gestureAllowsDrag) {
@@ -6097,9 +6129,6 @@
         // Backgrounds need no device-pixel scaling. Bound the backing store
         // for boards containing many horizontally off-screen columns.
         const backingWidth = Math.min(width, 8192);
-        if (canvas.width !== backingWidth) canvas.width = backingWidth;
-        if (canvas.height !== height) canvas.height = height;
-        const scale = canvas.width / width;
         const context = canvas.getContext('2d');
         if (!context) return;
         const resolveColor = value => {
@@ -6108,10 +6137,17 @@
         };
         const background = resolveColor('var(--tm-bg-color)');
         const strength = (parseFloat(getComputedStyle(body).getPropertyValue('--tm-kanban-lane-strength')) || 15) / 100;
+        // Cache only the pixels' inputs, not task nodes or progress. Resolve theme
+        // colors before comparing so a changed CSS variable invalidates the paint.
+        const columns = measurements.map(item => ({ ...item, color: resolveColor(item.color) }));
+        const paintKey = JSON.stringify([width, height, background, strength, columns]);
+        if (session.paintKey === paintKey && canvas.width === backingWidth && canvas.height === height) return;
+        if (canvas.width !== backingWidth) canvas.width = backingWidth;
+        if (canvas.height !== height) canvas.height = height;
+        const scale = canvas.width / width;
         context.setTransform(scale, 0, 0, 1, 0, 0);
         context.fillStyle = background;
         context.fillRect(0, 0, width, height);
-        const columns = measurements.slice();
         const last = columns[columns.length - 1];
         if (last && last.left + last.width < width) {
             columns.push({ left: last.left + last.width, top: 0, width: width - last.left - last.width, height, color: background, folded: false, outerEdge: true });
@@ -6121,7 +6157,7 @@
             strip.width = 1;
             strip.height = height;
             const paint = strip.getContext('2d');
-            paint.fillStyle = resolveColor(item.color);
+            paint.fillStyle = item.color;
             paint.fillRect(0, item.top, 1, item.height);
             const fadeHeight = Math.max(1, item.height);
             const fade = paint.createLinearGradient(0, item.top, 0, item.top + fadeHeight);
@@ -6153,6 +6189,7 @@
             }
             context.globalAlpha = 1;
         });
+        session.paintKey = paintKey;
     }
 
     function __tmBindKanbanLaneAppearance(body) {
@@ -6179,6 +6216,12 @@
                 if (state.__tmKanbanLaneAppearance === session) __tmCleanupKanbanLaneAppearance();
                 return;
             }
+            // Keep the mounted canvas during pan/snap. The same pending frame
+            // handles a new swipe interrupting the previous snap, even on cancel.
+            if (session.paintKey && __tmIsKanbanProgressiveHorizontalMotion(body)) {
+                session.schedule();
+                return;
+            }
             const columns = Array.from(board.children).filter(node => node.matches('.tm-kanban-col'));
             const boardRect = board.getBoundingClientRect();
             const measurements = columns.map(column => {
@@ -6194,7 +6237,7 @@
                     contentHeight = first && last ? last.bottom - first.top : 0;
                 }
                 const color = getComputedStyle(column).getPropertyValue('--tm-kanban-lane-color').trim() || 'var(--tm-primary-color)';
-                return { column, color, left: rect.left - boardRect.left, top: rect.top - boardRect.top,
+                return { color, left: rect.left - boardRect.left, top: rect.top - boardRect.top,
                     width: rect.width, height: folded ? rect.height : Math.min(rect.height, (header?.offsetHeight || 44) + contentHeight + 100), folded };
             });
             const observed = new Set([board]);
@@ -6214,7 +6257,13 @@
         };
         if (typeof ResizeObserver === 'function') session.resize = new ResizeObserver(session.schedule);
         session.mutations = new MutationObserver(records => {
-            if (records.some(record => !layer.contains(record.target))) session.schedule();
+            if (records.some(record => {
+                if (layer.contains(record.target)) return false;
+                // Press/selection feedback is not a lane change. Real size
+                // changes are observed on the card or its containing group.
+                if (session.resize && record.attributeName === 'class' && record.target.closest('.tm-kanban-card')) return false;
+                return true;
+            })) session.schedule();
         });
         session.mutations.observe(board, { childList: true, subtree: true, characterData: true,
             attributes: true, attributeFilter: ['hidden', 'class', 'style'] });

@@ -276,6 +276,12 @@ scrolledColumn.advance(1200);
 assert.ok(!scrolledColumn.context.state.draggingTaskId, 'actual column scrolling must cancel a hold even if pointer coordinates are stale');
 scrolledColumn.context.state.__tmKanbanCardGestureCleanup();
 
+const boardScrolled = kanbanGesture('touch');
+boardScrolled.listeners.get('scroll')({ target: boardScrolled.body });
+boardScrolled.advance(1000);
+assert.equal(boardScrolled.context.state.draggingTaskId, 'task-1', 'a horizontal board snap scroll must not cancel a card hold');
+boardScrolled.context.state.__tmKanbanCardGestureCleanup();
+
 const unrelatedScroll = kanbanGesture('touch');
 unrelatedScroll.listeners.get('scroll')({ target: new FakeElement() });
 unrelatedScroll.advance(1000);

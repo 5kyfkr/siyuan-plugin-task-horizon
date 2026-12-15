@@ -334,6 +334,10 @@
         } catch (e) {}
         job.viewportTimer = 0;
         try {
+            if (job.viewportLayoutTimer && typeof clearTimeout === 'function') clearTimeout(job.viewportLayoutTimer);
+        } catch (e) {}
+        job.viewportLayoutTimer = 0;
+        try {
             if (job.viewportObserver?.disconnect) job.viewportObserver.disconnect();
         } catch (e) {}
         try {
@@ -380,6 +384,8 @@
         viewWindowJob.columns = [];
         viewWindowJob.openToken = state.openToken;
         viewWindowJob.viewportTimer = 0;
+        viewWindowJob.viewportLayoutTimer = 0;
+        viewWindowJob.userScrollAt = 0;
         viewWindowJob.viewportObserver = null;
         viewWindowJob.viewportListeners = [];
         viewWindowJob.viewportCursor = 0;
@@ -706,6 +712,32 @@
         return remaining <= Math.max(96, Math.min(280, Math.round(viewport * 0.35)));
     }
 
+    function __tmIsKanbanProgressiveHorizontalMotion(bodyInput) {
+        if (!bodyInput || typeof bodyInput !== 'object') return false;
+        return Number(bodyInput.__tmKanbanSnapAnimRaf || 0) > 0
+            || bodyInput.__tmKanbanSnapPanActive === true
+            || !!bodyInput.classList?.contains?.('tm-body--kanban-pan-active');
+    }
+
+    // Card heights can change after the batch lands: content-visibility:auto
+    // initially reports contain-intrinsic-size, then switches to the measured
+    // height when the browser lays the cards out. Recheck once after layout so
+    // a column that suddenly became short is not left without a pending load.
+    function __tmScheduleKanbanLayoutRecheck(job, delay = 180) {
+        if (!job || job.status !== 'active') return false;
+        try {
+            if (job.viewportLayoutTimer && typeof clearTimeout === 'function') clearTimeout(job.viewportLayoutTimer);
+            job.viewportLayoutTimer = setTimeout(() => {
+                job.viewportLayoutTimer = 0;
+                if (!job || job.status !== 'active') return;
+                __tmScheduleKanbanProgressiveViewportCheck(job, 0);
+            }, Math.max(48, Math.round(Number(delay) || 180)));
+        } catch (e) {
+            return false;
+        }
+        return true;
+    }
+
     function __tmScheduleKanbanProgressiveViewportCheck(job, delay = 0) {
         const ownsViewport = () => job && job === state.__tmProgressiveViewRender && job.status === 'active'
             && job.mode === state.viewMode && job.openToken === state.openToken
@@ -727,6 +759,13 @@
             if (!columns.length) return;
             if (columns.every((entry) => entry?.done === true)) {
                 __tmFinishProgressiveViewRender(job, job.mode);
+                return;
+            }
+            // During a horizontal snap or pan nothing can be committed, so do
+            // not scan every column and measure scroll geometry on each animation
+            // frame. A short retry is enough to notice when the motion settles.
+            if (__tmIsKanbanProgressiveHorizontalMotion(body)) {
+                __tmScheduleKanbanProgressiveViewportCheck(job, 48);
                 return;
             }
             const candidates = [];
@@ -780,7 +819,13 @@
             // projection only if this same mounted board needs more cards.
             if (!current && (!target.visible || !job.viewportBound)) return;
             const blocked = __tmIsViewDomCommitBlocked(job.mode);
-            if (blocked || (waitMs > 0 && !(current && target.visible && target.initialLoad))
+            // A user scroll is asking for the tail. The append-only batch
+            // preserves the scroll anchor, so the touch-end protection window
+            // must not hold it back once horizontal motion has stopped.
+            const scrollInteractionRecent = (Date.now() - (Number(job.userScrollAt) || 0)) <= 700;
+            const allowNearBottomScroll = target.visible && target.initialLoad !== true && scrollInteractionRecent;
+            if (blocked
+                || (waitMs > 0 && !(current && target.visible && (target.initialLoad || allowNearBottomScroll)))
                 || (!current && (state.isRefreshing || state.__tmSilentCacheVerifyInFlight))) {
                 __tmScheduleKanbanProgressiveViewportCheck(job, Math.min(160, Math.max(48, waitMs)));
                 return;
@@ -811,6 +856,12 @@
             // Give the browser a frame between column patches. This prevents a large completed board
             // from monopolizing the input frame budget while still filling a visible, short column.
             __tmScheduleKanbanProgressiveViewportCheck(job, nextDelay);
+            // Only the column being read can expose the content-visibility
+            // estimate problem without a gesture; offscreen columns recheck
+            // when they enter the viewport instead of loading ahead.
+            if (!retry && result && result.done !== true && target.visible) {
+                __tmScheduleKanbanLayoutRecheck(job, 180);
+            }
         };
         try { job.viewportTimer = setTimeout(run, Math.max(0, Math.round(Number(delay) || 0))); } catch (e) { run(); }
         return true;
@@ -843,16 +894,33 @@
                 job.viewportObserver = observer;
             }
         } catch (e) { job.viewportObserver = null; }
-        const onHorizontalScroll = () => __tmScheduleKanbanProgressiveViewportCheck(job, 16);
+        const onHorizontalScroll = () => {
+            job.userScrollAt = Date.now();
+            __tmScheduleKanbanProgressiveViewportCheck(job, 16);
+        };
         const onResize = () => __tmScheduleKanbanProgressiveViewportCheck(job, 96);
         try { nextBody.addEventListener('scroll', onHorizontalScroll, { passive: true }); job.viewportListeners.push({ target: nextBody, type: 'scroll', handler: onHorizontalScroll }); } catch (e) {}
         try { window.addEventListener('resize', onResize, { passive: true }); job.viewportListeners.push({ target: window, type: 'resize', handler: onResize }); } catch (e) {}
         // Scroll does not bubble. Capture on the stable body so replacement
         // columns keep loading after field, completion and structure refreshes.
         const onColumnScroll = (event) => {
-            if (event.target?.classList?.contains('tm-kanban-col-body')) __tmScheduleKanbanProgressiveViewportCheck(job, 96);
+            if (event.target?.classList?.contains('tm-kanban-col-body')) {
+                job.userScrollAt = Date.now();
+                __tmScheduleKanbanProgressiveViewportCheck(job, 96);
+            }
         };
         try { nextBody.addEventListener('scroll', onColumnScroll, { passive: true, capture: true }); job.viewportListeners.push({ target: nextBody, type: 'scroll', handler: onColumnScroll, capture: true }); } catch (e) {}
+        // The viewport observer watches columns, not their tails. Re-open the
+        // tail check when content-visibility changes a card's measured height.
+        const onContentVisibilityChange = (event) => {
+            const targetEl = event?.target;
+            if (!(targetEl instanceof Element) || !targetEl.closest?.('.tm-kanban-col-body')) return;
+            __tmScheduleKanbanProgressiveViewportCheck(job, 0);
+        };
+        try {
+            nextBody.addEventListener('contentvisibilityautostatechange', onContentVisibilityChange, { passive: true, capture: true });
+            job.viewportListeners.push({ target: nextBody, type: 'contentvisibilityautostatechange', handler: onContentVisibilityChange, capture: true });
+        } catch (e) {}
         __tmScheduleKanbanProgressiveViewportCheck(job, 0);
         return true;
     }
