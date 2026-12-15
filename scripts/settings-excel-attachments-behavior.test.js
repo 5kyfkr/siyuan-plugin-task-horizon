@@ -328,6 +328,25 @@ test('same-name local attachments keep distinct bytes without introducing global
     assert.deepEqual(await zip.file('附件/本地/report (2).txt').async('uint8array'), Uint8Array.of(2));
 });
 
+test('custom dates round-trip as whole Excel days, preserving blank and invalid legacy cells', async () => {
+    const h = fixture(['2026-03-08', '2028-02-29', '', '2026-02-30'].map((delivery, i) => task(i + 1, [], { customFields: { delivery } })));
+    h.context.SettingsStore.data.columnOrder = ['custom:delivery'];
+    h.context.__tmGetCustomFieldDefs = () => [{ id: 'delivery', name: 'Delivery', type: 'date' }];
+    vm.runInContext(fragment(storeSource, 'function __tmIsCustomDateValue(', 'function __tmNormalizeCustomFieldDef(')
+        + fragment(storeSource, 'function __tmNormalizeCustomFieldValue(', 'function __tmSerializeCustomFieldValue('), h.context);
+    await h.run();
+    const { wb } = await unpack(h.downloads[0]);
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    assert.equal(sheet.D1.v, 'Delivery');
+    for (const [cell, expected] of [[sheet.D2, '2026-03-08'], [sheet.D3, '2028-02-29']]) {
+        assert.equal(cell.t, 'n');
+        assert.ok(Number.isInteger(cell.v));
+        assert.equal(XLSX.SSF.format(cell.z, cell.v), expected);
+    }
+    assert.equal(sheet.D4?.v || '', '');
+    assert.equal(sheet.D5.v, '2026-02-30');
+});
+
 test('expanded attachment columns preserve configured order, later dates and custom fields', async () => {
     const h = fixture([task(1, ['assets/a.pdf', 'assets/b.pdf'], {
         startDate: '2026-10-21', customFields: { tag: ['重要'] },

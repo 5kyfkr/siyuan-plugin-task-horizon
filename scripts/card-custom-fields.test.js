@@ -62,9 +62,10 @@ const context = vm.createContext({
 for (const name of [
     '__tmNormalizeCustomFieldId', '__tmParseCustomFieldColumnKey', '__tmFindCustomFieldOption',
     '__tmNormalizeCustomFieldValue', '__tmGetTaskCustomFieldValue', '__tmResolveCustomFieldSelectedOptions',
-    '__tmBuildCustomFieldTagsHtml', '__tmBuildCustomFieldDisplayHtml',
+    '__tmBuildCustomFieldTagsHtml', '__tmBuildCustomFieldDisplayHtml', '__tmIsCustomDateValue',
 ]) vm.runInContext(extract(store, name), context);
-for (const name of ['__tmNormalizeTaskCardFieldList', '__tmGetTaskCardFieldList', '__tmRenderTaskCardCustomFieldChips']) {
+context.__tmFormatTaskTime = String;
+for (const name of ['__tmFormatTaskCardDateValueFromValue', '__tmNormalizeTaskCardFieldList', '__tmGetTaskCardFieldList', '__tmRenderTaskCardCustomFieldChips']) {
     vm.runInContext(extract(model, name), context);
 }
 vm.runInContext(extract(runtime, '__tmUpdateTaskCustomFieldsInDOM'), context);
@@ -100,6 +101,27 @@ for (const flags of [{ __tmGhost: true }, { __tmGlobalFrozen: true }, { __tmGlob
     assert.doesNotMatch(readonly, /onclick=/);
 }
 assert.doesNotMatch(context.__tmRenderTaskCardCustomFieldChips(task, ['customField:team'], false), /onclick=/);
+
+fields.push({ id: 'delivery', type: 'date', name: 'Delivery' }, { id: 'check', type: 'date', name: 'Check' });
+const dateFields = ['customField:delivery', 'customField:check'];
+const thisYear = new Date().getFullYear();
+const datedTask = { ...task, customFieldValues: { delivery: `${thisYear}-12-15`, check: `${thisYear + 1}-12-20` } };
+const dateChips = context.__tmRenderTaskCardCustomFieldChips(datedTask, dateFields);
+assert.match(dateChips, /tm-task-card-custom-field--date/);
+const detailDate = value => context.__tmBuildCustomFieldDisplayHtml(fields.at(-2), value, { compactDate: true });
+assert.match(detailDate(`${thisYear}-12-15`), />12月15日<\/span>/);
+assert.ok(detailDate(`${thisYear + 1}-12-15`).includes(`${thisYear + 1}-12-15`));
+assert.match(detailDate(''), /未设置/);
+assert.ok(context.__tmBuildCustomFieldDisplayHtml(fields.at(-2), `${thisYear}-12-15`).includes(`${thisYear}-12-15`));
+assert.ok(dateChips.includes(`Delivery: ${context.__tmFormatTaskCardDateValueFromValue(datedTask.customFieldValues.delivery)}`));
+assert.ok(dateChips.includes(`Check: ${thisYear + 1}-12-20`));
+assert.doesNotMatch(context.__tmRenderTaskCardCustomFieldChips({ ...datedTask, readOnly: true }, dateFields), /onclick=/);
+assert.match(context.__tmRenderTaskCardCustomFieldChips(task, dateFields), /onclick=.*Delivery/);
+vm.runInContext(extract(model, '__tmCalendarFieldChips'), context);
+assert.ok(context.__tmCalendarFieldChips(datedTask, dateFields)[0].html.includes(`Delivery: ${thisYear}-12-15`));
+assert.equal(context.__tmCalendarFieldChips(task, dateFields).length, 0);
+assert.match(context.__tmCalendarFieldChips(null, dateFields, true)[1].html, /Check/);
+fields.splice(-2);
 
 // Editing a parent field must keep its popup anchor and its child's value intact.
 const parent = new Element(['tm-kanban-card']);

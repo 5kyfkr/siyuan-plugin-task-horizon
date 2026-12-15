@@ -55,6 +55,16 @@ const run = (expression, values = {}) => {
     return vm.runInContext(expression, context);
 };
 
+const delivery = run(`__tmNormalizeCustomFieldDef({
+    id: 'delivery', name: 'Delivery', attrKey: 'deliver', type: 'date', options: [{ name: 'unused' }], scope: { docIds: ['doc'] }
+})`);
+assert.equal(delivery.type, 'date');
+assert.equal(delivery.options.length, 0);
+assert.equal(run(`__tmResolveCustomFieldDefsOnLoad([], [delivery], { localVersion: 1, remoteVersion: 2 }).defs[0].type`, { delivery }), 'date');
+assert.deepEqual(run(`__tmCloneCustomFieldDefs([delivery])[0]`, { delivery }), JSON.parse(JSON.stringify(delivery)));
+assert.equal(run(`__tmSerializeCustomFieldValue(delivery, '2028-02-29')`), '2028-02-29');
+assert.equal(run(`__tmNormalizeCustomFieldValue(delivery, '2026-02-30')`), '2026-02-30', 'legacy raw data remains visible for repair');
+
 const legacy = run(`__tmNormalizeCustomFieldDef({
     id: 'topic', name: '主题', type: 'single', options: [{ id: 'reading', name: '读书' }]
 })`);

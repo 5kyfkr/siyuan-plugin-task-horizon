@@ -30,6 +30,7 @@ function createHarness(taskOverrides = {}) {
         { id: 'stage', type: 'single', options: [{ id: 'old', name: '旧阶段' }, { id: 'new', name: '新阶段' }] },
         { id: 'labels', type: 'multi', options: [{ id: 'a', name: '标签甲' }, { id: 'b', name: '标签乙' }] },
         { id: 'notes', type: 'text' },
+        { id: 'delivery', type: 'date' },
     ];
     const original = {
         id: 'task-a', root_id: 'doc-a', content: 'Task', children: [],
@@ -638,6 +639,21 @@ test('saved custom fields survive JSON storage and replace the old baseline when
     assert.deepEqual(clone(h.store.getProjected('task-a').customFieldValues), {
         stage: 'new', labels: ['b'], notes: '补读的备注',
     });
+});
+
+test('a date edit and clear survive refresh without changing the schedule or other fields', () => {
+    const h = createHarness({ startDate: '2026-12-20' });
+    for (const delivery of ['2026-12-15', '']) {
+        const patch = { customFieldValues: { delivery } };
+        h.mutate('optimistic', patch);
+        h.mutate('commit', patch);
+        for (const task of h.mirrors) {
+            assert.equal(h.readAfterNormalization(task).delivery || '', delivery);
+            assert.equal(task.__customFieldRawValues.delivery || '', delivery);
+            assert.equal(task.startDate, '2026-12-20');
+            assert.equal(task.customFieldValues.stage, 'old');
+        }
+    }
 });
 
 test('custom edits merge into every mounted task mirror and survive view normalization', () => {

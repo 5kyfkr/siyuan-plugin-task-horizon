@@ -1119,7 +1119,10 @@
             if (progressiveKanbanRender) {
                 kanbanProgressiveJob.columns = [];
             }
-            const initialWindow = keys => __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
+            const deferCards = progressiveKanbanRender && kanbanProgressiveJob.deferFirstCards && !columnPatch;
+            const nextBatchSize = key => Math.max(Number(kanbanProgressiveJob.batchSize) || 10,
+                kanbanProgressiveJob.scrolledColumns?.get(key)?.count || 0);
+            const initialWindow = keys => deferCards ? () => false : __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
             const renderKanbanBoardNavHtml = (items) => {
                 const list = Array.isArray(items) ? items : [];
                 if (list.length <= 1) return '';
@@ -1139,7 +1142,8 @@
                     </nav>
                 `;
             };
-            if (!isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
+            const headersOnly = state.__tmRenderBoardHeadersOnly === true && !columnPatch;
+            if (!headersOnly && !isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
                 const cachedNavHtml = String(__tmKanbanColsHtmlCache.navHtml || '');
                 return `
                     <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${cachedNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
@@ -1314,6 +1318,48 @@
                 }));
                 return showDoneCol ? [...headingCols, doneOpt] : headingCols;
             })();
+
+            const getColumnInfo = c => {
+                const isDoneCol = String(c?.id || '').trim() === '__done__';
+                const kind = isDoneCol
+                    ? 'status'
+                    : (quadrantBoardMode ? 'quadrant' : (timeBoardMode ? 'time' : (headingMode ? (String(c?.kind || '').trim() || (isAllTabsView ? 'doc' : 'heading')) : 'status')));
+                const columnKey = isDoneCol
+                    ? `done:${boardMode || 'status'}`
+                    : (quadrantBoardMode
+                        ? `quadrant:${String(c?.id || '').trim()}`
+                        : (timeBoardMode
+                            ? `time:${String(c?.id || '').trim()}`
+                            : (headingMode
+                                ? (kind === 'doc'
+                                    ? `doc:${String(c?.id || '').trim()}`
+                                    : `heading:${String(c?.docId || '').trim()}:${String(c?.headingId || '__none__').trim() || '__none__'}`)
+                                : `status:${String(c?.id || '').trim()}`)));
+                return { kind, columnKey };
+            };
+            const loadingLabel = `<div class="tm-kanban-empty" role="status">${__tmT('task.loading')}</div>`;
+            if (headersOnly) {
+                // Before the document read, only titles and navigation are known.
+                // Leave counts, progress and task actions to the populated render.
+                const saved = headingMode && !isCustomBoard ? state.__tmViewSwitchWindows?.get('kanban') : null;
+                const tabs = saved?.headingTabs?.length && saved.headingScope === __tmGetViewRenderWindowContextKey('kanban')
+                    ? saved.headingTabs
+                    : (isCustomBoard ? customBoardColumns : cols).map(c => ({
+                        key: isCustomBoard ? `custom:${c.id}` : getColumnInfo(c).columnKey,
+                        label: c.name, color: c.color,
+                    }));
+                const nav = renderKanbanBoardNavHtml(tabs);
+                const columns = tabs.map(item => `
+                    <div class="tm-kanban-col" data-col-key="${esc(item.key)}" style="--tm-kanban-lane-color:${esc(item.color || 'var(--tm-primary-color)')};">
+                        <div class="tm-kanban-col-header"><div class="tm-kanban-col-title">
+                            <span class="tm-kanban-col-title-text">${esc(item.label)}</span>
+                        </div></div>
+                        <div class="tm-kanban-col-body">${loadingLabel}</div>
+                    </div>`).join('');
+                return `<div class="tm-body tm-body--kanban${isCustomBoard ? ' tm-body--custom-board tm-body--custom-board-loading' : ''}${nav ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-loading aria-busy="true" data-tm-board-group="${esc(currentGroupId)}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
+                    ${nav}<div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}">${columns || loadingLabel}</div>
+                </div>`;
+            }
 
             const tasksByStatus = new Map(cols.map(c => [String(c?.id || '').trim(), []]));
             const getColumnMembershipKey = (task) => {
@@ -2022,7 +2068,7 @@
                         !columnPatch.mountedIdsByColumn?.get(columnKey)?.has(String(task.id))).length;
                     const initialColumnRender = renderThisColumn ? renderColumnListHtml(progressiveColumnLimit)
                         : { html: '', rendered: progressiveColumnLimit, hasMore: columnTasks.length > progressiveColumnLimit };
-                    const tasksHtml = initialColumnRender.html;
+                    const tasksHtml = initialColumnRender.html || (deferCards && initialColumnRender.hasMore ? loadingLabel : '');
                     if (renderThisColumn) treeWindow.commit();
                     if (progressiveKanbanRender && initialColumnRender.hasMore) {
                         __tmRegisterKanbanProgressiveColumn(kanbanProgressiveJob, {
@@ -2032,7 +2078,7 @@
                                 const modal = modalEl instanceof Element ? modalEl : state.modal;
                                 const body = __tmGetKanbanProgressiveColumnElement(modal, columnKey)?.querySelector(':scope > .tm-kanban-col-body');
                                 if (!(body instanceof HTMLElement) || globalThis.__tmIsViewDomCommitBlocked?.(kanbanRenderMode)) return { retry: true };
-                                const nextLimit = progressiveColumnLimit + kanbanProgressiveJob.batchSize;
+                                const nextLimit = progressiveColumnLimit + nextBatchSize(columnKey);
                                 kanbanProjectedTaskById.clear();
                                 const next = renderColumnListHtml(nextLimit, true);
                                 const patch = __tmPatchKanbanProgressiveColumn(body, next.html, {
@@ -2140,24 +2186,7 @@
             }
 
             const kanbanBoardNavItems = [];
-            const columnInfo = cols.map(c => {
-                const isDoneCol = String(c?.id || '').trim() === '__done__';
-                const kind = isDoneCol
-                    ? 'status'
-                    : (quadrantBoardMode ? 'quadrant' : (timeBoardMode ? 'time' : (headingMode ? (String(c?.kind || '').trim() || (isAllTabsView ? 'doc' : 'heading')) : 'status')));
-                const columnKey = isDoneCol
-                    ? `done:${boardMode || 'status'}`
-                    : (quadrantBoardMode
-                        ? `quadrant:${String(c?.id || '').trim()}`
-                        : (timeBoardMode
-                            ? `time:${String(c?.id || '').trim()}`
-                            : (headingMode
-                                ? (kind === 'doc'
-                                    ? `doc:${String(c?.id || '').trim()}`
-                                    : `heading:${String(c?.docId || '').trim()}:${String(c?.headingId || '__none__').trim() || '__none__'}`)
-                                : `status:${String(c?.id || '').trim()}`)));
-                return { kind, columnKey };
-            });
+            const columnInfo = cols.map(getColumnInfo);
             const isInitialColumnVisible = initialWindow(columnInfo.map(col => col.columnKey));
             const colsHtml = cols.map((c, index) => {
                 const list0 = tasksByStatus.get(c.id) || [];
@@ -2800,7 +2829,7 @@
                                 }, { reason: 'kanban-scroll-progressive' });
                                 return { done: false, retry: true };
                             }
-                            const nextLimit = progressiveColumnLimit + Math.max(1, Math.round(Number(kanbanProgressiveJob.batchSize) || 10));
+                            const nextLimit = progressiveColumnLimit + nextBatchSize(columnKey);
                             kanbanProjectedTaskById.clear();
                             const nextColumnRender = renderColumnListHtml(nextLimit, true);
                             const modal = modalEl instanceof Element ? modalEl : state.modal;
@@ -2984,7 +3013,7 @@
                     ? `<span class="tm-kanban-col-collapsed-icon" aria-hidden="true">${collapsedIconInnerHtml}</span>`
                     : '';
                 const deferredColumnPlaceholder = progressiveKanbanRender && initialColumnRender.hasMore && !String(listHtml || '').trim()
-                    ? '<div class="tm-kanban-deferred" aria-hidden="true"></div>'
+                    ? (deferCards ? loadingLabel : '<div class="tm-kanban-deferred" aria-hidden="true"></div>')
                     : '';
                 return `
                     <div class="tm-kanban-col${isColumnCollapsed ? ' tm-kanban-col--collapsed' : ''}" ${dataAttrs} data-col-key="${esc(columnKey)}" style="${colStyle}" ondragover="tmKanbanDragOver(event)" ondragleave="tmKanbanDragLeave(event)" ondrop="tmKanbanDrop(event)">

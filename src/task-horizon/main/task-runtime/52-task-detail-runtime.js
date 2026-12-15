@@ -1796,7 +1796,9 @@
 
         const requestId = __tmTimeHubRequestId;
         const isCurrent = () => requestId === __tmTimeHubRequestId;
-        let task = await __tmResolveTaskForTimeHub(taskIdOrBlockId, opts.task, { source: opts.source, isCurrent });
+        // A single custom date uses this calendar without loading or changing a task schedule.
+        const singleDate = opts.singleDate;
+        let task = singleDate ? {} : await __tmResolveTaskForTimeHub(taskIdOrBlockId, opts.task, { source: opts.source, isCurrent });
         if (!isCurrent()) return null;
         const draftMode = opts.draft === true || opts.persist === false;
         if (!task && draftMode && opts.task && typeof opts.task === 'object') task = opts.task;
@@ -1842,6 +1844,7 @@
             return __tmNormalizeTaskTimeHubTitle(source.content || source.raw_content || source.markdown || '', __tmT("kernel.task"));
         };
         const readTaskDate = (field) => {
+            if (singleDate) return field === 'singleDate' ? singleDate.value : '';
             const source = task && typeof task === 'object' ? task : {};
             return normalizeDate(field === 'startDate'
                 ? (source.startDate || source.start_date || '')
@@ -1974,7 +1977,7 @@
         };
 
         const requestedField = String(opts.activeField || '').trim();
-        const initialActiveField = requestedField === 'startDate' ? 'startDate' : 'completionTime';
+        const initialActiveField = singleDate ? 'singleDate' : (requestedField === 'startDate' ? 'startDate' : 'completionTime');
         const initialMonth = parseDateKey(isCheckin() ? (__tmGetTaskCheckinCurrentDate(task) || todayKey) : (readTaskDate(initialActiveField) || readTaskDate('completionTime') || readTaskDate('startDate') || todayKey)) || new Date();
         const hubState = {
             tab: !hideSchedule && String(opts.tab || '').trim() === 'schedule' ? 'schedule' : 'date',
@@ -1986,7 +1989,7 @@
             schedulesLoading: false,
             scheduleExpanded: false,
             rangeDrag: null,
-            untilDraft: normalizeDate(getRepeatRule()?.until || ''),
+            untilDraft: hideRepeat ? '' : normalizeDate(getRepeatRule()?.until || ''),
             repeatEndMode: '',
             repeatEndCountDraft: 1,
         };
@@ -2022,7 +2025,7 @@
         let suppressNextDayClick = false;
         let busy = false;
         const popover = document.createElement('div');
-        popover.className = `tm-task-detail-inline-popover tm-task-time-hub-popover${draftMode ? ' tm-task-time-hub-popover--draft' : ''}${hideSchedule ? ' tm-task-time-hub-popover--date-only' : ''}${opts.contextDate === true ? ' tm-task-time-hub-popover--context-date' : ''}${opts.groupRange === true ? ' tm-task-time-hub-popover--group-range' : ''}`;
+        popover.className = `tm-task-detail-inline-popover tm-task-time-hub-popover${draftMode ? ' tm-task-time-hub-popover--draft' : ''}${singleDate ? ' tm-task-time-hub-popover--single-date' : ''}${hideSchedule ? ' tm-task-time-hub-popover--date-only' : ''}${opts.contextDate === true ? ' tm-task-time-hub-popover--context-date' : ''}${opts.groupRange === true ? ' tm-task-time-hub-popover--group-range' : ''}`;
         popover.setAttribute('role', 'dialog');
         popover.setAttribute('aria-label', String(opts.ariaLabel || __tmT("task.taskTimeHub")).trim() || __tmT("task.taskTimeHub"));
         let lastTriggerRect = null;
@@ -2132,15 +2135,15 @@
         const renderPreviewHtml = () => draftMode ? '' : __tmRenderTaskRepeatPreview(task, !hideRepeat && !isDateRollup());
         const renderDateCards = () => {
             if (isCheckin()) return __tmRenderTaskTimeHubCheckinDateCardHtml(task);
-            const cards = [
+            const cards = singleDate ? [['singleDate', opts.ariaLabel, singleDate.value]] : [
                 ['startDate', __tmT("calendar.start"), readTaskDate('startDate')],
                 ['completionTime', __tmT("calendar.due"), readTaskDate('completionTime')],
             ];
             return cards.map(([field, label, value]) => `
-                <div class="tm-task-time-hub__date-card ${hubState.activeField === field ? 'is-active' : ''}" role="button" tabindex="0" data-tm-time-hub-date-card="${field}">
+                <div class="tm-task-time-hub__date-card ${hubState.activeField === field ? 'is-active' : ''}" ${singleDate ? '' : `role="button" tabindex="0" data-tm-time-hub-date-card="${field}"`}>
                     <span>${esc(label)}</span>
                     <strong>${esc(__tmFormatTaskDetailShortDate(value))}</strong>
-                    ${value ? `<button type="button" class="tm-task-time-hub__date-clear" data-tm-time-hub-clear-date="${field}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clearDate", { label: label })}">${__tmTaskDetailTimeHubIcon('x', 'tm-task-time-hub__small-icon', 13)}</button>` : ''}
+                    ${value || singleDate?.allowClear ? `<button type="button" class="tm-task-time-hub__date-clear" data-tm-time-hub-clear-date="${field}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clearDate", { label: label })}">${__tmTaskDetailTimeHubIcon('x', 'tm-task-time-hub__small-icon', 13)}</button>` : ''}
                 </div>
             `).join('');
         };
@@ -2225,6 +2228,7 @@
             </div>`;
         };
         const renderSettingCards = () => {
+            if (hideRepeat && hideReminder) return '';
             const disabled = hubState.activeField === 'startDate' && !isCheckin();
             const reminderText = readReminderValue() ? (readReminderDisplayValue() || __tmT("task.reminded")) : __tmT("task.noReminder");
             const repeatText = getRepeatSummary() || __tmT("calendar.noRepeat");
@@ -2467,6 +2471,12 @@
             if (isDateRollup()) return false;
             try {
                 const key = value ? normalizeDate(value) : '';
+                if (singleDate) {
+                    if (value && (!key || !__tmIsCustomDateValue(key))) return false;
+                    singleDate.pick(key);
+                    __tmCloseStandaloneTaskTimeHub('pick', { immediate: true });
+                    return true;
+                }
                 if (!await updateDatePatch({ [field]: key }, 'task-time-hub-date')) return false;
                 render();
                 return true;
@@ -2707,7 +2717,7 @@
             if (clearBtn) {
                 try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
                 const field = String(clearBtn.getAttribute('data-tm-time-hub-clear-date') || '').trim();
-                if (field === 'startDate' || field === 'completionTime') await updateDateField(field, '');
+                if (singleDate || field === 'startDate' || field === 'completionTime') await updateDateField(field, '');
                 return;
             }
             const quickDateBtn = target.closest('[data-tm-time-hub-quick-date]');
@@ -2931,7 +2941,7 @@
             input.value = String(getHubMonthDate().getFullYear());
         });
         on(popover, 'pointerdown', (ev) => {
-            if (hubState.editor === 'end' || isCheckin() || isDateRollup()) return;
+            if (singleDate || hubState.editor === 'end' || isCheckin() || isDateRollup()) return;
             const target = ev.target instanceof Element ? ev.target : null;
             const dayBtn = target?.closest?.('[data-tm-time-hub-date]');
             if (!(dayBtn instanceof HTMLElement)) return;
@@ -3036,6 +3046,7 @@
             position();
             positionEditorPanel();
         }, { capture: true });
+        if (singleDate) return popover;
         const unbindDateMode = __tmBindTaskDateModeUpdates(popover, () => task, updated => {
             task = updated;
             if (isDateRollup()) hubState.rangeDrag = null;
@@ -3047,6 +3058,20 @@
         });
         return popover;
     }
+
+    // null cancels, an empty string explicitly clears the value (also for mixed selections).
+    window.tmPickCustomDate = function(anchor, name, currentValue, options = {}) {
+        const value = __tmIsCustomDateValue(currentValue) ? String(currentValue || '').trim() : '';
+        return new Promise((resolve, reject) => {
+            __tmOpenStandaloneTaskTimeHub('', anchor, {
+                draft: true, hideReminder: true, hideRepeat: true,
+                ariaLabel: name || __tmT("calendar.date"),
+                singleDate: { value, allowClear: options.batch || !!currentValue, pick: resolve },
+                isAnchorInteraction: options.isAnchorInteraction,
+                onClose: () => resolve(null),
+            }).then(popover => { if (!popover) resolve(null); }, reject);
+        });
+    };
 
     window.tmOpenTaskTimeHub = async function(taskIdOrBlockId, anchorOrEvent = null, options = {}) {
         return await __tmOpenStandaloneTaskTimeHub(taskIdOrBlockId, anchorOrEvent, options);
@@ -3714,7 +3739,7 @@
                             <div class="tm-task-detail-custom-field">
                                 <span class="tm-task-detail-custom-field-label">${esc(String(field?.name || fieldId).trim() || fieldId)}</span>
                                 <button type="button" class="tm-task-detail-custom-field-btn" data-tm-custom-field-anchor data-tm-detail-custom-field="${esc(fieldId)}">
-                                    <span class="tm-task-detail-custom-field-value">${__tmBuildCustomFieldDisplayHtml(field, __tmGetTaskCustomFieldValue(task, fieldId), { emptyText: __tmT("common.notSet"), maxTags: String(field?.type || '').trim() === 'multi' ? 3 : 1 })}</span>
+                                    <span class="tm-task-detail-custom-field-value${field.type === 'date' ? ' tm-custom-date-button' : ''}">${__tmBuildCustomFieldDisplayHtml(field, __tmGetTaskCustomFieldValue(task, fieldId), { compactDate: true, emptyText: __tmT("common.notSet"), maxTags: String(field?.type || '').trim() === 'multi' ? 3 : 1 })}</span>
                                 </button>
                             </div>
                         `;
@@ -10988,6 +11013,7 @@ return true;
                 const valueWrap = panel.querySelector(`[data-tm-detail-custom-field="${fid}"] .tm-task-detail-custom-field-value`);
                 if (valueWrap instanceof HTMLElement) {
                     valueWrap.innerHTML = __tmBuildCustomFieldDisplayHtml(field, __tmGetTaskCustomFieldValue(task, fid), {
+                        compactDate: true,
                         emptyText: __tmT("common.notSet"),
                         maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
                     });

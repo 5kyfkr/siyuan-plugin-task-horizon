@@ -176,6 +176,8 @@ assert.match(source, /const savedFilter = __tmSummaryLoadSavedFilter\(\);[\s\S]*
 assert.match(source, /__tmSummaryRefreshDocOptions\(root, ctx\);[\s\S]*__tmSummaryApplySavedFilter\(root, savedFilter, \{ includeDoc: true \}\)/, 'the saved document must restore after its option list is available');
 assert.match(source, /root\.addEventListener\('change'[\s\S]*__tmSummarySaveFilter\(filter\)/, 'every summary filter change must save the latest state');
 assert.match(source, /control\.tagName === 'SELECT'[\s\S]*control\.value = exists \? next : fallback/, 'deleted groups, documents, or options must fall back to a valid filter value');
+const dateSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/10-stores-rules-and-cache.js'), 'utf8');
+const dateValidator = dateSource.slice(dateSource.indexOf('function __tmIsCustomDateValue('), dateSource.indexOf('function __tmNormalizeCustomFieldDef('));
 const savedFilterNormalizerSource = segment('function __tmSummaryNormalizeOptionIds', 'function __tmSummaryLoadSavedFilter');
 const savedFilterContext = {
     __tmNormalizeDateOnly(value) {
@@ -184,6 +186,7 @@ const savedFilterContext = {
     },
 };
 vm.createContext(savedFilterContext);
+vm.runInContext(dateValidator, savedFilterContext);
 vm.runInContext(`${savedFilterNormalizerSource}\nthis.normalizeSavedFilter = __tmSummaryNormalizeSavedFilter;`, savedFilterContext);
 assert.deepEqual(
     JSON.parse(JSON.stringify(savedFilterContext.normalizeSavedFilter({
@@ -445,6 +448,18 @@ const customFieldContext = {
     customFieldDefs: collectorCustomFieldDefs,
     summaryTasks: customFieldTasks,
 };
+vm.runInContext(dateValidator, collectorContext);
+collectorCustomFieldDefs.push({ id: 'delivery', name: 'Delivery', type: 'date', options: [], docIds: ['doc'] });
+customFieldTasks[0].customFieldValues.delivery = '2026-12-15';
+customFieldTasks[1].customFieldValues.delivery = '2026-12-20';
+const dateFilter = { ...summaryFilter, start: '', end: '', statusIds: ['__all__'], fields: { customFieldIds: ['delivery'] },
+    customFieldFilters: { delivery: { from: '2026-12-15', to: '2026-12-20', includeEmpty: false } } };
+assert.deepEqual(JSON.parse(JSON.stringify(savedFilterContext.normalizeSavedFilter(dateFilter).customFieldFilters)), dateFilter.customFieldFilters);
+const dateSelection = collectorContext.collectTasks(customFieldContext, dateFilter);
+assert.deepEqual(Array.from(dateSelection, task => task.id).sort(), ['custom-a', 'custom-b']);
+assert.deepEqual(Array.from(collectorContext.collectTasks(customFieldContext, {
+    ...dateFilter, customFieldFilters: { delivery: { includeEmpty: true } },
+}), task => task.id), ['custom-c']);
 const multiStatusAndCustomFieldTasks = collectorContext.collectTasks(customFieldContext, {
     ...summaryFilter,
     start: '', end: '',
@@ -516,6 +531,9 @@ const markdownContext = {
 };
 vm.createContext(markdownContext);
 vm.runInContext(`${segment('function __tmSummaryDateFmt', 'function __tmSummaryFormatChinaDateTime')}\n${markdownSource}\nthis.generateMarkdown = __tmSummaryGenerateMarkdown;`, markdownContext);
+const dateMarkdown = markdownContext.generateMarkdown(dateSelection, dateFilter, customFieldContext);
+assert.match(dateMarkdown, /Delivery:2026-12-15/);
+assert.match(dateMarkdown, /Delivery: 2026-12-15 ~ 2026-12-20/);
 const markdownTasks = [
     { content: '未完成任务', done: false, startDate: '2026-10-28', dueDate: '2026-11-05', completionDate: '', dateKey: '2026-11-05', docName: '文档', priority: 'none', level: 0, remark: '先处理合同\n再发给客户', schedules: [
         { id: 'same-name', title: '未完成任务', startMs: +new Date(2026, 10, 2, 9), endMs: +new Date(2026, 10, 2, 10), allDay: false },

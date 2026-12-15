@@ -4217,6 +4217,13 @@
             const values = Array.isArray(value) ? value : String(value == null ? '' : value).split(',');
             return uniqueStrings(values.map(findName)).join(', ');
         }
+        if (type === 'date') {
+            const raw = text(value);
+            if ((value != null && typeof value !== 'string') || (raw && !isStrictDateKey(raw))) {
+                throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("kernel.hasAnInvalidDateFormat", { field: field.label || field.id }));
+            }
+            return raw;
+        }
         if (type === 'text') return text(value);
         return findName(value);
     }
@@ -4283,7 +4290,9 @@
         const year = Number(matched[1]);
         const month = Number(matched[2]);
         const day = Number(matched[3]);
-        const date = new Date(Date.UTC(year, month - 1, day));
+        if (!year) return false;
+        const date = new Date(0);
+        date.setUTCFullYear(year, month - 1, day);
         return date.getUTCFullYear() === year
             && date.getUTCMonth() === month - 1
             && date.getUTCDate() === day;
@@ -5522,7 +5531,8 @@
             if (!allowed.has(key) && !attachmentSlot) {
                 throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("kernel.unsupportedTaskAttribute", { value1: key || '(empty)' }));
             }
-            out[key] = String(value == null ? '' : value);
+            const field = registry.fields.find((field) => field.custom && field.attr === key && field.type === 'date');
+            out[key] = field ? normalizeCustomValue(field, value) : String(value == null ? '' : value);
         });
         return out;
     }

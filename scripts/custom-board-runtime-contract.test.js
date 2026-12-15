@@ -896,15 +896,15 @@ context.SettingsStore.data.customBoardSets = [];
         'combination-board partial refreshes must reuse unchanged live cards');
     assert.match(viewSwitchSource, /state\.viewMode = next;[\s\S]*?customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection\(\) === true;[\s\S]*?if \(!customBoardProjectionRestored\)\s*\{[\s\S]*?__tmBuildCustomBoardProjectionShell\(\)/,
         'combination-board projections must restore synchronously before the target view is rendered');
-    assert.match(viewSwitchSource, /if \(next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'/,
+    assert.match(viewSwitchSource, /const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'/,
         're-entering a cached combination board must not call the general document loader');
     assert.match(runtimeSource,
         /async function __tmReloadCustomBoardTasks\(\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-change'[\s\S]*?retryEmptyDocScope: true/,
         'first opening an uncached board set must retry a transient empty document scope');
     assert.match(viewSwitchSource,
-        /if \(next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'[\s\S]*?retryEmptyDocScope: true/,
+        /const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'[\s\S]*?retryEmptyDocScope: loadCustomBoard/,
         'entering a combination board must recover from a transient empty document scope');
-    assert.match(viewSwitchSource, /else if \(prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored\)[\s\S]*?loadSelectedDocuments\(\{ source: 'custom-board-view-switch'/,
+    assert.match(viewSwitchSource, /const loadRegularView = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{\s*source: 'custom-board-view-switch'/,
         'leaving combination boards must load documents only when the existing memory scope cannot restore the regular view');
     assert.doesNotMatch(runtimeSource, /CUSTOM_BOARD_PROJECTION_CACHE_TTL/,
         'combination-board caches must not expire on a timer while their documents are unchanged');

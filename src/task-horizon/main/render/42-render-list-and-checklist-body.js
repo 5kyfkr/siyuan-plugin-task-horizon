@@ -32,6 +32,13 @@
         return __tmRenderListBodyHtml();
     }
 
+    function __tmBuildChecklistCustomFieldHtml(field, value) {
+        return __tmBuildCustomFieldDisplayHtml(field, value, {
+            allowEmpty: false, withFieldName: true, compactDate: true, plainDate: true,
+            maxTags: field.type === 'multi' ? 2 : 1,
+        });
+    }
+
     function __tmBuildRenderSceneChecklistBodyHtml(options = {}) {
         const titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
@@ -389,10 +396,7 @@
                 compactCustomFieldDefs.forEach((field) => {
                     const fieldId = String(field?.id || '').trim();
                     if (!fieldId || !__tmIsCustomFieldApplicableToTask(field, task)) return;
-                    const fieldHtml = __tmBuildCustomFieldDisplayHtml(field, __tmGetTaskCustomFieldValue(task, fieldId), {
-                        allowEmpty: false,
-                        maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
-                    });
+                    const fieldHtml = __tmBuildChecklistCustomFieldHtml(field, __tmGetTaskCustomFieldValue(task, fieldId));
                     if (!fieldHtml) return;
                     compactMetaParts.set(`customField:${fieldId}`, `<span class="tm-checklist-meta-compact-custom-field" data-tm-checklist-compact-field="customField:${esc(fieldId)}" data-tm-custom-field-cell="${esc(fieldId)}" title="${esc(String(field?.name || fieldId).trim() || fieldId)}">${fieldHtml}</span>`);
                 });

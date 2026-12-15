@@ -7091,6 +7091,17 @@ return Number(state.contextInteractionQuietUntil || 0);
             if (targetIds.length < count) hint(__tmT("task.skippedCheckInTasksAdjustTheCheckInDates"), 'info');
             if (!targetIds.length) return { successCount: 0, failureCount: 0, failures: [] };
         }
+        if (options.customField) {
+            targetIds = targetIds.filter((id) => {
+                const task = globalThis.__tmTaskBoundary?.getTask?.(id);
+                return task && !task.readOnly && !task.__tmGhost && !task.__tmGlobalFrozen && !task.__tmGlobalCollectionOverlay
+                    && __tmIsCustomFieldApplicableToTask(options.customField, task);
+            });
+            if (!targetIds.length) {
+                hint(__tmT("task.nothingToBatchUpdate"), 'warning');
+                return { successCount: 0, failureCount: 0, failures: [] };
+            }
+        }
         const result = await __tmMutationEngine.requestTaskPatchBatch(targetIds, nextPatch, {
             source: String(options?.source || 'batch-attr').trim() || 'batch-attr',
             label: String(options?.actionLabel || __tmT("task.batchUpdate")).trim() || __tmT("task.batchUpdate"),
@@ -7577,15 +7588,15 @@ return Number(state.contextInteractionQuietUntil || 0);
         });
     }
 
-    async function __tmBatchSetCustomField() {
+    async function __tmBatchSetCustomField(anchorEl) {
         state.multiBulkEditFieldKey = 'customField';
         try {
             const fieldDefs = __tmGetCustomFieldDefs()
-                .filter((field) => Array.isArray(field?.options) && field.options.length > 0);
+                .filter((field) => field.enabled !== false && (field.type === 'date' || (Array.isArray(field.options) && field.options.length > 0)));
             const fieldOptions = fieldDefs
                 .map((field) => ({
                     value: String(field?.id || '').trim(),
-                    label: `${String(field?.name || field?.id || '').trim() || __tmT("task.untitledfield")}（${String(field?.type || '').trim() === 'multi' ? __tmT("task.multiSelect") : __tmT("task.singleSelect")}）`,
+                    label: `${String(field?.name || field?.id || '').trim() || __tmT("task.untitledfield")}（${field.type === 'date' ? __tmT("calendar.date") : field.type === 'multi' ? __tmT("task.multiSelect") : __tmT("task.singleSelect")}）`,
                 }))
                 .filter((item) => item.value);
             if (!fieldOptions.length) {
@@ -7599,18 +7610,18 @@ return Number(state.contextInteractionQuietUntil || 0);
                 hint(__tmT("task.matchingCustomColumnNotFound"), 'warning');
                 return;
             }
-            let normalizedValue;
-            const optionRuntime = __tmBuildCustomFieldOptionRuntime(field);
-            const isActiveOptionId = (optionId) => optionRuntime.optionById.has(String(optionId || '').trim())
-                && optionRuntime.effectiveArchivedById.get(String(optionId || '').trim()) !== true;
-            const raw = await __tmShowCustomFieldValuePrompt(field);
+            const raw = field.type === 'date'
+                ? await window.tmPickCustomDate(anchorEl, field.name, '', { batch: true })
+                : await __tmShowCustomFieldValuePrompt(field);
             if (raw === null) return;
-            if (String(field?.type || '').trim() === 'multi') {
-                normalizedValue = __tmNormalizeCustomFieldValue(field, raw).filter(isActiveOptionId);
-            } else {
-                normalizedValue = __tmNormalizeCustomFieldValue(field, raw);
+            let normalizedValue = __tmNormalizeCustomFieldValue(field, raw);
+            if (field.type === 'multi') {
+                const runtime = __tmBuildCustomFieldOptionRuntime(field);
+                const isActiveOptionId = (id) => runtime.optionById.has(id) && runtime.effectiveArchivedById.get(id) !== true;
+                normalizedValue = normalizedValue.filter(isActiveOptionId);
             }
             await __tmApplyBatchAttrPatch({ customFieldValues: { [String(fieldId || '').trim()]: normalizedValue } }, {
+                customField: field,
                 actionLabel: __tmT("task.batchSet2", { value1: String(field?.name || fieldId).trim() })
             });
         } finally {
@@ -7674,8 +7685,8 @@ return Number(state.contextInteractionQuietUntil || 0);
         await __tmBatchSetDoneStatus();
     };
 
-    window.tmMultiSelectBatchSetCustomField = async function() {
-        await __tmBatchSetCustomField();
+    window.tmMultiSelectBatchSetCustomField = async function(anchorEl) {
+        await __tmBatchSetCustomField(anchorEl);
     };
 
     window.tmMultiSelectBatchDelete = async function() {
@@ -7740,7 +7751,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             separator.className = 'tm-multi-bulkbar__menu-separator';
             menu.appendChild(separator);
         }
-        menu.appendChild(__tmBuildMultiSelectMenuItem(__tmT("task.customColumn"), 'chart-column', () => window.tmMultiSelectBatchSetCustomField?.()));
+        menu.appendChild(__tmBuildMultiSelectMenuItem(__tmT("task.customColumn"), 'chart-column', () => window.tmMultiSelectBatchSetCustomField?.(anchor)));
         {
             const separator = document.createElement('div');
             separator.className = 'tm-multi-bulkbar__menu-separator';
@@ -8799,7 +8810,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         const conditionText = rule.conditions.length > 0
             ? rule.conditions.map(c => {
                 const field = RuleManager.getFieldInfo(c.field);
-                const operatorLabel = (RuleManager.getOperators(field?.type || 'text').find(op => op.value === c.operator)?.label || c.operator);
+                const operatorLabel = (RuleManager.getOperators(field?.type || 'text', field?.dateOnly).find(op => op.value === c.operator)?.label || c.operator);
                 const isDateRangeField = field?.type === 'datetime' || field?.type === 'daterange';
                 const noValueOperators = new Set(['is_empty', 'is_not_empty']);
                 let valueDisplay = c.value;
@@ -8978,7 +8989,7 @@ return Number(state.contextInteractionQuietUntil || 0);
 
         return conditions.map((condition, index) => {
             const field = availableFields.find(f => f.value === condition.field) || RuleManager.getFieldInfo(condition.field);
-            const operators = RuleManager.getOperators(field?.type || 'text');
+            const operators = RuleManager.getOperators(field?.type || 'text', field?.dateOnly);
             const join = String(condition?.join || 'and').toLowerCase() === 'or' ? 'or' : 'and';
             // 第 0 行显示"当"作为左到右求值的种子，后续行用 [且/或] 连接到累计结果。
             const joinSlot = index === 0
@@ -10641,7 +10652,7 @@ return Number(state.contextInteractionQuietUntil || 0);
 
         const availableFields = RuleManager.getAvailableFields();
         const firstField = availableFields[0];
-        const operators = RuleManager.getOperators(firstField.type);
+        const operators = RuleManager.getOperators(firstField.type, firstField.dateOnly);
 
         state.editingRule.conditions.push({
             field: firstField.value,
@@ -10659,7 +10670,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             condition.field = field;
             // 重置操作符和值为新字段的默认值
             const fieldInfo = RuleManager.getFieldInfo(field);
-            const operators = RuleManager.getOperators(fieldInfo?.type || 'text');
+            const operators = RuleManager.getOperators(fieldInfo?.type || 'text', fieldInfo?.dateOnly);
             condition.operator = operators[0].value;
             condition.value = condition.operator === 'range_contains_relative_days'
                 ? { fromDays: 1, toDays: 7 }

@@ -6245,7 +6245,7 @@
             { id: 'content', name: '标题' },
             { id: 'remark', name: '备注' },
             ...__tmGetCustomFieldDefs()
-                .filter((field) => field.enabled !== false && field.type === 'text')
+                .filter((field) => field.enabled !== false && ['text', 'date'].includes(field.type))
                 .map((field) => ({ id: `customField:${field.id}`, name: field.name || __tmT("task.textColumns") })),
         ];
     }
@@ -6882,6 +6882,24 @@
         return { directIds, rollupIds };
     }
 
+    function __tmNormalizeCustomFieldType(value) {
+        const type = String(value || '').trim();
+        return ['multi', 'text', 'date'].includes(type) ? type : 'single';
+    }
+
+    function __tmIsCustomOptionType(type) {
+        return type === 'single' || type === 'multi';
+    }
+
+    function __tmIsCustomDateValue(value) {
+        if (value != null && typeof value !== 'string') return false;
+        const raw = String(value ?? '').trim();
+        if (!raw) return true;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || raw.startsWith('0000-')) return false;
+        const date = new Date(`${raw}T00:00:00Z`);
+        return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === raw;
+    }
+
     function __tmNormalizeCustomFieldDef(field, index = 0, seenIds = null, seenAttrKeys = null) {
         const source = (field && typeof field === 'object') ? field : {};
         const name = String(source.name || source.label || '').trim() || __tmT("quickbar.customColumn", { value1: index + 1 });
@@ -6902,12 +6920,9 @@
             attrDedupe += 1;
         }
         seenAttrs.add(attrKey);
-        const rawType = String(source.type || '').trim();
-        const type = rawType === 'multi'
-            ? 'multi'
-            : (rawType === 'text' ? 'text' : 'single');
+        const type = __tmNormalizeCustomFieldType(source.type);
         const optionSeen = new Set();
-        const options = __tmFlattenCustomFieldOptionTree((Array.isArray(source.options) ? source.options : [])
+        const options = __tmFlattenCustomFieldOptionTree((type !== 'date' && Array.isArray(source.options) ? source.options : [])
             .map((item, optionIndex) => __tmNormalizeCustomFieldOption(item, optionIndex, optionSeen))
             .filter(Boolean));
         return {
@@ -7376,7 +7391,7 @@
             if (!fid) return;
             if (Object.prototype.hasOwnProperty.call(rawValues, fid)) return;
             const field = customFieldDefMap.get(fid);
-            if (!field) return;
+            if (!field || (field.type === 'date' && !__tmIsCustomDateValue(fieldValue))) return;
             const normalized = __tmNormalizeCustomFieldValue(field, fieldValue);
             const serialized = __tmSerializeCustomFieldValue(field, normalized);
             const currentRaw = Object.prototype.hasOwnProperty.call(rawValues, fid) ? String(rawValues[fid] ?? '') : '';
@@ -7563,10 +7578,7 @@
 
     function __tmNormalizeCustomFieldValue(field, rawValue) {
         const def = (field && typeof field === 'object') ? field : {};
-        const rawType = String(def.type || '').trim();
-        const type = rawType === 'multi'
-            ? 'multi'
-            : (rawType === 'text' ? 'text' : 'single');
+        const type = String(def.type || '').trim();
         if (type === 'multi') {
             let list = [];
             if (Array.isArray(rawValue)) {
@@ -7594,7 +7606,7 @@
             });
             return out;
         }
-        if (type === 'text') {
+        if (type === 'text' || type === 'date') {
             return String(rawValue ?? '').trim();
         }
         const rawToken = String(rawValue ?? '').trim();
@@ -7605,10 +7617,7 @@
 
     function __tmSerializeCustomFieldValue(field, value) {
         const def = (field && typeof field === 'object') ? field : {};
-        const rawType = String(def.type || '').trim();
-        const type = rawType === 'multi'
-            ? 'multi'
-            : (rawType === 'text' ? 'text' : 'single');
+        const type = String(def.type || '').trim();
         if (type === 'multi') {
             const list = __tmNormalizeCustomFieldValue(def, value);
             if (!list.length) return '';
@@ -7622,7 +7631,7 @@
                 .filter(Boolean)
                 .join(', ');
         }
-        if (type === 'text') {
+        if (type === 'text' || type === 'date') {
             return String(value ?? '').trim();
         }
         const token = String(__tmNormalizeCustomFieldValue(def, value) || '').trim();
@@ -7896,14 +7905,17 @@
         const def = (field && typeof field === 'object') ? field : {};
         const type = String(def.type || '').trim();
         const opts = (options && typeof options === 'object') ? options : {};
-        if (type === 'text') {
+        if (type === 'text' || type === 'date') {
             const text = String(__tmNormalizeCustomFieldValue(def, rawValue) || '').trim();
-            if (!text) {
-                if (opts.allowEmpty === false) return '';
-                const emptyText = String(opts.emptyText || '').trim() || __tmT("common.notSet");
-                return `<span class="tm-task-remark-text" style="color:var(--tm-secondary-text);">${esc(emptyText)}</span>`;
+            if (!text && opts.allowEmpty === false) return '';
+            const emptyText = String(opts.emptyText || '').trim() || __tmT("common.notSet");
+            let label = text || emptyText;
+            if (type === 'date' && text) {
+                if (opts.compactDate && __tmIsCustomDateValue(text)) label = __tmFormatTaskCardDateValueFromValue(text);
+                if (opts.withFieldName && def.name) label = `${def.name}: ${label}`;
+                if (opts.plainDate) return esc(label);
             }
-            return `<span class="tm-task-remark-text">${esc(text)}</span>`;
+            return `<span class="tm-task-remark-text"${text ? '' : ' style="color:var(--tm-secondary-text);"'}>${esc(label)}</span>`;
         }
         return __tmBuildCustomFieldTagsHtml(def, rawValue, opts);
     }
@@ -9253,6 +9265,9 @@
                 const fid = String(fieldId || '').trim();
                 const fieldValue = sourceValues[fid];
                 if (!fid || !__tmHasSubtaskInheritedValue(fieldValue)) return;
+                const field = __tmGetCustomFieldDefMap().get(fid);
+                if (!field || !__tmIsCustomFieldApplicableToTask(field, task)) return;
+                if (field.type === 'date' && !__tmIsCustomDateValue(fieldValue)) return;
                 values[fid] = fieldValue;
             });
             if (Object.keys(values).length) patch.customFieldValues = values;
@@ -13045,12 +13060,13 @@
                 const fieldId = String(field?.id || '').trim();
                 if (!fieldId) return null;
                 const customFieldType = String(field?.type || '').trim();
-                if (customFieldType === 'text') {
+                if (customFieldType === 'text' || customFieldType === 'date') {
                     return {
                         value: __tmBuildCustomFieldColumnKey(fieldId),
                         label: __tmT("task.customColumn2", { value1: String(field?.name || fieldId).trim() || fieldId }),
-                        type: 'text',
+                        type: customFieldType === 'date' ? 'datetime' : 'text',
                         customFieldId: fieldId,
+                        ...(customFieldType === 'date' ? { dateOnly: true } : {}),
                     };
                 }
                 const optionRuntime = typeof __tmBuildCustomFieldOptionRuntime === 'function'
@@ -13234,8 +13250,9 @@
             const memoKey = `__time__:${key}`;
             if (taskMemo && taskMemo.has(memoKey)) return taskMemo.get(memoKey);
             const rawValue = this.getTaskFieldValue(task, fieldInfo || fieldValue, opts);
-            const parsed = rawValue ? __tmParseTimeToTs(rawValue) : 0;
-            const timeValue = Number.isFinite(parsed) ? parsed : 0;
+            const timeValue = fieldInfo?.dateOnly
+                ? this.parseCustomDate(rawValue)
+                : (rawValue ? __tmParseTimeToTs(rawValue) || 0 : 0);
             if (taskMemo) taskMemo.set(memoKey, timeValue);
             return timeValue;
         },
@@ -13262,6 +13279,10 @@
             };
         },
 
+        parseCustomDate(value) {
+            return value && __tmIsCustomDateValue(value) ? this.parseDateOnlyDayStart(value) : null;
+        },
+
         parseDateOnlyDayStart(value, offsetDays = 0) {
             const text = String(value || '').trim();
             const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
@@ -13270,11 +13291,14 @@
             const year = Number(match[1]);
             const month = Number(match[2]) - 1;
             const date = Number(match[3]);
-            const dayStart = new Date(year, month, date);
+            const dayStart = new Date(0);
+            dayStart.setFullYear(year, month, date);
+            dayStart.setHours(0, 0, 0, 0);
             if (dayStart.getFullYear() !== year || dayStart.getMonth() !== month || dayStart.getDate() !== date) {
                 return null;
             }
-            return new Date(year, month, date + offsetDays).getTime();
+            dayStart.setDate(date + offsetDays);
+            return dayStart.getTime();
         },
 
         buildDateRangeRuntime(value) {
@@ -13347,11 +13371,11 @@
             const nowDate = opts.nowDate instanceof Date ? opts.nowDate : new Date();
             const timeRuntime = (() => {
                 if (!isTimeField) return null;
+                // Imported conditions must respect the same single-day operators as the rule editor.
+                if (fieldInfo?.dateOnly && !this.getOperators('datetime', true).some(item => item.value === operator)) return null;
                 switch (operator) {
-                    case 'range_today': {
-                        const startTs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-                        return { startTs, endTs: startTs + 24 * 60 * 60 * 1000 };
-                    }
+                    case 'range_today':
+                        return this.buildLocalDayRangeRuntime(nowDate, 0, 0);
                     case 'range_tomorrow':
                         return this.buildLocalDayRangeRuntime(nowDate, 1, 1);
                     case 'range_day_after_tomorrow':
@@ -13370,7 +13394,7 @@
                     case 'on_or_before_today':
                     case 'on_or_after_today': {
                         const todayStartTs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-                        return { todayStartTs, tomorrowStartTs: todayStartTs + 24 * 60 * 60 * 1000 };
+                        return { todayStartTs, tomorrowStartTs: new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1).getTime() };
                     }
                     case 'range_week': {
                         const configuredFirstDay = Number(SettingsStore.data.calendarFirstDay ?? 1);
@@ -13394,7 +13418,7 @@
                         const days = Number.isFinite(rawDays) ? Math.max(0, Math.floor(rawDays)) : 0;
                         const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
                         const startTs = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - days).getTime();
-                        const endTs = todayStart.getTime() + 24 * 60 * 60 * 1000;
+                        const endTs = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() + 1).getTime();
                         return { startTs, endTs };
                     }
                     case 'range_next_days': {
@@ -13539,7 +13563,7 @@
         },
 
         // 获取可用操作符
-        getOperators(fieldType) {
+        getOperators(fieldType, dateOnly = false) {
             const baseOperators = [
                 { value: '=', label: __tmT("task.equals") },
                 { value: '!=', label: __tmT("task.notEquals") },
@@ -13585,7 +13609,10 @@
                 case 'number':
                     return [...baseOperators, ...numberOperators];
                 case 'datetime':
-                    return [...baseOperators, ...datetimeOperators];
+                    return dateOnly
+                        ? [...baseOperators.filter(({ value }) => ['=', '!=', 'is_empty', 'is_not_empty'].includes(value)),
+                            ...datetimeOperators.filter(({ value }) => value !== 'range_overlap_today' && value !== 'overdue')]
+                        : [...baseOperators, ...datetimeOperators];
                 case 'daterange':
                     return [{ value: 'range_contains_relative_days', label: __tmT("task.containsRelativeRange") }];
                 case 'boolean':
@@ -13667,6 +13694,7 @@
                 ? condition
                 : this.buildConditionRuntime(condition, opts);
             const { field, operator, value, fieldInfo, isSelectField } = runtime;
+            if (fieldInfo?.dateOnly && !runtime.timeRuntime && !['is_empty', 'is_not_empty'].includes(operator)) return false;
             if (operator === 'range_contains_relative_days') {
                 return this.taskDateRangeContainsRelative(task, runtime, opts);
             }
@@ -13705,7 +13733,8 @@
                     isEmpty = taskSelectValues.length === 0
                         || taskSelectValues.every((item) => runtime.emptyTokens.has(String(item ?? '').trim()));
                 } else if (runtime.isTimeField) {
-                    isEmpty = this.getTaskTimeValue(task, fieldInfo || field, opts) === 0;
+                    const time = this.getTaskTimeValue(task, fieldInfo || field, opts);
+                    isEmpty = fieldInfo?.dateOnly ? time === null : time === 0;
                 } else {
                     // customStatus falls back to the default status for normal
                     // comparisons; emptiness must inspect the explicit value.
@@ -13879,7 +13908,7 @@
                 if (!completionTs) return startIsToday;
                 return startTs < tomorrowStartTs && completionTs >= todayStartTs;
             }
-            if (!taskTs) return operator === '!='; // 空时间处理
+            if (runtime.fieldInfo?.dateOnly ? taskTs === null : !taskTs) return operator === '!='; // 空时间处理
 
             switch(operator) {
                 case 'overdue': {
@@ -14056,7 +14085,7 @@
                     if (field === 'docSeq') return 'docSeq';
                     if (field === 'customStatus') return 'customStatus';
                     if (fieldInfo?.customFieldId && fieldInfo?.type === 'text') return 'customText';
-                    if (fieldInfo?.customFieldId) return 'customSelect';
+                    if (fieldInfo?.customFieldId && fieldInfo.type === 'select') return 'customSelect';
                     if (this.isTimeField(fieldInfo || field)) return 'time';
                     return 'default';
                 })();
@@ -14065,7 +14094,7 @@
                     fieldInfo,
                     kind,
                     useEffectiveCompletionTime: field === 'completionTime' && __tmShouldUseBestSubtaskTimeForSort(field),
-                    optionOrderMap: fieldInfo?.customFieldId
+                    optionOrderMap: kind === 'customSelect'
                         ? new Map((Array.isArray(fieldInfo?.options) ? fieldInfo.options : []).map((value, index) => [String(value || '').trim(), index]).filter(([value]) => !!value))
                         : null,
                     optionLabelMap: (fieldInfo?.optionLabels && typeof fieldInfo.optionLabels === 'object') ? fieldInfo.optionLabels : null,
@@ -14138,9 +14167,12 @@
                         if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
                             return { has: true, ts: raw };
                         }
-                        const hasValue = !!raw;
-                        const ts = hasValue ? __tmParseTimeToTs(raw) : 0;
-                        return { has: hasValue, ts: Number.isFinite(ts) ? ts : 0 };
+                        if (ctx.fieldInfo?.dateOnly) {
+                            const ts = this.parseCustomDate(raw);
+                            return { has: ts !== null, ts };
+                        }
+                        const ts = raw ? __tmParseTimeToTs(raw) : 0;
+                        return { has: !!raw, ts: Number.isFinite(ts) ? ts : 0 };
                     }
                     default:
                         return raw;
@@ -14278,7 +14310,7 @@
                 const valB = indexB === -1 ? 9999 : indexB;
                 return valA - valB;
             }
-            if (info?.customFieldId) {
+            if (info?.customFieldId && info.type === 'select') {
                 const valuesA = this.normalizeSelectFieldValues(info, a);
                 const valuesB = this.normalizeSelectFieldValues(info, b);
                 if (!valuesA.length && !valuesB.length) return 0;

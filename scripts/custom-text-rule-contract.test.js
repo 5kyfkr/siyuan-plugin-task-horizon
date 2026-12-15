@@ -10,15 +10,16 @@ const source = fs.readFileSync(
     'utf8',
 );
 
-function sliceSource(startMarker, endMarker) {
-    const start = source.indexOf(startMarker);
+function sliceSource(startMarker, endMarker, sourceText = source) {
+    const start = sourceText.indexOf(startMarker);
     assert.ok(start >= 0, `missing source marker: ${startMarker}`);
-    const end = source.indexOf(endMarker, start);
+    const end = sourceText.indexOf(endMarker, start);
     assert.ok(end > start, `missing source marker: ${endMarker}`);
-    return source.slice(start, end);
+    return sourceText.slice(start, end);
 }
 
 const customFieldDefs = [
+    { id: 'delivery', name: 'Delivery', type: 'date', options: [] },
     { id: 'notes', name: '说明', type: 'text', options: [] },
     {
         id: 'stage',
@@ -75,12 +76,14 @@ const context = vm.createContext({
     __tmGetTaskEffectiveCompletionTimeSortValue: () => 0,
     __tmEnsureTaskPriorityScore: (task) => Number(task?.priorityScore || 0),
     __tmParseDurationMinutes: (value) => Number(value) || 0,
-    __tmParseTimeToTs: (value) => Date.parse(value) || 0,
     __tmIsTaskDoneEffective: (task) => task?.done === true,
     __tmIsTaskCanceled: (task) => task?.taskMarker === '-',
     __tmCompareTasksByDocFlow: (a, b) => Number(a?.resolvedFlowRank) - Number(b?.resolvedFlowRank),
 });
 
+const model = fs.readFileSync(path.join(__dirname, '../src/task-horizon/main/task-runtime/50-task-model-and-repeat-utils.js'), 'utf8');
+vm.runInContext(sliceSource('function __tmParseTimeToTs(', 'function __tmShouldUseBestSubtaskTimeForSort(', model), context);
+vm.runInContext(sliceSource('function __tmIsCustomDateValue(', 'function __tmNormalizeCustomFieldDef('), context);
 const ruleManagerSource = sliceSource(
     'const RuleManager = {',
     '    const __tmTasksQueryCache',
@@ -217,6 +220,39 @@ const sortIds = (sourceTasks, field, order) => Array.from(
     }),
     (task) => task.id,
 );
+const delivery = 'customField:delivery';
+const deliveries = [
+    { id: 'A', startDate: '2026-12-22', customFieldValues: { delivery: '2026-12-15' } },
+    { id: 'B', startDate: '2026-12-10', completionTime: '2026-12-21', customFieldValues: { delivery: '2026-12-20' } },
+    { id: 'C', customFieldValues: {} },
+];
+const matchDate = (operator, value = '', rows = deliveries, nowDate = new Date(2026, 11, 15, 12)) => Array.from(
+    RuleManager.applyRuleFilter(rows, { id: 'delivery', conditions: [{ field: delivery, operator, value }] }, { nowDate }), t => t.id,
+);
+const dateInfo = fieldMap.get(delivery);
+assert.equal(dateInfo.dateOnly, true);
+const ops = RuleManager.getOperators(dateInfo.type, dateInfo.dateOnly).map(item => item.value);
+for (const op of ['range_overlap_today', 'range_contains_relative_days', 'overdue', 'contains']) {
+    assert.equal(ops.includes(op), false);
+    assert.deepEqual(matchDate(op), []);
+}
+assert.deepEqual(matchDate('range_today'), ['A']);
+assert.deepEqual(matchDate('range_next_days', 5), ['A', 'B']);
+assert.deepEqual(matchDate('range_week'), ['A', 'B']);
+assert.deepEqual(matchDate('between', { from: '2026-12-15', to: '2026-12-20' }), ['A', 'B']);
+assert.deepEqual(matchDate('=', '2026-12-15'), ['A']);
+assert.deepEqual(matchDate('after', '2026-12-15'), ['B']);
+assert.deepEqual(matchDate('before', '2026-12-20'), ['A']);
+assert.deepEqual(matchDate('is_empty'), ['C']);
+assert.deepEqual(matchDate('is_not_empty'), ['A', 'B']);
+assert.deepEqual(sortIds(deliveries, delivery, 'asc'), ['A', 'B', 'C']);
+assert.deepEqual(sortIds(deliveries, delivery, 'desc'), ['B', 'A', 'C']);
+const dst = ['2026-03-08', '2026-03-09', '2026-02-30', '20260308', '1970-01-01'].map(id => ({ id, customFieldValues: { delivery: id } }));
+const march8 = new Date(2026, 2, 8, 12);
+assert.deepEqual(matchDate('range_today', '', dst, march8), ['2026-03-08']);
+assert.deepEqual(matchDate('after_today', '', dst, march8), ['2026-03-09']);
+assert.deepEqual(matchDate('=', '1970-01-01', dst), ['1970-01-01']);
+
 const ascending = sortIds(tasks, 'customField:notes', 'asc');
 assert.ok(ascending.indexOf('alpha2') < ascending.indexOf('alpha10'));
 assert.ok(ascending.indexOf('project2') < ascending.indexOf('project10'));

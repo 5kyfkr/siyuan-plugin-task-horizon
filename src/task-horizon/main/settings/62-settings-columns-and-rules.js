@@ -1139,9 +1139,7 @@
         const defs = __tmGetCustomFieldDefs();
         const resolveDraft = (sourceField = null, type = '') => {
             const source = sourceField && typeof sourceField === 'object' ? sourceField : null;
-            const draftType = type === 'multi'
-                ? 'multi'
-                : (type === 'text' ? 'text' : 'single');
+            const draftType = __tmNormalizeCustomFieldType(type);
             const normalized = source
                 ? __tmNormalizeCustomFieldDef(source, 0, new Set(), new Set())
                 : __tmNormalizeCustomFieldDef({
@@ -1149,7 +1147,7 @@
                     name: '',
                     attrKey: '',
                     type: draftType,
-                    options: draftType === 'text'
+                    options: !__tmIsCustomOptionType(draftType)
                         ? []
                         : [
                             { name: '选项1', color: __tmGetCustomFieldPresetColor(0) },
@@ -1249,10 +1247,8 @@
                 `max-height:${isCompact ? `calc(100vh - ${backdropPadding * 2}px)` : 'min(88vh,860px)'}`,
             ].join(';');
             const defsNow = __tmGetCustomFieldDefs();
-            const draftType = String(draft.type || 'single').trim() === 'multi'
-                ? 'multi'
-                : (String(draft.type || '').trim() === 'text' ? 'text' : 'single');
-            const supportsOptions = draftType !== 'text';
+            const draftType = __tmNormalizeCustomFieldType(draft.type);
+            const supportsOptions = __tmIsCustomOptionType(draftType);
             const draftScope = __tmNormalizeCustomFieldScope(draft.scope);
             const scopeMode = draftScope ? 'selected' : 'global';
             const selectedScope = draftScope || { docIds: [], docGroupIds: [], docTabGroupIds: [] };
@@ -1322,7 +1318,7 @@
                 const fieldType = String(field?.type || '').trim();
                 const fieldTypeLabel = fieldType === 'multi'
                     ? __tmT("task.multiSelect")
-                    : (fieldType === 'text' ? __tmT("task.text") : __tmT("task.singleSelect"));
+                    : (fieldType === 'date' ? __tmT("calendar.date") : fieldType === 'text' ? __tmT("task.text") : __tmT("task.singleSelect"));
                 const fieldScope = __tmNormalizeCustomFieldScope(field?.scope);
                 const fieldScopeLabel = fieldScope ? __tmT("settings.specificScope") : __tmT("task.allDocuments");
                 return `
@@ -1414,10 +1410,11 @@
                             </label>
                             <label style="display:flex;flex-direction:column;gap:6px;min-width:0;">
                                 <span style="font-size:12px;color:var(--tm-secondary-text);">${__tmT("settings.customColumnType")}</span>
-                                <select data-tm-custom-field-type style="box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--tm-input-border);border-radius:10px;background:var(--tm-input-bg);color:var(--tm-text-color);">
+                                <select data-tm-custom-field-type ${currentFieldId && draftType === 'date' ? 'disabled' : ''} style="box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--tm-input-border);border-radius:10px;background:var(--tm-input-bg);color:var(--tm-text-color);">
                                     <option value="single" ${draftType === 'single' ? 'selected' : ''}>${__tmT("task.singleSelect")}</option>
                                     <option value="multi" ${draftType === 'multi' ? 'selected' : ''}>${__tmT("task.multiSelect")}</option>
                                     <option value="text" ${draftType === 'text' ? 'selected' : ''}>${__tmT("task.text")}</option>
+                                    <option value="date" ${draftType === 'date' ? 'selected' : (currentFieldId ? 'disabled' : '')}>${__tmT("calendar.date")}</option>
                                 </select>
                             </label>
                         </div>
@@ -1479,7 +1476,7 @@
                             </div>
                             <div class="tm-custom-field-option-tree">${draft.options.length ? optionTreeHtml : `<div style="font-size:12px;color:var(--tm-secondary-text);padding:10px;border:1px dashed var(--tm-border-color);border-radius:8px;">${__tmT("settings.addAtLeastOneOption")}</div>`}</div>
                         ` : `
-                            <div style="font-size:12px;color:var(--tm-secondary-text);padding:12px;border:1px dashed var(--tm-border-color);border-radius:10px;background:var(--tm-card-bg);line-height:1.6;">${__tmT("settings.textColumnsNeedNoPresetOptionsAfterCreationThey")}</div>
+                            <div style="font-size:12px;color:var(--tm-secondary-text);padding:12px;border:1px dashed var(--tm-border-color);border-radius:10px;background:var(--tm-card-bg);line-height:1.6;">${draft.type === 'date' ? __tmT("settings.customDateColumnDescription") : __tmT("settings.textColumnsNeedNoPresetOptionsAfterCreationThey")}</div>
                         `}
                         <div style="display:flex;align-items:${isCompact ? 'stretch' : 'center'};justify-content:space-between;gap:10px;flex-wrap:wrap;flex-direction:${isCompact ? 'column' : 'row'};border-top:1px solid var(--tm-border-color);padding-top:14px;">
                             <div style="font-size:12px;color:var(--tm-secondary-text);width:${isCompact ? '100%' : 'auto'};line-height:1.5;">${currentFieldId ? __tmT("settings.editingCustomColumn", { value1: esc(String(draft.name || currentFieldId).trim() || currentFieldId) }) : __tmT("settings.newCustomColumnsJoinTheColumnSettingsAutomaticallyReorder")}</div>
@@ -1507,9 +1504,7 @@
                 draft.name = String(nameInput?.value || '').trim();
                 draft.attrKey = String(attrKeyInput?.value || '').trim();
                 const nextType = String(typeSelect?.value || 'single').trim();
-                draft.type = nextType === 'multi'
-                    ? 'multi'
-                    : (nextType === 'text' ? 'text' : 'single');
+                draft.type = __tmNormalizeCustomFieldType(nextType);
                 const optionNameInputs = new Map(Array.from(dialog.querySelectorAll('[data-tm-custom-field-option-name]'))
                     .map((input) => [String(input?.getAttribute('data-option-id') || '').trim(), input]));
                 const optionColorInputs = new Map(Array.from(dialog.querySelectorAll('[data-tm-custom-field-option-color]'))
@@ -1571,10 +1566,8 @@
                     hint(__tmT("settings.attributeKeyCannotBeEmpty"), 'warning');
                     return;
                 }
-                const draftType = String(draft.type || 'single').trim() === 'multi'
-                    ? 'multi'
-                    : (String(draft.type || '').trim() === 'text' ? 'text' : 'single');
-                const optionsList = draftType === 'text'
+                const draftType = __tmNormalizeCustomFieldType(draft.type);
+                const optionsList = !__tmIsCustomOptionType(draftType)
                     ? []
                     : __tmFlattenCustomFieldOptionTree((Array.isArray(draft.options) ? draft.options : []).map((option, index) => ({
                         id: String(option?.id || '').trim() || `option_${index + 1}`,
@@ -1583,7 +1576,7 @@
                         parentId: String(option?.parentId || '').trim(),
                         archived: option?.archived === true,
                     })).filter((option) => option.name));
-                if (draftType !== 'text' && !optionsList.length) {
+                if (__tmIsCustomOptionType(draftType) && !optionsList.length) {
                     hint(__tmT("settings.keepAtLeastOneOption"), 'warning');
                     return;
                 }
@@ -1687,7 +1680,7 @@
             });
             dialog.querySelector('[data-tm-custom-field-type]')?.addEventListener('change', () => {
                 readDraftFromDom();
-                if (draft.type !== 'text' && (!Array.isArray(draft.options) || draft.options.length === 0)) {
+                if (__tmIsCustomOptionType(draft.type) && (!Array.isArray(draft.options) || draft.options.length === 0)) {
                     draft.options = [
                         { id: createDraftOptionId(), name: '选项1', color: __tmGetCustomFieldPresetColor(0), parentId: '', archived: false },
                         { id: createDraftOptionId(), name: '选项2', color: __tmGetCustomFieldPresetColor(1), parentId: '', archived: false },
@@ -2523,6 +2516,7 @@
         createItem(__tmT("settings.addSingleSelectColumn"), () => window.tmOpenCustomFieldDialog('', { type: 'single' }));
         createItem(__tmT("settings.addMultiSelectColumn"), () => window.tmOpenCustomFieldDialog('', { type: 'multi' }));
         createItem(__tmT("settings.addTextColumn"), () => window.tmOpenCustomFieldDialog('', { type: 'text' }));
+        createItem(__tmT("settings.addDateColumn"), () => window.tmOpenCustomFieldDialog('', { type: 'date' }));
         createItem(__tmT("settings.manageCustomColumns"), () => window.tmOpenCustomFieldDialog('', { manager: true }));
         if (field) {
             createDivider();

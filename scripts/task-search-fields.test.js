@@ -53,6 +53,12 @@ assert.deepEqual(fields(), ['content', 'remark']);
 assert.equal(matches(task, '标题'), true);
 assert.equal(matches(task, '备注'), true);
 assert.equal(matches(task, 'Acme'), false);
+definitions.push({ id: 'delivery', name: 'Delivery', type: 'date' });
+task.customFieldValues.delivery = '2026-12-15';
+assert.equal(matches(task, '2026-12'), false);
+setFields(['customField:delivery']);
+assert.equal(matches(task, '2026-12'), true);
+assert.match(context.__tmBuildTaskSearchSnippet(task, '2026'), /Delivery.*2026/);
 setFields(['customField:notes']);
 assert.equal(matches(task, '标题'), false, 'search only the selected column');
 assert.equal(matches(task, '备注'), false);
@@ -88,6 +94,10 @@ assert.ok(!context.__tmCollectCustomFieldLoadPlan().bulkFieldIds.includes('notes
 
 const projectionContext = { searchActive: true, searchFields: fields(), groupMode: 'doc' };
 const engine = context.__tmTaskProjectionEngine;
+const dateDependencies = { rule: { conditions: [{ field: 'cf:delivery', operator: 'range_today' }], sort: [{ field: 'cf:delivery' }] }, groupMode: 'time' };
+const dateImpact = engine.analyzePatch({ customFieldValues: { delivery: '2026-12-15' } }, dateDependencies);
+assert.ok(dateImpact.filter && dateImpact.sort && !dateImpact.group);
+assert.equal(engine.analyzePatch({ customFieldValues: { client: 'new' } }, dateDependencies).projection, false);
 assert.equal(engine.analyzePatch({ customFieldValues: { notes: 'new' } }, projectionContext).filter, true);
 assert.equal(engine.analyzePatch({ customFieldValues: { client: 'new' } }, projectionContext).filter, false);
 assert.equal(engine.analyzePatch({ content: 'new', remark: 'new' }, projectionContext).filter, false);

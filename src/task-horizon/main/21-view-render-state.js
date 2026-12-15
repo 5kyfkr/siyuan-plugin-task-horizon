@@ -373,12 +373,18 @@
         if (listLike && tasks.length <= policy.initial) return null;
         const kanbanLike = value === 'kanban' || value === 'comboBoard';
         if (!kanbanLike && !listLike) return null;
-        if (kanbanLike && tasks.length <= __TM_KANBAN_PROGRESSIVE_BATCH_SIZE) return null;
+        const loadingBoard = kanbanLike && state.modal?.querySelector?.('[data-tm-board-loading]');
+        const mobileBoardSwitch = kanbanLike && tasks.length > 0 && (!!loadingBoard
+            || (state.modal?.getAttribute?.('data-tm-view-switch-pending') === value
+                && (__tmIsRuntimeMobileClient() || __tmIsMobileDevice())));
+        if (kanbanLike && !mobileBoardSwitch && tasks.length <= __TM_KANBAN_PROGRESSIVE_BATCH_SIZE) return null;
         const viewWindowJob = __tmCreateViewWindowJob(value, { reset: true });
         if (!viewWindowJob) return null;
         if (value === 'timeline') return viewWindowJob;
         if (listLike) return viewWindowJob;
         const batchSize = __TM_KANBAN_PROGRESSIVE_BATCH_SIZE;
+        viewWindowJob.deferFirstCards = mobileBoardSwitch;
+        if (loadingBoard) __tmRestoreViewSwitchWindow(value, viewWindowJob);
         viewWindowJob.batchSize = batchSize;
         viewWindowJob.initialBatchSize = __TM_KANBAN_PROGRESSIVE_BATCH_SIZE;
         viewWindowJob.columns = [];
@@ -742,7 +748,7 @@
         const ownsViewport = () => job && job === state.__tmProgressiveViewRender && job.status === 'active'
             && job.mode === state.viewMode && job.openToken === state.openToken
             && job.contextKey === __tmGetViewRenderWindowContextKey(job.mode);
-        if (!ownsViewport()) return false;
+        if (!ownsViewport() || job.awaitingHeaderPaint) return false;
         const due = Date.now() + delay;
         if (job.viewportTimer) {
             if (job.viewportDue <= due) return true;
@@ -847,6 +853,12 @@
                 target.entry.retryAt = Date.now() + backoffMs;
                 // Other visible columns need not wait for this column's backoff.
             } else {
+                const saved = job.scrolledColumns?.get(target.entry.key);
+                if (saved) {
+                    const columnBody = elements?.get(target.entry.key)?.querySelector(':scope > .tm-kanban-col-body');
+                    if (columnBody) columnBody.scrollTop = saved.top;
+                    job.scrolledColumns.delete(target.entry.key);
+                }
                 target.entry.loaded = true;
                 target.entry.retryCount = 0;
                 target.entry.retryAt = 0;
@@ -882,6 +894,14 @@
         }
         job.viewportBound = true;
         job.boundBody = nextBody;
+        if (job.deferFirstCards) {
+            job.deferFirstCards = false;
+            job.awaitingHeaderPaint = true;
+            requestAnimationFrame(() => {
+                job.awaitingHeaderPaint = false;
+                __tmScheduleKanbanProgressiveViewportCheck(job, 0);
+            });
+        }
         try {
             if (job.viewportObserver?.disconnect) job.viewportObserver.disconnect();
             if (typeof IntersectionObserver === 'function') {
@@ -1088,15 +1108,31 @@
         // Rapid switches may change state before the previous body is replaced.
         // Only record a window that actually belongs to the displayed view.
         if (!modal?.isConnected || modal.getAttribute('data-tm-render-mode') !== mode || state.viewMode !== mode) return false;
+        if (modal.querySelector?.('[data-tm-board-loading]')) return false;
         const saved = { contextKey: __tmGetViewSwitchWindowContextKey(mode) };
         if (mode === 'kanban' || mode === 'comboBoard') {
+            if (mode === 'kanban' && typeof __tmGetKanbanBoardMode === 'function' && __tmGetKanbanBoardMode() === 'heading') {
+                // Heading columns depend on tasks. Retain labels only, scoped to this view.
+                saved.headingScope = __tmGetViewRenderWindowContextKey(mode);
+                saved.headingTabs = Array.from(modal.querySelectorAll('.tm-kanban-board-nav__item'), item => ({
+                    key: item.dataset.tmKanbanColKey, label: item.textContent, color: item.style.getPropertyValue('--tm-kanban-board-nav-color'),
+                }));
+            }
+            saved.scrolledColumns = new Map();
             saved.columnLimits = new Map();
             modal.querySelectorAll('.tm-body--kanban .tm-kanban-col[data-col-key]').forEach((column) => {
                 let count = 0;
                 column.querySelectorAll('.tm-kanban-card[data-id]').forEach((card) => {
                     if (!card.hidden && !card.closest('[data-tm-kanban-subtasks-list][hidden]')) count++;
                 });
-                saved.columnLimits.set(column.getAttribute('data-col-key'), count);
+                const key = column.getAttribute('data-col-key');
+                saved.columnLimits.set(key, count);
+                const top = column.querySelector('.tm-kanban-col-body')?.scrollTop || 0;
+                if (top > 0) saved.scrolledColumns.set(key, { count, top });
+                if (saved.headingTabs && !saved.headingTabs.length) {
+                    const label = column.querySelector('.tm-kanban-col-title-text')?.textContent;
+                    if (label) saved.headingTabs.push({ key, label });
+                }
             });
         } else if (__tmIsListLikeViewMode(mode)) {
             saved.window = __tmCaptureViewRenderWindow(mode);
@@ -1107,7 +1143,7 @@
         const scrollKey = __tmIsListLikeViewMode(mode) && mode !== 'timeline' ? 'list' : mode;
         const scroll = state.viewScroll?.[scrollKey];
         if (scroll) saved.scroll = { ...scroll, ...(scroll.cols ? { cols: { ...scroll.cols } } : {}) };
-        // One numeric window per view; no detached DOM, task arrays or old loaders.
+        // One window per view; no detached DOM, task arrays or old loaders.
         if (!(state.__tmViewSwitchWindows instanceof Map)) state.__tmViewSwitchWindows = new Map();
         state.__tmViewSwitchWindows.set(mode, saved);
         return true;
@@ -1117,7 +1153,9 @@
         const saved = state.__tmViewSwitchWindows?.get?.(mode);
         if (!saved || state.viewMode !== mode || saved.contextKey !== __tmGetViewSwitchWindowContextKey(mode)) return null;
         if (mode === 'kanban' || mode === 'comboBoard') {
-            if (job && saved.columnLimits instanceof Map) job.initialColumnLimits = new Map(saved.columnLimits);
+            // Restore each scrolled prefix only when its column becomes visible.
+            if (job?.deferFirstCards) job.scrolledColumns = new Map(saved.scrolledColumns);
+            else if (job && saved.columnLimits instanceof Map) job.initialColumnLimits = new Map(saved.columnLimits);
         } else if (__tmIsListLikeViewMode(mode)) {
             if (!__tmRestoreViewRenderWindow(saved.window)) return null;
         } else if (mode === 'whiteboard' && saved.viewport && typeof __tmSetWhiteboardView === 'function') {

@@ -2595,6 +2595,24 @@
     white-space: nowrap;
 }
 
+.tm-custom-date-button {
+    min-width: 0;
+    padding: 0 7px;
+    min-height: 24px;
+    border: 1px solid var(--tm-border-color);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--tm-text-color) 5%, var(--tm-card-bg));
+    color: var(--tm-text-color);
+    font-size: 12px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+}
+
+button:is(:hover, :focus-visible, .is-open) .tm-custom-date-button {
+    border-color: var(--tm-primary-color);
+    background: color-mix(in srgb, var(--tm-primary-color) 10%, var(--tm-card-bg));
+}
+
 .tm-task-detail-custom-field-btn {
     padding: 0;
     border: none;
@@ -11555,6 +11573,15 @@ select.tm-btn-secondary {
     cursor: pointer;
 }
 
+.tm-task-card-custom-field--date {
+    font-size: 12px;
+    line-height: 1.1;
+}
+
+.tm-task-card-custom-field--date:hover:not(:disabled) {
+    background: var(--tm-hover-bg);
+}
+
 .tm-task-card-custom-field:disabled {
     cursor: default;
 }
@@ -12310,7 +12337,8 @@ select.tm-btn-secondary {
 .tm-kanban--clean .tm-kanban-card-meta .tm-kanban-chip.tm-kanban-chip--muted,
 .tm-kanban--clean .tm-kanban-subtask-meta .tm-status-tag,
 .tm-kanban--clean .tm-kanban-subtask-meta .tm-kanban-priority-chip,
-.tm-kanban--clean .tm-kanban-subtask-meta .tm-kanban-chip.tm-kanban-chip--muted {
+.tm-kanban--clean .tm-kanban-subtask-meta .tm-kanban-chip.tm-kanban-chip--muted,
+.tm-kanban--clean .tm-task-card-custom-field--date {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -16055,7 +16083,14 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 
 .tm-task-time-hub-popover--draft {
+    --tm-hub-calendar-width: 256px;
     width: min(268px, calc(100vw - 20px));
+}
+
+.tm-task-time-hub-popover--single-date {
+    box-sizing: border-box;
+    /* Keep the calendar width plus the existing 6px padding and 1px border on each side. */
+    max-width: calc(var(--tm-hub-calendar-width) + 14px);
 }
 
 .tm-task-time-hub-popover--context-date {
@@ -16086,7 +16121,7 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 .tm-task-time-hub-popover--draft .tm-task-time-hub__calendar-head,
 .tm-task-time-hub-popover--draft .tm-task-time-hub__weekdays,
 .tm-task-time-hub-popover--draft .tm-task-time-hub__calendar {
-    width: min(256px, 100%);
+    width: min(var(--tm-hub-calendar-width), 100%);
 }
 
 .tm-calendar-edit-modal {
@@ -16276,7 +16311,13 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     color: var(--tm-primary-color);
 }
 
-.tm-task-time-hub__date-card.tm-task-time-hub__checkin-card {
+.tm-task-time-hub__date-card:only-child > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tm-task-time-hub__date-card:only-child {
     grid-column: 1 / -1;
     cursor: default;
 }
@@ -17090,6 +17131,12 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
         max-height: calc(100vh - 72px);
         overflow-x: hidden;
         overflow-y: auto;
+    }
+
+    .tm-task-time-hub-popover--single-date {
+        left: 0 !important;
+        right: 0;
+        margin-inline: auto;
     }
 
     .tm-task-time-hub__subpanel {
@@ -17987,19 +18034,15 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     color: var(--tm-time-group-overdue-color, var(--tm-danger-color)) !important;
 }
 
-.tm-checklist-meta-compact-doc,
-.tm-checklist-meta-compact-h2,
-.tm-checklist-meta-compact-duration,
-.tm-checklist-meta-compact-custom-field {
-    color: inherit !important;
-}
-
-.tm-checklist-meta-compact-doc,
-.tm-checklist-meta-compact-h2 {
+.tm-checklist-meta-compact > .tm-checklist-meta-compact-doc,
+.tm-checklist-meta-compact > .tm-checklist-meta-compact-h2,
+.tm-checklist-meta-compact > .tm-checklist-meta-compact-custom-field {
     min-width: 0;
     max-width: 112px;
+    color: var(--tm-secondary-text) !important;
 }
 
+.tm-checklist-meta-compact-duration,
 .tm-checklist-meta-compact-duration span,
 .tm-checklist-meta-compact-duration .tm-focus-summary-actual {
     color: inherit !important;
@@ -18009,11 +18052,8 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     font-weight: inherit !important;
 }
 
-.tm-checklist-meta-compact-custom-field {
+.tm-checklist-meta-compact-custom-field:has(> .tm-status-tag) {
     display: inline-flex;
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 112px;
     align-items: center;
 }
 
@@ -23296,6 +23336,8 @@ th[data-col] {
 }
 .tm-quick-add-custom-fields { display: none; }
 .tm-quick-add-box .tm-quick-add-custom-field { max-width: 160px; }
+.tm-quick-add-box .tm-quick-add-custom-field--date { max-width: min(240px, 100%); }
+.tm-quick-add-custom-field--date > span:last-child { flex-shrink: 0; max-width: 100%; }
 .tm-quick-add-box .tm-quick-add-submit {
     flex: 0 0 auto;
     min-height: 32px;

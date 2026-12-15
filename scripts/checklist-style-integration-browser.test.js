@@ -764,6 +764,91 @@ window.__tmRerenderCurrentViewInPlace = () => {mount(currentHost,currentWidth);r
             await page.mouse.move(1360,960);
             await page.screenshot({path:path.join(output,'pinned-group-'+theme+'.png')});
         }
+        // Compare the actual date and choice renderers in the same checklist row.
+        const stores = read(main + '10-stores-rules-and-cache.js');
+        await page.addScriptTag({content: [
+            'const __tmStatusChipStyleCache = new Map(), __tmCssColorRgbaCache = new Map();',
+            'const __tmGetColorCacheThemeKey = () => document.documentElement.dataset.themeMode;',
+            ...['__tmNormalizeLiteralHexColor', '__tmNormalizeHexColor', '__tmHexToRgb', '__tmRgbToHex',
+                '__tmMixRgb', '__tmDarkenHex', '__tmThemeAdjustHex', '__tmParseCssColorToRgba', '__tmWithAlpha',
+                '__tmBuildStatusChipStyle'].map(name => extract(services, name)),
+            ...['__tmRememberSmallCache', '__tmResolveCustomFieldSelectedOptions', '__tmBuildCustomFieldTagsHtml',
+                '__tmBuildCustomFieldDisplayHtml', '__tmIsCustomDateValue'].map(name => extract(stores, name)),
+            extract(models, '__tmFormatTaskCardDateValueFromValue'),
+            extract(read(main + 'settings/64-export-runtime.js'), '__tmRenderTaskRemainingTimeInfoHtml'),
+        ].join('\n')});
+        await page.addStyleTag({content: '.tm-task-remark-text { color: #aaa; opacity: .6; }'});
+        for (const theme of ['light', 'dark']) {
+            const dates = await page.evaluate(theme => {
+                window.__tmFormatTaskTime = String;
+                window.__tmNormalizeCustomFieldValue = (_, value) => value;
+                window.__tmGetCustomFieldDefs = () => [
+                    { id: 'delivery', name: '里程碑', type: 'date' },
+                    { id: 'tag', name: '类别', type: 'single', options: [{ id: 'new', name: '新增', color: '#3278c9' }] },
+                    { id: 'team', name: '团队', type: 'multi', options: [{ id: 'design', name: '设计', color: '#3f7b63' }, { id: 'dev', name: '研发', color: '#ba762e' }] },
+                ];
+                window.__tmGetTaskRemainingTimeInfo = () => ({ label: '还剩 2 天', color: '#33ac65' });
+                window.__tmFormatTaskDateFieldDisplayValue = (task, key) => __tmFormatTaskCardDateValueFromValue(task[key]);
+                state.activeDocId = 'all';
+                window.selectedFields = ['docName', 'h2', 'completionTime', 'remainingTime', 'customField:delivery', 'customField:tag', 'customField:team'];
+                const task = state.filteredTasks[5];
+                const year = new Date().getFullYear();
+                task.completionTime = `${year}-12-18`;
+                task.customFieldValues = { delivery: `${year}-12-15`, tag: 'new', team: ['design', 'dev'] };
+                const render = () => {
+                    mount('desktop', 1140, theme);
+                    return document.querySelector('[data-id="short"]');
+                };
+                let row = render();
+                const cell = () => row.querySelector('[data-tm-custom-field-cell="delivery"]');
+                const styleOf = node => {
+                    const { color, webkitTextFillColor, opacity, fontWeight } = getComputedStyle(node);
+                    return { color, webkitTextFillColor, opacity, fontWeight };
+                };
+                const snapshot = () => ({ text: cell().textContent, nested: cell().childElementCount, style: styleOf(cell()) });
+                const update = delivery => {
+                    task.customFieldValues.delivery = delivery;
+                    __tmUpdateTaskCustomFieldsInDOM(row, task, { customFieldValues: { delivery } });
+                };
+                const stages = [snapshot()];
+                update(`${year}-12-16`);
+                stages.push(snapshot());
+                update(`${year + 1}-01-01`);
+                stages.push(snapshot());
+                update('');
+                const hidden = cell().style.display === 'none';
+                row = render();
+                const absent = !cell();
+                update(`${year}-12-16`);
+                stages.push(snapshot());
+                const choices = [...row.querySelectorAll('[data-tm-custom-field-cell] .tm-status-tag')].map(node => {
+                    const { color } = getComputedStyle(node);
+                    const probe = document.createElement('span');
+                    probe.style.color = node.style.getPropertyValue('--tm-status-fg');
+                    return [color, probe.style.color];
+                });
+                return {
+                    year, stages, hidden, absent, choices,
+                    doc: styleOf(row.querySelector('.tm-checklist-meta-compact-doc')),
+                    heading: styleOf(row.querySelector('.tm-checklist-meta-compact-h2')),
+                    deadline: styleOf(row.querySelector('.tm-checklist-meta-compact-date')),
+                    remaining: styleOf(row.querySelector('.tm-checklist-meta-compact-remaining span:last-child')),
+                };
+            }, theme);
+            assert.ok(dates.hidden && dates.absent);
+            assert.deepEqual(dates.stages.map(s => s.text), ['里程碑: 12月15日', '里程碑: 12月16日', `里程碑: ${dates.year + 1}-01-01`, '里程碑: 12月16日']);
+            for (const stage of dates.stages) {
+                assert.equal(stage.nested, 0);
+                assert.deepEqual(stage.style, dates.doc, `${theme} custom date and document`);
+                assert.deepEqual(stage.style, dates.heading, `${theme} custom date and heading`);
+            }
+            assert.match(dates.doc.color, /^rgb\(/);
+            assert.notEqual(dates.deadline.color, dates.doc.color);
+            assert.notEqual(dates.remaining.color, dates.doc.color);
+            assert.equal(dates.choices.length, 3);
+            for (const [actual, expected] of dates.choices) assert.equal(actual, expected, `${theme} choice foreground`);
+            await page.locator('[data-id="short"] .tm-checklist-title-row').screenshot({path: path.join(output, `milestone-${theme}.png`)});
+        }
         assert.deepEqual(errors,[]);
         fs.writeFileSync(path.join(output,touch?'results-touch.json':'results.json'),JSON.stringify({geometry:results,sticky:stickyChecks,hoverSelection:hoverSelectionChecks,outerSpacing:outerSpacingChecks,typography:typographyChecks,configuredFields:configuredFieldChecks,fieldOrder:fieldOrderChecks,layoutModes:layoutModeChecks,hostHeight:hostHeightChecks,alignment:alignmentChecks,narrow:narrowChecks,density:densityChecks,defaultStatus:defaultStatusChecks,colors,operations:calls,errors},null,2));
         console.log('checklist style browser regression: host geometry, alignment, field settings/order, previews, local patches and action isolation passed');

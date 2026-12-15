@@ -326,7 +326,7 @@
             ? f.customFieldFilters
             : {};
         const customFieldDefs = (Array.isArray(ctx?.customFieldDefs) ? ctx.customFieldDefs : (typeof __tmGetCustomFieldDefs === 'function' ? __tmGetCustomFieldDefs() : []))
-            .filter((field) => field?.enabled !== false && ['single', 'multi'].includes(String(field?.type || '').trim()));
+            .filter((field) => field?.enabled !== false && ['single', 'multi', 'date'].includes(String(field?.type || '').trim()));
         const groupIds = __tmSummaryGetGroupIds(f);
         const allGroupsSelected = groupIds.includes('__all__');
         const docIdFilter = String(f.docId || '__all__').trim();
@@ -378,7 +378,7 @@
                 const selection = (selectedInput && typeof selectedInput === 'object' && !Array.isArray(selectedInput)) ? selectedInput : {};
                 const selected = Array.isArray(selection.optionIds) ? selection.optionIds.map((id) => String(id || '').trim()).filter(Boolean) : [];
                 const includeEmpty = selection.includeEmpty === true;
-                if (!selected.length && !includeEmpty) return true;
+                if (!selected.length && !includeEmpty && !selection.from && !selection.to) return true;
                 const field = customFieldDefs.find((item) => String(item?.id || '').trim() === fieldId);
                 if (!field) return true;
                 if (typeof __tmIsCustomFieldApplicableToTask === 'function' && !__tmIsCustomFieldApplicableToTask(field, task)) return false;
@@ -388,6 +388,14 @@
                 const normalized = typeof __tmNormalizeCustomFieldValue === 'function'
                     ? __tmNormalizeCustomFieldValue(field, raw)
                     : raw;
+                if (field.type === 'date') {
+                    const value = String(normalized || '').trim();
+                    if (!value) return includeEmpty;
+                    if (!selection.from && !selection.to) return false;
+                    return __tmIsCustomDateValue(value)
+                        && (!selection.from || value >= selection.from)
+                        && (!selection.to || value <= selection.to);
+                }
                 const values = Array.isArray(normalized)
                     ? normalized.map((value) => String(value || '').trim()).filter(Boolean)
                     : (String(normalized || '').trim() ? [String(normalized).trim()] : []);
@@ -532,7 +540,7 @@
         const showFocusDuration = fields.focusDuration !== false;
         const showRemark = fields.remark === true;
         const customFieldDefs = (Array.isArray(ctx.customFieldDefs) ? ctx.customFieldDefs : (typeof __tmGetCustomFieldDefs === 'function' ? __tmGetCustomFieldDefs() : []))
-            .filter((field) => field?.enabled !== false && ['single', 'multi'].includes(String(field?.type || '').trim()));
+            .filter((field) => field?.enabled !== false && ['single', 'multi', 'date'].includes(String(field?.type || '').trim()));
         const customFieldDisplayDefs = (Array.isArray(fields.customFieldIds) ? fields.customFieldIds : [])
             .map((fieldId) => customFieldDefs.find((field) => String(field?.id || '').trim() === String(fieldId || '').trim()))
             .filter(Boolean);
@@ -602,6 +610,12 @@
         const customFilterLabels = Object.entries(selectedCustomFilters).map(([fieldId, selection]) => {
             const field = customFieldDefs.find((item) => String(item?.id || '').trim() === fieldId);
             if (!field) return '';
+            if (field.type === 'date') {
+                const range = selection.from || selection.to
+                    ? `${selection.from || __tmT("settings.earliest")} ~ ${selection.to || __tmT("settings.latest")}` : '';
+                const labels = [range, selection.includeEmpty ? __tmT("common.notSet") : ''].filter(Boolean);
+                return labels.length ? `${field.name}: ${labels.join(' / ')}` : '';
+            }
             const runtime = typeof __tmGetCustomFieldOptionRuntime === 'function' ? __tmGetCustomFieldOptionRuntime(field) : null;
             const names = (Array.isArray(selection?.optionIds) ? selection.optionIds : []).map((id) => {
                 const optionId = String(id || '').trim();
@@ -770,6 +784,13 @@
             const includeEmpty = tokens.includes('__empty__');
             if (fieldId && (optionIds.length || includeEmpty)) filters[fieldId] = { optionIds, includeEmpty };
         });
+        root?.querySelectorAll?.('[data-tm-summary-date-filter]')?.forEach((picker) => {
+            const fieldId = picker.getAttribute('data-tm-summary-date-filter');
+            const from = String(picker.querySelector('[data-tm-date-from]')?.value || '');
+            const to = String(picker.querySelector('[data-tm-date-to]')?.value || '');
+            const includeEmpty = picker.querySelector('[data-tm-date-empty]')?.checked === true;
+            if (fieldId && (from || to || includeEmpty)) filters[fieldId] = { from, to, includeEmpty };
+        });
         return filters;
     }
 
@@ -872,7 +893,11 @@
                 const sourceSelection = (optionIds && typeof optionIds === 'object' && !Array.isArray(optionIds)) ? optionIds : {};
                 const selected = __tmSummaryNormalizeOptionIds(sourceSelection.optionIds);
                 const includeEmpty = sourceSelection.includeEmpty === true;
-                if (id && (selected.length || includeEmpty)) customFieldFilters[id] = { optionIds: selected, includeEmpty };
+                const from = String(sourceSelection.from || '').trim();
+                const to = String(sourceSelection.to || '').trim();
+                if (id && (from || to) && __tmIsCustomDateValue(from) && __tmIsCustomDateValue(to)) {
+                    customFieldFilters[id] = { from, to, includeEmpty };
+                } else if (id && (selected.length || includeEmpty)) customFieldFilters[id] = { optionIds: selected, includeEmpty };
             });
         }
         const normalized = {
@@ -948,6 +973,12 @@
                 ...(selection.includeEmpty === true ? ['__empty__'] : []),
             ];
             __tmSummarySyncMultiPicker(root, `custom:${fieldId}`, tokens);
+        });
+        root.querySelectorAll('[data-tm-summary-date-filter]').forEach((picker) => {
+            const selection = customFieldFilters[picker.getAttribute('data-tm-summary-date-filter')] || {};
+            picker.querySelector('[data-tm-date-from]').value = selection.from || '';
+            picker.querySelector('[data-tm-date-to]').value = selection.to || '';
+            picker.querySelector('[data-tm-date-empty]').checked = selection.includeEmpty === true;
         });
         Object.entries({
             fieldTaskName: filter.fields?.taskName !== false,
@@ -1235,7 +1266,7 @@
             ...Array.from(statusMap.keys()).map((id) => ({ id, name: statusMap.get(id) || id }))
         ];
         const customFieldDefs = (typeof __tmGetCustomFieldDefs === 'function' ? __tmGetCustomFieldDefs() : [])
-            .filter((field) => field?.enabled !== false && ['single', 'multi'].includes(String(field?.type || '').trim()));
+            .filter((field) => field?.enabled !== false && ['single', 'multi', 'date'].includes(String(field?.type || '').trim()));
         const statusPickerMarkup = __tmSummaryRenderMultiPicker({
             key: 'status',
             items: statusSelectOptions,
@@ -1259,6 +1290,15 @@
         const customFieldFilterMarkup = customFieldDefs.map((field) => {
             const fieldId = String(field?.id || '').trim();
             if (!fieldId) return '';
+            if (field.type === 'date') {
+                return `<div data-tm-summary-date-filter="${esc(fieldId)}" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                    <span>${esc(field.name || fieldId)}</span>
+                    <input type="date" class="b3-text-field" data-tm-summary="customDate" data-tm-date-from aria-label="${esc(field.name)} ${esc(__tmT('customDate.from'))}">
+                    <span>~</span>
+                    <input type="date" class="b3-text-field" data-tm-summary="customDate" data-tm-date-to aria-label="${esc(field.name)} ${esc(__tmT('customDate.to'))}">
+                    <label><input type="checkbox" data-tm-summary="customDate" data-tm-date-empty> ${__tmT("common.notSet")}</label>
+                </div>`;
+            }
             const runtime = typeof __tmGetCustomFieldOptionRuntime === 'function' ? __tmGetCustomFieldOptionRuntime(field) : null;
             const items = (Array.isArray(runtime?.options) ? runtime.options : (Array.isArray(field.options) ? field.options : []))
                 .map((option) => {

@@ -183,8 +183,8 @@ vm.runInContext(`${sliceSource(
     assert.match(storeSource, /function __tmInvalidateDocScopeCache[\s\S]*__taskHorizonQuickbarInvalidateCustomFieldScope/, 'document group scope invalidation must propagate to quickbar custom fields');
     assert.match(groupSettingsSource, /async function __tmSaveDocTabCustomGroups[\s\S]*__taskHorizonQuickbarInvalidateCustomFieldScope/, 'tab group changes must invalidate quickbar custom field scope');
     assert.doesNotMatch(quickbarSource, /field\.enabled !== false && field\.type !== 'text'/, 'quickbar custom field discovery must not discard text fields');
-    assert.match(quickbarSource, /fieldType === 'text' \? 'text' : 'select'[\s\S]*customFieldType: fieldType/, 'quickbar text fields must use the existing text editor configuration');
-    assert.match(quickbarSource, /customFieldType \|\| ''\)\.trim\(\) === 'text'[\s\S]*data-type="text"/, 'quickbar must render scoped text fields as editable text properties');
+    assert.match(quickbarSource, /\['text', 'date'\]\.includes\(fieldType\) \? fieldType : 'select'[\s\S]*customFieldType: fieldType/, 'quickbar text fields must use the existing text editor configuration');
+    assert.match(quickbarSource, /\['text', 'date'\]\.includes\(config.customFieldType\)[\s\S]*data-type="\$\{esc\(config.type\)\}"/, 'quickbar must render scoped text fields as editable text properties');
     assert.match(bridgeSource, /async function __tmGetQuickbarApplicableCustomFieldIdsForDoc\(docId\)[\s\S]*__tmRefreshCustomFieldScopeMembership\(\)[\s\S]*__tmIsCustomFieldApplicableToDoc\(field, did\)/, 'the quickbar bridge must resolve applicability once from the root document');
     assert.match(bridgeSource, /getApplicableCustomFieldIdsForDoc\(docId\)[\s\S]*__tmGetQuickbarApplicableCustomFieldIdsForDoc\(docId\)/, 'the shared quickbar bridge must expose document-level applicability');
     const taskPropsBridgeSource = sliceSource(bridgeSource, 'async function __tmGetQuickbarTaskCustomPropsByAnyId', 'async function __tmGetQuickbarApplicableCustomFieldIdsForDoc');

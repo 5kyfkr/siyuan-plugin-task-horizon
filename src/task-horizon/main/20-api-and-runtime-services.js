@@ -4457,6 +4457,7 @@
                     const field = __tmGetCustomFieldDefMap().get(String(fieldId || '').trim());
                     const nextAttrKey = __tmBuildCustomFieldAttrStorageKey(field?.attrKey || field?.id || field?.name || fieldId, field?.id || fieldId);
                     if (!nextAttrKey) return;
+                    if (field?.type === 'date' && !__tmIsCustomDateValue(fieldValue)) throw new Error(__tmT("task.dateFormatMustBeYyyyMmDd"));
                     attrs[nextAttrKey] = __tmSerializeCustomFieldValue(field, fieldValue);
                 });
                 return;
@@ -5249,7 +5250,13 @@
             const fieldId = String(field?.id || '').trim();
             if (!fieldId || field?.enabled === false) return;
             if (!Object.prototype.hasOwnProperty.call(source, fieldId)) return;
-            const type = String(field?.type || '').trim() === 'multi' ? 'multi' : (String(field?.type || '').trim() === 'text' ? 'text' : 'single');
+            if (field.type === 'date') {
+                if (!__tmIsCustomDateValue(source[fieldId])) throw new Error(__tmT("task.dateFormatMustBeYyyyMmDd"));
+                const value = String(source[fieldId] ?? '').trim();
+                if (value) out[fieldId] = value;
+                return;
+            }
+            const type = String(field?.type || '').trim();
             if (type === 'text' && opts.includeText !== true) return;
             if (type !== 'text') {
                 const optionIds = new Set((Array.isArray(field?.options) ? field.options : [])
@@ -11924,7 +11931,7 @@
         if (fieldKey === 'remark') return __tmGetTaskRemarkSearchText(task);
         const fieldId = __tmParseCustomFieldColumnKey(fieldKey);
         const field = __tmGetCustomFieldDefMap().get(fieldId);
-        if (!field || field.enabled === false || field.type !== 'text') return '';
+        if (!field || field.enabled === false || !['text', 'date'].includes(field.type)) return '';
         return String(__tmNormalizeCustomFieldValue(field, __tmGetTaskCustomFieldValue(task, fieldId)) || '')
             .replace(/\s+/g, ' ').trim();
     }
@@ -30184,6 +30191,7 @@ return true;
         const body = modal.querySelector('.tm-body.tm-body--kanban');
         if (!(body instanceof HTMLElement)) return false;
         const bodyLeft = Number(body.scrollLeft || 0);
+        const loadingBoardKey = body.hasAttribute('data-tm-board-loading') ? __tmGetLoadingBoardTabKey(body) : '';
         const colScrollMap = new Map();
         const mountedColumnLimits = new Map();
         try {
@@ -30254,7 +30262,7 @@ return true;
         const restore = () => {
             try {
                 const nextBodyEl = modal.querySelector('.tm-body.tm-body--kanban');
-                if (nextBodyEl instanceof HTMLElement) {
+                if (nextBodyEl === nextBody && !(loadingBoardKey && __tmRestoreLoadingBoardTab(nextBody, loadingBoardKey))) {
                     nextBodyEl.scrollLeft = bodyLeft;
                 }
             } catch (e) {}
@@ -30273,7 +30281,9 @@ return true;
             try { state.__tmKanbanForceRestoreColScrollOnce = false; } catch (e) {}
         };
         try { restore(); } catch (e) {}
-        try { requestAnimationFrame(restore); } catch (e) {}
+        if (!loadingBoardKey) {
+            try { requestAnimationFrame(restore); } catch (e) {}
+        }
         try { __tmScheduleProgressiveViewRender(mode, refreshRenderJob); } catch (e) {}
         // Queued rerenders acknowledge the actual body replacement, not the enqueue.
         return true;

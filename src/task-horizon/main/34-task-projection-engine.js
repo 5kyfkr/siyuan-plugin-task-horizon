@@ -39,7 +39,8 @@
         };
 
         const addRuleDependency = (set, fieldInput) => {
-            const field = normalizeField(fieldInput);
+            const key = normalizeField(fieldInput);
+            const field = key.startsWith('cf:') ? `customField:${key.slice(3)}` : key;
             if (!field) return;
             set.add(field);
             if (field === 'priorityScore') SCORE_SOURCE_FIELDS.forEach((item) => set.add(item));

@@ -155,7 +155,7 @@
 
     function __tmRenderTaskCardCustomFieldChips(task, fields, editable = true) {
         const defs = __tmGetCustomFieldDefMap();
-        const canEdit = editable && !task?.__tmGhost && !task?.__tmGlobalFrozen && !task?.__tmGlobalCollectionOverlay;
+        const canEdit = editable && !task?.readOnly && !task?.__tmGhost && !task?.__tmGlobalFrozen && !task?.__tmGlobalCollectionOverlay;
         return Array.from(fields || []).map((key) => {
             const fieldId = __tmParseCustomFieldColumnKey(key);
             const field = fieldId ? defs.get(fieldId) : null;
@@ -164,12 +164,13 @@
             const name = String(field.name || fieldId).trim() || fieldId;
             const html = __tmBuildCustomFieldDisplayHtml(field, __tmGetTaskCustomFieldValue(task, fieldId), {
                 emptyText: name,
+                withFieldName: true, compactDate: true,
                 maxTags: String(field.type || '').trim() === 'multi' ? 2 : 1,
             });
             const action = canEdit
                 ? `onclick="tmOpenCustomFieldSelect('${escSq(task.id)}', '${escSq(fieldId)}', event, this)"`
                 : 'disabled';
-            return `<button type="button" class="tm-task-card-custom-field" data-tm-custom-field-cell="${esc(fieldId)}" title="${esc(canEdit ? __tmT("task.clickToEdit", { name: name }) : name)}" aria-label="${esc(name)}" onpointerdown="event.stopPropagation()" onmousedown="event.stopPropagation()" ${action}>${html}</button>`;
+            return `<button type="button" class="tm-task-card-custom-field${field.type === 'date' ? ' tm-task-card-custom-field--date' : ''}" data-tm-custom-field-cell="${esc(fieldId)}" title="${esc(canEdit ? __tmT("task.clickToEdit", { name: name }) : name)}" aria-label="${esc(name)}" onpointerdown="event.stopPropagation()" onmousedown="event.stopPropagation()" ${action}>${html}</button>`;
         }).join('');
     }
 
@@ -2834,6 +2835,13 @@
                 const field = __tmGetCustomFieldDefMap().get(__tmParseCustomFieldColumnKey(key));
                 if (!field || field.enabled === false || field.type === 'text' || (!preview && !__tmIsCustomFieldApplicableToTask(field, task))) continue;
                 label = field.name;
+                if (field.type === 'date') {
+                    html = __tmBuildCustomFieldDisplayHtml(field, preview ? '' : task.customFieldValues?.[field.id], {
+                        allowEmpty: preview, emptyText: label, withFieldName: true,
+                    });
+                    if (html) chips.push({ key, label, html });
+                    continue;
+                }
                 const value = preview ? (field.options || []).filter(opt => !opt.archived).slice(0, field.type === 'multi' ? 2 : 1).map(opt => opt.id) : task.customFieldValues?.[field.id];
                 html = __tmBuildCustomFieldTagsHtml(field, preview && field.type !== 'multi' ? value[0] : value, { maxTags: 2, allowEmpty: preview, emptyText: label });
             }

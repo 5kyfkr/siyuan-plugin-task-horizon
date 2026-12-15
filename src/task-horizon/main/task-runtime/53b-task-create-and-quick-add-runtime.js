@@ -1024,7 +1024,7 @@
             const type = String(field?.type || '').trim();
             return field?.enabled !== false
                 && __tmIsCustomFieldApplicableToDoc(field, targetDocId)
-                && (type === 'text' || (Array.isArray(field?.options)
+                && (type === 'text' || type === 'date' || (Array.isArray(field?.options)
                     && field.options.some((option) => String(option?.id || '').trim())));
         });
         // Follow the existing column visibility and document/group scope settings.
@@ -3508,7 +3508,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             return option ? globalThis.__taskHorizonHostBridge.i18n.builtinName('status', option) : __tmT("homepage.toDo");
         }
         const value = __tmNormalizeCustomFieldValue(entry.field, qa.customFieldValues?.[entry.field.id]);
-        if (entry.field.type === 'text') return value || __tmT("common.notSet");
+        if (entry.field.type === 'date' && value && __tmIsCustomDateValue(value)) return __tmFormatTaskCardDateValueFromValue(value);
+        if (entry.field.type === 'text' || entry.field.type === 'date') return value || __tmT("common.notSet");
         const values = Array.isArray(value) ? value : value ? [value] : [];
         return values.map(id => __tmFindCustomFieldOption(entry.field, id)?.name || id).join('、') || __tmT("common.notSet");
     }
@@ -3818,11 +3819,12 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         const fieldName = String(field?.name || fieldId).trim() || fieldId;
         const isMulti = String(field?.type || '').trim() === 'multi';
         const displayHtml = __tmBuildCustomFieldDisplayHtml(field, value, {
+            compactDate: true,
             emptyText: __tmT("common.notSet"),
             maxTags: isMulti ? 2 : 1,
         });
         return `
-            <button class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-custom-field"
+            <button class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-custom-field${field.type === 'date' ? ' tm-quick-add-custom-field--date' : ''}"
                     type="button"
                     data-tm-quick-add-custom-field="${esc(fieldId)}"
                     onclick="tmQuickAddOpenCustomFieldPicker('${escSq(fieldId)}', event)">
@@ -3866,6 +3868,17 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             ev?.stopPropagation?.();
         } catch (e) {}
         if (!qa || !field || !(btn instanceof HTMLElement)) return;
+        if (field.type === 'date') {
+            window.tmPickCustomDate(btn, field.name || fid, qa.customFieldValues?.[fid]).then((value) => {
+                if (value === null || state.quickAdd !== qa) return;
+                if (!__tmGetQuickAddVisibleOptionCustomFieldDefs().some((item) => item.id === fid)) return;
+                qa.customFieldValues ||= {};
+                if (value) qa.customFieldValues[fid] = value;
+                else delete qa.customFieldValues[fid];
+                window.tmQuickAddRenderMeta?.();
+            }).catch((e) => hint(__tmT("task.updateFailed", { message: e.message }), 'error'));
+            return;
+        }
         if (field.type === 'text') {
             __tmOpenInlineEditor(btn, ({ editor, close, onCleanup }) => {
                 editor.classList.add('tm-quick-add-text-editor');

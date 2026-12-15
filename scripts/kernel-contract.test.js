@@ -827,6 +827,36 @@ async function run() {
             assert.deepEqual(operations.map((op) => [op.action, op.id]), [['setAttrs', taskID]]);
         }
     }
+    const dateHarness = createHarness();
+    const dateSettings = JSON.parse(dateHarness.storage.get('task-settings.json'));
+    dateSettings.customFieldDefs.push({ id: 'delivery', name: 'Delivery', attrKey: 'deliver', type: 'date' });
+    dateHarness.storage.set('task-settings.json', JSON.stringify(dateSettings));
+    await dateHarness.start();
+    const dateDefs = await dateHarness.call('taskHorizonGetCustomFieldDefinitions');
+    assert.equal(dateDefs.data.find(f => f.id === 'delivery').type, 'date');
+    const updateDate = delivery => dateHarness.call('taskHorizonUpdateTask', IDS.singleTask, { customFieldValues: { delivery } });
+    const readDate = async () => (await dateHarness.call('taskHorizonGetTask', IDS.singleTask, ['customFieldValues'])).data.customFieldValues.delivery;
+    assert.equal((await updateDate('2028-02-29')).ok, true);
+    assert.equal(dateHarness.attrs.get(IDS.singleTask)['custom-tm-deliver'], '2028-02-29');
+    for (const bad of ['0000-01-01', '2026-02-29', '2026-02-30', '2026-13-01', '2026-12-15T00:00', '20261215', ['2026-12-15']]) {
+        assert.equal((await updateDate(bad)).ok, false);
+        const rawEdit = await dateHarness.call('taskHorizonMutateTask', {
+            action: 'attrs', taskID: IDS.singleTask, attrs: { 'custom-tm-deliver': bad },
+        });
+        assert.equal(rawEdit.data.error?.code, 'INVALID_ARGUMENT');
+        assert.equal(await readDate(), '2028-02-29');
+    }
+    const clearDate = await updateDate('');
+    assert.equal(clearDate.ok, true);
+    assert.equal(await readDate() || '', '');
+    assert.equal((await dateHarness.call('taskHorizonUndoLastMutation', { undoID: clearDate.data.undoID })).ok, true);
+    assert.equal(await readDate(), '2028-02-29');
+    await dateHarness.call('taskHorizonSyncMcpEntitlement', { allowed: true });
+    const createdDate = await dateHarness.mcpTools.create_task.handler({ action: 'create', title: 'Delivery', documentID: IDS.doc, patch: { customFieldValues: { delivery: '2026-12-15' } } });
+    assert.equal(createdDate.ok, true);
+    assert.equal(createdDate.data.task.customFieldValues.delivery, '2026-12-15');
+    assert.ok(!createdDate.data.task.startDate && !createdDate.data.task.completionTime);
+
     const invalidHarness = createHarness();
     await invalidHarness.start();
     invalidHarness.blocks.get(IDS.singleList).type = 'sb';
@@ -993,6 +1023,11 @@ async function run() {
             { id: IDS.childTask, aliasIDs: ['child-alias'], parentTaskID: IDS.singleTask, title: 'Child', documentID: IDS.doc, customFieldValues: { labels: ['deep', 'urgent'] } },
         ],
     };
+    const deliveryFocus = await harness.call('taskHorizonProjectFocusStatistics', rawFocusStats, {
+        bucket: 'day', groupBy: 'customField', customFieldID: 'delivery',
+    }, { ...focusSnapshot, tasks: [{ ...focusSnapshot.tasks[0], customFieldValues: { delivery: '2026-12-15' } }, focusSnapshot.tasks[1]] });
+    assert.equal(deliveryFocus.data.classification.find(item => item.id === '2026-12-15').focusSec, 600);
+    assert.equal(deliveryFocus.data.classification.find(item => item.id === '__unset').focusSec, 1200);
     const globalFocus = await harness.call('taskHorizonProjectFocusStatistics', rawFocusStats, {
         bucket: 'day',
         groupBy: 'customField',

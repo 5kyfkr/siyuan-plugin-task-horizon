@@ -347,7 +347,7 @@
                 }
                 seen.add(id);
                 const rawType = String(sourceField.type || '').trim();
-                const type = rawType === 'multi' ? 'multi' : (rawType === 'text' ? 'text' : 'single');
+                const type = ['multi', 'text', 'date'].includes(rawType) ? rawType : 'single';
                 let attrKey = normalizeQuickbarCustomFieldAttrName(sourceField.attrKey || id || name, id);
                 const baseAttrKey = attrKey;
                 let attrDedupe = 2;
@@ -427,17 +427,15 @@
     function buildQuickbarCustomFieldConfig(field) {
         const id = String(field?.id || '').trim();
         if (!id) return null;
-        const fieldType = String(field?.type || '').trim() === 'multi'
-            ? 'multi'
-            : (String(field?.type || '').trim() === 'text' ? 'text' : 'single');
+        const fieldType = String(field?.type || '').trim();
         const attrKey = buildQuickbarCustomFieldAttrStorageKey(field?.attrKey || id || field?.name, id);
-        const selectModel = fieldType === 'text' ? null : getQuickbarCustomFieldSelectModel(field);
+        const selectModel = ['single', 'multi'].includes(fieldType) ? getQuickbarCustomFieldSelectModel(field) : null;
         const options = Array.isArray(selectModel?.options) ? selectModel.options : [];
         return {
             name: String(field?.name || id).trim() || id,
             attrKey,
             fieldToken: `customField:${id}`,
-            type: fieldType === 'multi' ? 'multi-select' : (fieldType === 'text' ? 'text' : 'select'),
+            type: fieldType === 'multi' ? 'multi-select' : (['text', 'date'].includes(fieldType) ? fieldType : 'select'),
             options,
             defaultValue: '',
             customFieldId: id,
@@ -3602,6 +3600,19 @@
                 border: 0;
                 background: transparent;
             }
+            .sy-custom-props-inline-chip--custom-field[data-inline-type="date"] {
+                max-width: min(48vw, 180px);
+                padding: 0 6px;
+                border: 1px solid var(--b3-border-color);
+                border-radius: 6px;
+                background: color-mix(in srgb, currentColor 5%, var(--b3-theme-background));
+                font-variant-numeric: tabular-nums;
+                cursor: pointer;
+            }
+            .sy-custom-props-inline-chip--custom-field[data-inline-type="date"]:is(:hover, .is-open) {
+                border-color: var(--b3-theme-primary);
+                background: var(--b3-theme-primary-lightest);
+            }
             .sy-custom-props-inline-chip--priority .sy-custom-props-floatbar__priority-icon {
                 width: 14px;
             }
@@ -4986,7 +4997,7 @@
                           data-value="${esc(String(value ?? ''))}"
                           ${buildTooltipAttrs(tooltipText)}
                           style="${style}">
-                        <span class="sy-custom-props-floatbar__prop-icon">${renderPhosphorBoldIcon(getFloatbarCoreIconName(attrKey), 14)}</span>${hasValue ? `<span class="sy-custom-props-floatbar__prop-value">${displayHtml}</span>` : ''}
+                        ${opts.showIcon === false ? '' : `<span class="sy-custom-props-floatbar__prop-icon">${renderPhosphorBoldIcon(getFloatbarCoreIconName(attrKey), 14)}</span>`}${hasValue ? `<span class="sy-custom-props-floatbar__prop-value">${displayHtml}</span>` : ''}
                     </span>
                 `;
         }
@@ -5002,6 +5013,7 @@
         }
 
         function normalizeQuickbarCustomFieldValue(config, rawValue) {
+            if (config?.customFieldType === 'date') return String(rawValue ?? '').trim();
             const isMulti = String(config?.customFieldType || '').trim() === 'multi' || String(config?.type || '').trim() === 'multi-select';
             if (isMulti) {
                 let list = [];
@@ -5071,7 +5083,7 @@
         }
 
         function getQuickbarCustomFieldTooltip(config, rawValue) {
-            if (String(config?.customFieldType || '').trim() === 'text') {
+            if (['text', 'date'].includes(config?.customFieldType)) {
                 const name = String(config?.name || '').trim();
                 const valueText = String(rawValue ?? '').trim();
                 return valueText ? `${name}: ${valueText}` : name;
@@ -5531,6 +5543,18 @@
             return formatDate(s);
         }
 
+        function isValidQuickbarCustomDate(value) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+            const date = new Date(`${value}T00:00:00Z`);
+            return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+        }
+
+        function formatQuickbarCustomDateLabel(config, value) {
+            const raw = String(value ?? '').trim();
+            const text = isValidQuickbarCustomDate(raw) ? formatTaskCardDateLikeManager(raw) : raw;
+            return text ? `${config.name}: ${text}` : config.name;
+        }
+
         function formatTaskCardDateLikeManager(value) {
             const full = formatTaskTimeLikeManager(value);
             if (!/^\d{4}-\d{2}-\d{2}$/.test(full)) return full;
@@ -5566,12 +5590,12 @@
             const rawValue = String(value ?? '');
             const escapedValue = rawValue.replace(/"/g, '&quot;');
             if (config.customFieldId) {
-                if (String(config.customFieldType || '').trim() === 'text') {
+                if (['text', 'date'].includes(config.customFieldType)) {
                     const textValue = rawValue.trim();
                     if (!textValue) return '';
                     return `
-                        <span class="sy-custom-props-inline-chip sy-custom-props-inline-chip--custom-field" data-inline-attr="${escapedAttr}" data-inline-type="text" data-inline-name="${escapedName}" data-inline-value="${escapedValue}" title="${escapedName}">
-                            <span class="sy-custom-props-inline-chip-value">${esc(truncateInlineValue(textValue, 24))}</span>
+                        <span class="sy-custom-props-inline-chip sy-custom-props-inline-chip--custom-field" data-inline-attr="${escapedAttr}" data-inline-type="${esc(config.type)}" data-inline-name="${escapedName}" data-inline-value="${escapedValue}" title="${escapedName}">
+                            <span class="sy-custom-props-inline-chip-value">${esc(config.customFieldType === 'date' ? formatQuickbarCustomDateLabel(config, textValue) : truncateInlineValue(textValue, 24))}</span>
                         </span>
                     `.trim();
                 }
@@ -6251,13 +6275,18 @@
             const attrKey = String(config.attrKey || '').trim();
 
             if (config.customFieldId) {
-                if (String(config.customFieldType || '').trim() === 'text') {
+                if (config.customFieldType === 'date') {
+                    return renderFloatbarCoreLikeProp(config, value, {
+                        displayValue: formatQuickbarCustomDateLabel(config, value), showIcon: false,
+                    });
+                }
+                if (config.customFieldType === 'text') {
                     const textValue = String(value ?? '').trim();
-                    const displayValue = textValue ? truncateInlineValue(textValue, 15) : escapedName;
+                    const displayValue = textValue ? truncateInlineValue(textValue, 15) : config.name;
                     return `
                         <span class="sy-custom-props-floatbar__prop sy-custom-props-floatbar__prop--custom-field ${textValue ? '' : 'sy-custom-props-floatbar__prop--custom-empty'}"
                               data-attr="${esc(attrKey)}"
-                              data-type="text"
+                              data-type="${esc(config.type)}"
                               data-name="${escapedName}"
                               data-value="${escapedValue}"
                               ${buildTooltipAttrs(getQuickbarCustomFieldTooltip(config, value))}>
@@ -6833,10 +6862,15 @@
                 });
                 return;
             }
+            const isCustomDate = config.customFieldType === 'date';
             const isCompletionDate = String(config?.attrKey || '').trim() === 'custom-completion-time';
             const extraPanel = inputEditor.querySelector('[data-input-extra]');
             const saveDateValue = async (rawDateValue) => {
-                const newValue = rawDateValue ? parseDate(rawDateValue) : '';
+                const newValue = isCustomDate ? String(rawDateValue ?? '').trim() : (rawDateValue ? parseDate(rawDateValue) : '');
+                if (isCustomDate && newValue && !isValidQuickbarCustomDate(newValue)) {
+                    showMessage(__tmT("task.invalidDateFormatUseYyyyMmDd"), true, 1800);
+                    return;
+                }
                 const result = await saveTaskAttrWithUndo(blockIdAtOpen, config.attrKey, newValue, {
                     label: config.name,
                 });
@@ -6858,6 +6892,19 @@
                     showMessage(__tmT("quickbar.updateFailed"), true, 2000);
                 }
             };
+            if (isCustomDate) {
+                closeInputEditor();
+                if (typeof window.tmPickCustomDate !== 'function') {
+                    showMessage(__tmT("quickbar.failedToOpenTimeSettings"), true, 1800);
+                    return;
+                }
+                window.tmPickCustomDate(anchorEl, config.name, currentValue, {
+                    isAnchorInteraction: (ev) => __tmQBResolveInlineMetaPointerTarget(ev)?.chip === anchorEl,
+                }).then(value => {
+                    if (value !== null && value !== currentValue) return saveDateValue(value);
+                }).catch(err => showMessage(String(err?.message || __tmT("quickbar.updateFailed")), true, 1800));
+                return;
+            }
             const renderRepeatExtras = async () => {
                 if (!isCompletionDate || !(extraPanel instanceof HTMLElement)) return;
                 const repeatRule = await getRepeatRuleForTask(blockIdAtOpen);

@@ -735,15 +735,18 @@
         return String(statusOption?.name || currentStatus || '').trim();
     }
 
-    function __tmExcelParseDateCell(value) {
-        const normalized = __tmFormatTaskTime(value);
+    function __tmExcelParseDateCell(value, dateOnly = false) {
+        if (dateOnly && !__tmIsCustomDateValue(value)) return null;
+        const normalized = dateOnly ? String(value || '') : __tmFormatTaskTime(value);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return null;
         const parts = normalized.split('-').map((item) => Number(item));
         const year = Number(parts[0]);
         const month = Number(parts[1]);
         const day = Number(parts[2]);
         if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
-        const parsed = new Date(year, month - 1, day, 12, 0, 0, 0);
+        const parsed = new Date(0);
+        parsed.setFullYear(year, month - 1, day);
+        parsed.setHours(dateOnly ? 0 : 12, 0, 0, 0);
         return Number.isNaN(parsed.getTime()) ? null : parsed;
     }
 
@@ -1106,8 +1109,9 @@
             defs[colKey] = {
                 key: colKey,
                 label: String(field?.name || fieldId).trim() || fieldId,
+                ...(fieldType === 'date' ? { kind: 'date', dateOnly: true } : {}),
                 wch: pxToWch(widthMap[colKey], fieldType === 'multi' ? 24 : (fieldType === 'text' ? 28 : 18)),
-                value: (task) => fieldType === 'text'
+                value: (task) => fieldType === 'text' || fieldType === 'date'
                     ? String(__tmNormalizeCustomFieldValue(field, __tmGetTaskCustomFieldValue(task, fieldId)) || '').trim()
                     : __tmResolveCustomFieldSelectedOptions(field, __tmGetTaskCustomFieldValue(task, fieldId))
                         .map((option) => String(option?.name || option?.id || '').trim())
@@ -1374,7 +1378,7 @@
             aoa.push(columns.map((col) => {
                 const raw = typeof col?.value === 'function' ? col.value(row.task, row) : '';
                 if (col?.kind === 'date') {
-                    const dt = __tmExcelParseDateCell(raw);
+                    const dt = __tmExcelParseDateCell(raw, col.dateOnly);
                     return dt || (raw ? String(raw) : '');
                 }
                 return raw == null ? '' : raw;

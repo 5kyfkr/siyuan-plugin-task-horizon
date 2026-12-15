@@ -278,6 +278,7 @@
             const valueWrap = previewAnchorEl.querySelector('.tm-task-detail-custom-field-value');
             if (valueWrap instanceof HTMLElement) {
                 valueWrap.innerHTML = __tmBuildCustomFieldDisplayHtml(field, normalized, {
+                    compactDate: true,
                     emptyText: __tmT("common.notSet"),
                     maxTags: String(field?.type || '').trim() === 'multi' ? 3 : 1,
                 });
@@ -588,6 +589,14 @@
         const task = __tmResolveTaskForCardEdit(tid);
         if (!(anchorEl instanceof Element) || !field || !task || !__tmIsCustomFieldApplicableToTask(field, task)) return;
         const selected = __tmNormalizeCustomFieldValue(field, __tmGetTaskCustomFieldValue(task, fid));
+        if (field.type === 'date') {
+            if (task.readOnly || task.__tmGhost || task.__tmGlobalFrozen || task.__tmGlobalCollectionOverlay) return;
+            window.tmPickCustomDate(anchorEl, field.name || fid, selected).then((value) => {
+                if (value === null || value === selected) return;
+                return __tmPersistTaskCustomFieldValue(tid, fid, value, { ...options, anchorEl });
+            }).catch((e) => hint(__tmT("task.updateFailed", { message: e.message }), 'error'));
+            return;
+        }
         const isMulti = String(field.type || '').trim() === 'multi';
         __tmOpenInlineEditor(anchorEl, ({ editor, close, onCleanup }) => {
             try { editor.classList.add('tm-custom-field-inline-editor'); } catch (e) {}

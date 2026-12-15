@@ -1594,7 +1594,7 @@
         getCustomFieldSelectModel(fieldId) {
             const id = String(fieldId || '').trim();
             const field = id ? __tmGetCustomFieldDefMap().get(id) : null;
-            if (!field || String(field?.type || '').trim() === 'text') return null;
+            if (!field || !__tmIsCustomOptionType(field.type)) return null;
             const runtime = __tmGetCustomFieldOptionRuntime(field);
             return {
                 fieldId: id,

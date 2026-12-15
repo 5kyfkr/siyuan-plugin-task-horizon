@@ -696,14 +696,8 @@
             stage.classList.add('tm-main-stage--view-switch-pending');
             stage.setAttribute('aria-busy', 'true');
         }
-        // Paint the mobile Kanban skeleton before synchronous card rendering
-        // starts; a delayed timer cannot run while that work blocks the thread.
-        const mobileKanban = String(nextMode || '').trim() === 'kanban'
-            && (__tmIsRuntimeMobileClient() || __tmIsMobileDevice());
-        try {
-            if (mobileKanban) __tmSetInlineLoading(true, { owner: 'view-switch', styleKind: 'skeleton', delayMs: 0 });
-            else __tmSetInlineLoading(true, { owner: 'view-switch', styleKind: 'topbar', delayMs: 180 });
-        } catch (e) {}
+        // Leave the current view visible until the next stage is ready.
+        try { __tmSetInlineLoading(true, { owner: 'view-switch', styleKind: 'topbar', delayMs: 180 }); } catch (e) {}
         return modal;
     }
 
@@ -1133,7 +1127,9 @@
         // boundary instead of carrying the task-view dock through a body swap.
         if (prev === 'calendar' || next === 'calendar' || prev === __TM_CUSTOM_BOARD_VIEW_MODE || next === __TM_CUSTOM_BOARD_VIEW_MODE) forceFullRender = true;
         try { __tmRememberViewSwitchWindow(prev); } catch (e) {}
-        if (prev !== __TM_CUSTOM_BOARD_VIEW_MODE && next === __TM_CUSTOM_BOARD_VIEW_MODE) {
+        if (prev !== __TM_CUSTOM_BOARD_VIEW_MODE && next === __TM_CUSTOM_BOARD_VIEW_MODE
+            && state.modal?.getAttribute('data-tm-render-mode') !== __TM_CUSTOM_BOARD_VIEW_MODE
+            && !state.modal?.querySelector?.('[data-tm-board-loading]')) {
             try { __tmRememberCustomBoardReturnScope(); } catch (e) {}
         }
         state.viewMode = next;
@@ -1183,6 +1179,10 @@
                 __tmClearViewSwitchPendingShell(pendingModal);
                 return;
             }
+            const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;
+            const loadRegularView = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored;
+            const showBoardHeaders = (loadCustomBoard || (loadRegularView && next === 'kanban'))
+                && (__tmIsRuntimeMobileClient() || __tmIsMobileDevice());
             let progressiveJob = null;
             let restoredWindow = null;
             let committed = false;
@@ -1201,7 +1201,11 @@
                     inPlace = !forceFullRender && __tmTrySwitchViewBodyInPlace(renderedMode, next);
                     if (!inPlace) {
                         state.__tmPreserveShellDuringViewSwitchRender = true;
-                        try { render(); } finally { state.__tmPreserveShellDuringViewSwitchRender = false; }
+                        state.__tmRenderBoardHeadersOnly = showBoardHeaders;
+                        try { render(); } finally {
+                            state.__tmRenderBoardHeadersOnly = false;
+                            state.__tmPreserveShellDuringViewSwitchRender = false;
+                        }
                     }
                     committed = true;
                     if (restoredWindow?.scroll) {
@@ -1219,24 +1223,25 @@
             }
             try { __tmScheduleProgressiveViewRender(next, progressiveJob); } catch (e) {}
             try { __tmShortcutSidebar.refresh(); } catch (e) {}
-            if (next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored) {
-                Promise.resolve().then(() => {
-                    if (state.__tmViewSwitchCommitGeneration !== generation || String(state.viewMode || '') !== next) return;
-                    return loadSelectedDocuments({
-                        source: 'custom-board-view-switch',
-                        preferFastFirstPaint: true,
-                        retryEmptyDocScope: true,
-                    });
-                }).catch((error) => {
-                    try { console.error('[组合板] 视图任务加载失败:', error); } catch (e) {}
-                });
-            } else if (prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored) {
-                Promise.resolve().then(() => {
-                    if (state.__tmViewSwitchCommitGeneration !== generation || String(state.viewMode || '') !== next) return;
-                    return loadSelectedDocuments({ source: 'custom-board-view-switch', preferFastFirstPaint: true });
-                }).catch((error) => {
-                    try { console.error('[组合板] 视图任务加载失败:', error); } catch (e) {}
-                });
+            if (loadCustomBoard || loadRegularView) {
+                const shell = showBoardHeaders && state.modal?.querySelector('[data-tm-board-loading]');
+                const current = () => state.__tmViewSwitchCommitGeneration === generation && state.viewMode === next;
+                const load = async () => {
+                    if (!current() || (shell && !state.modal?.contains(shell))) return;
+                    try {
+                        await loadSelectedDocuments({
+                            source: 'custom-board-view-switch', preferFastFirstPaint: true,
+                            retryEmptyDocScope: loadCustomBoard, showInlineLoading: !shell,
+                        });
+                    } catch (error) {
+                        console.error('[Kanban] Failed to load board tasks:', error);
+                    }
+                    // The combo loader clears its own shell on failure. A failed
+                    // regular read must not strand the user on an empty board.
+                    if (shell && loadRegularView && current() && state.modal?.contains(shell)) window.tmSwitchViewMode(prev);
+                };
+                if (shell) __tmScheduleAfterNextPaint(load);
+                else Promise.resolve().then(load);
             }
             if (next === 'timeline') {
                 try { __tmScheduleTimelineDateHydrationAfterViewSwitch(generation); } catch (e) {}

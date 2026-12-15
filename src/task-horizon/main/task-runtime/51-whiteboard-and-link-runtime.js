@@ -7987,6 +7987,7 @@ return false;
                 if (node.classList.contains('tm-task-card-custom-field')) {
                     node.innerHTML = __tmBuildCustomFieldDisplayHtml(field, value, {
                         emptyText: String(field.name || fid).trim() || fid,
+                        withFieldName: true, compactDate: true,
                         maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
                     });
                     touched = true;
@@ -8002,10 +8003,7 @@ return false;
                     return;
                 }
                 if (node.classList.contains('tm-checklist-meta-compact-custom-field')) {
-                    const html = __tmBuildCustomFieldDisplayHtml(field, value, {
-                        allowEmpty: false,
-                        maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
-                    });
+                    const html = __tmBuildChecklistCustomFieldHtml(field, value);
                     node.innerHTML = html;
                     node.style.display = html ? '' : 'none';
                     syncCompactWrapVisibility(node.closest('.tm-checklist-meta-compact'));
@@ -8017,10 +8015,7 @@ return false;
             if (String(field?.type || '').trim() === 'text') return;
             const compactFields = globalThis.__tmViewPolicy?.getCompactChecklistMetaFieldSetForCurrentHost?.() || new Set(__tmGetCompactChecklistMetaFieldsForCurrentHost());
             if (!(compactFields instanceof Set) || !compactFields.has(`customField:${fid}`)) return;
-            const html = __tmBuildCustomFieldDisplayHtml(field, value, {
-                allowEmpty: false,
-                maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
-            });
+            const html = __tmBuildChecklistCustomFieldHtml(field, value);
             if (!html) return;
             const titleRow = root.querySelector('.tm-checklist-title-row');
             if (!(titleRow instanceof HTMLElement)) return;
@@ -9077,6 +9072,11 @@ return false;
             ? Math.max(0, Number(opts.queueDelayMs) || 0)
             : 0;
         if (!tid || !Object.keys(nextPatch).length) return Promise.resolve(false);
+        for (const [id, value] of Object.entries(nextPatch.customFieldValues || {})) {
+            if (__tmGetCustomFieldDefMap().get(id)?.type === 'date' && !__tmIsCustomDateValue(value)) {
+                return Promise.reject(new Error(__tmT("task.dateFormatMustBeYyyyMmDd")));
+            }
+        }
         const plan = __tmBuildTaskCommandPlan(tid, nextPatch, opts);
         const inversePatch = __tmCaptureTaskPatchInverse(tid, plan.projectionPatch);
         if (opts.skipNoopCheck !== true && __tmIsPatchNoop(plan.normalizedPatch, inversePatch)) return Promise.resolve(false);

@@ -185,6 +185,7 @@
         let savedCalendarScrollTop = 0;
         let savedCalendarScrollLeft = 0;
         let savedKanbanScrollLeft = 0;
+        let loadingBoardKey = '';
         let savedKanbanGroupId = '';
         let savedKanbanColScrollTopByStatus = {};
         let savedKanbanDetailScrollSnapshot = null;
@@ -225,6 +226,10 @@
                 if (kbBody) {
                     savedKanbanScrollLeft = Number(kbBody.scrollLeft) || 0;
                     savedKanbanGroupId = kbBody.dataset.tmBoardGroup || '';
+                    if (renderMode === (prevWasCustomBoard ? 'comboBoard' : 'kanban')
+                        && savedKanbanGroupId === (SettingsStore.data.currentGroupId || 'all')) {
+                        loadingBoardKey = __tmGetLoadingBoardTabKey(kbBody);
+                    }
                 }
                 savedKanbanDetailScrollSnapshot = __tmCaptureKanbanDetailScrollSnapshot(prevModalSnapshot);
                 const map = {};
@@ -2536,6 +2541,7 @@
                         try {
                             if (kbBody) {
                                 __tmSyncKanbanSnapMetrics(kbBody, { force: true });
+                                if (loadingBoardKey && __tmRestoreLoadingBoardTab(kbBody, loadingBoardKey)) return;
                                 kbBody.scrollLeft = kanbanLeft;
                                 if (options.snap !== false) {
                                     __tmSnapKanbanToNearestColumn(kbBody, { behavior: 'auto' });
@@ -4608,6 +4614,20 @@
             .filter((col) => col instanceof HTMLElement);
         const index = cols.findIndex((col) => String(col.getAttribute('data-col-key') || '').trim() === targetKey);
         return index >= 0 ? __tmGetKanbanColumnSnapLeftByIndex(bodyEl, index) : NaN;
+    }
+
+    // The read can finish mid-jump, and hide-empty can change column indices.
+    function __tmGetLoadingBoardTabKey(body) {
+        if (!body.hasAttribute('data-tm-board-loading')) return '';
+        return body.querySelector('.tm-kanban-board-nav__item[aria-selected="true"]')?.dataset.tmKanbanColKey || '';
+    }
+
+    function __tmRestoreLoadingBoardTab(body, key) {
+        const left = __tmGetKanbanColumnSnapLeftByKey(body, key);
+        if (!Number.isFinite(left)) return false;
+        body.scrollLeft = left;
+        __tmSyncKanbanBoardNav(body, { force: true });
+        return true;
     }
 
     function __tmSetKanbanBoardNavActive(bodyEl, index, options = {}) {

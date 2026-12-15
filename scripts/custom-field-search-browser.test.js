@@ -10,6 +10,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const main = (file) => read(`src/task-horizon/main/${file}`);
 const picker = main('task-runtime/53a-list-field-edit-runtime.js');
 const quickAdd = main('task-runtime/53b-task-create-and-quick-add-runtime.js');
+const detail = main('task-runtime/52-task-detail-runtime.js');
+const model = main('task-runtime/50-task-model-and-repeat-utils.js');
 const dialogs = main('30-dialogs-and-ui-foundation.js');
 const quickbar = read('quickbar.js');
 function fn(source, name, indent = 4) {
@@ -34,6 +36,29 @@ const production = [
     fn(inline, '__tmOpenInlineEditor'),
     pickerCode,
     quickAdd.slice(qaStart, qaEnd + 7),
+    fn(main('10-stores-rules-and-cache.js'), '__tmIsCustomDateValue'),
+    fn(main('10-stores-rules-and-cache.js'), '__tmBuildCustomFieldDisplayHtml'),
+    fn(model, '__tmNormalizeDateOnly'),
+    fn(model, '__tmFormatTaskCardDateValueFromValue'),
+    fn(quickAdd, '__tmGetQuickAddFieldValueLabel'),
+    fn(quickAdd, '__tmBuildQuickAddCustomFieldButtonHtml'),
+    fn(quickAdd, '__tmGetQuickAddInputForPicker'),
+    fn(quickAdd, '__tmBindQuickAddPickerInputFocus'),
+    ...['__tmTaskDetailTimeHubIcon', '__tmTaskTimeHubShortcutDate', '__tmRenderTaskTimeHubQuickDatesHtml',
+        '__tmGetTaskTimeHubCalendarFirstDay', '__tmGetTaskTimeHubWeekdayLabels', '__tmGetTaskTimeHubMonthGridStart',
+        '__tmGetStableTaskTimeHubAnchorRect', '__tmGetTaskTimeHubViewport', '__tmPositionTaskTimeHubPopover',
+        '__tmShouldDismissTaskTimeHubEditor', '__tmFormatTaskDetailShortDate'].map(name => fn(detail, name)),
+    detail.slice(detail.indexOf('    let __tmStandaloneTaskTimeHub ='), detail.indexOf('    window.tmOpenTaskTimeHub =')),
+    fn(quickbar, 'renderPhosphorBoldIcon', 8),
+    fn(quickbar, 'formatTaskTimeLikeManager', 8),
+    fn(quickbar, 'formatTaskCardDateLikeManager', 8),
+    fn(quickbar, 'isValidQuickbarCustomDate', 8),
+    fn(quickbar, 'formatQuickbarCustomDateLabel', 8),
+    fn(quickbar, 'renderInlineMetaField', 8),
+    fn(quickbar, 'getQuickbarCustomFieldTooltip', 8),
+    fn(quickbar, 'renderFloatbarCoreLikeProp', 8),
+    fn(quickbar, 'renderPropElement', 8),
+    fn(quickbar, 'showDateEditor', 8),
     fn(dialogs, '__tmShowCustomFieldValuePrompt'),
     fn(dialogs, '__tmBatchSetCustomField'),
     fn(quickbar, 'closeSelectMenu', 8),
@@ -272,6 +297,118 @@ async function setup(page, mobile = false) {
         assert.deepEqual(timings.map((item) => item.matches), [1, 1, 11]);
         console.log('PERFORMANCE', JSON.stringify(timings));
 
+        for (const mobile of [false, true]) {
+            await setup(page, mobile);
+            await page.addStyleTag({ content: [
+                quickbar.slice(quickbar.indexOf('            .sy-custom-props-floatbar__prop {'), quickbar.indexOf('            .sy-custom-props-floatbar__prop--custom-empty:hover')),
+                quickbar.slice(quickbar.indexOf('            .sy-custom-props-inline-chip {'), quickbar.indexOf('            .sy-custom-props-inline-layer {')),
+            ].join('\n') });
+            await page.evaluate(() => {
+                field.type = 'date';
+                field.name = 'Delivery <x>';
+                field.options = [];
+                task.customFieldValues.tags = '2026-12-15';
+                window.escSq = esc;
+                window.__tmFormatTaskTime = String;
+                window.__tmPhosphorBoldSvg = (key, opts) => renderPhosphorBoldIcon(key, opts.size);
+                window.__tmQBResolveInlineMetaPointerTarget = () => null;
+                window.inputEditor = document.createElement('div');
+                window.closeInputEditor = () => {};
+                window.buildTooltipAttrs = () => '';
+                const config = { name: field.name, attrKey: 'custom-tm-tags', customFieldId: field.id, customFieldType: 'date', type: 'date' };
+                const qa = document.querySelector('#qa');
+                qa.className = 'tm-quick-add-modal--composer';
+                const date = `${new Date().getFullYear()}-12-15`;
+                state.quickAdd.customFieldValues.tags = date;
+                window.moreDateLabel = () => __tmGetQuickAddFieldValueLabel({ id: 'custom:tags', field });
+                window.renderOtherYear = () => {
+                    const otherDate = `${new Date().getFullYear() + 1}-12-15`;
+                    const wrap = document.createElement('div');
+                    wrap.innerHTML = renderInlineMetaField(config, otherDate) + renderPropElement(config, otherDate) + __tmBuildQuickAddCustomFieldButtonHtml(field, otherDate);
+                    return [...wrap.children].every(node => node.textContent.includes(otherDate));
+                };
+                qa.insertAdjacentHTML('beforeend', `<div class="tm-quick-add-box" style="position:static;width:auto">${__tmBuildQuickAddCustomFieldButtonHtml(field, date)}</div>`);
+                document.documentElement.style.setProperty('--b3-list-hover', 'rgb(223, 229, 238)');
+                qa.insertAdjacentHTML('beforeend', renderInlineMetaField(config, date) + renderPropElement(config, date));
+                window.openDateBar = (inline) => showDateEditor(document.querySelector(inline ? '[data-inline-type=date]' : '[data-type=date]'), config, task.customFieldValues.tags);
+                openMain();
+            });
+            const hub = page.locator('.tm-task-time-hub-popover:not([aria-hidden=true])');
+            const day = key => hub.locator(`[data-tm-time-hub-date="${key}"]`);
+            const clear = hub.locator('[data-tm-time-hub-clear-date]');
+            const shortcuts = hub.locator('[data-tm-time-hub-quick-date]');
+            const dateControls = page.locator('[data-tm-quick-add-custom-field], [data-inline-type=date], [data-type=date]');
+            assert.equal(await dateControls.locator('svg, .tm-custom-date-button').count(), 0);
+            const floatDate = page.locator('[data-type=date]');
+            assert.equal(await floatDate.innerText(), 'Delivery <x>: 12月15日');
+            const inlineDate = page.locator('[data-inline-type=date]');
+            assert.equal(await inlineDate.innerText(), 'Delivery <x>: 12月15日');
+            assert.equal(await page.locator('[data-tm-quick-add-custom-field] .tm-task-remark-text').innerText(), '12月15日');
+            assert.equal(await page.evaluate(() => moreDateLabel()), '12月15日');
+            assert.equal(await page.evaluate(() => renderOtherYear()), true);
+            const rawDate = await page.evaluate(() => `${new Date().getFullYear()}-12-15`);
+            assert.equal(await floatDate.getAttribute('data-value'), rawDate);
+            assert.equal(await inlineDate.getAttribute('data-inline-value'), rawDate);
+            assert.ok(await floatDate.evaluate(node => node.classList.contains('sy-custom-props-floatbar__prop--core')));
+            assert.equal(await page.locator('[data-inline-type=date]').evaluate(node => getComputedStyle(node).borderTopWidth), '1px');
+            const plainDates = page.locator('[data-tm-quick-add-custom-field], [data-type=date]');
+            assert.ok(await plainDates.evaluateAll(nodes => nodes.every(node => {
+                const css = getComputedStyle(node);
+                return css.borderTopWidth === '0px' && css.backgroundColor === 'rgba(0, 0, 0, 0)';
+            })));
+            assert.equal(await hub.getAttribute('aria-label'), 'Delivery <x>');
+            assert.equal(await hub.locator('.tm-task-time-hub__date-card').count(), 1);
+            const header = await hub.locator('.tm-task-time-hub__date-card').boundingBox();
+            const calendar = await hub.locator('.tm-task-time-hub__calendar').boundingBox();
+            assert.ok(Math.abs(header.width - calendar.width) < 1 && Math.abs(header.x - calendar.x) < 1);
+            assert.equal(await hub.locator('.tm-task-time-hub__tabs, .tm-task-time-hub__settings, .tm-task-time-hub__panel--schedule, input[type=date], .is-range, .is-due').count(), 0);
+            assert.equal(await hub.locator('.tm-task-time-hub__day').count(), 42);
+            assert.equal(await shortcuts.count(), 4);
+            assert.equal(await day('2026-12-15').evaluate(el => el.classList.contains('is-active')), true);
+            const bounds = await hub.boundingBox();
+            const leftGap = calendar.x - bounds.x;
+            const rightGap = bounds.width - calendar.width - leftGap;
+            assert.ok(leftGap <= 8 && rightGap <= 8 && Math.abs(leftGap - rightGap) < 1, `side gaps ${leftGap}, ${rightGap}`);
+            if (mobile) assert.ok(Math.abs(bounds.x * 2 + bounds.width - page.viewportSize().width) < 1);
+            console.log('PASS single date layout', { mobile, width: bounds.width, calendar: calendar.width, leftGap, rightGap });
+            assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width + 1);
+            await page.keyboard.press('Escape');
+            assert.equal(await hub.count(), 0);
+            await page.evaluate(() => {
+                window.firstPick = tmPickCustomDate(document.querySelector('#anchor'), 'First', '');
+                window.nextPick = tmPickCustomDate(document.querySelector('#qa-anchor'), 'Next', '');
+                openQuickAdd();
+            });
+            assert.deepEqual(await page.evaluate(() => Promise.all([firstPick, nextPick])), [null, null]);
+            assert.equal(await hub.count(), 0);
+            await page.evaluate(() => openMain());
+            await page.mouse.click(2, 2);
+            assert.equal(await hub.count(), 0);
+            assert.deepEqual(await page.evaluate(() => writes), []);
+            await page.evaluate(() => openMain());
+            await hub.locator('[data-tm-time-hub-month="1"]').click();
+            await day('2027-01-20').click();
+            assert.equal(await hub.count(), 0);
+            await page.locator('[data-tm-quick-add-custom-field]').click();
+            assert.equal(await day(rawDate).evaluate(el => el.classList.contains('is-active')), true);
+            const shortcut = await shortcuts.nth(1).getAttribute('data-tm-time-hub-quick-date');
+            await shortcuts.nth(1).click();
+            assert.equal(await page.evaluate(() => state.quickAdd.customFieldValues.tags), shortcut);
+            await page.evaluate(() => { window.batch = __tmBatchSetCustomField(document.querySelector('#anchor')); });
+            await clear.click();
+            await page.evaluate(() => batch);
+            assert.deepEqual(await page.evaluate(() => writes), ['2027-01-20', '']);
+            if (!mobile) {
+                await floatDate.hover();
+                await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-type=date]')).backgroundColor === 'rgb(223, 229, 238)');
+            }
+            await page.evaluate(() => openDateBar(true));
+            await day('2027-01-23').click();
+            await page.evaluate(() => openDateBar(false));
+            await clear.click();
+            assert.deepEqual(await page.evaluate(() => writes), ['2027-01-20', '', '2027-01-23', '']);
+            console.log('PASS custom date editor, quick add, batch, quickbar', mobile ? 'mobile' : 'desktop');
+        }
         const output = path.join(root, 'output/playwright');
         fs.mkdirSync(output, { recursive: true });
         for (const entry of ['openMain', 'openQuickAdd', 'openQuickbar', 'batch']) {

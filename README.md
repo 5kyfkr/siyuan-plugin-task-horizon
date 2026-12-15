@@ -6,6 +6,21 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.5
+
+**Custom date columns**
+
+- Right-click a table header and choose **Add date column** to track milestones, review dates, and other key dates independently of the task’s start date, due date, reminders, and recurrence.
+- Pick a date when creating a task, in task details, or from the Quickbar in your notes. You can also set or clear dates in bulk. Checklists and cards omit the year for dates in the current year.
+- Search, filter, and sort tasks by date. Filter daily and weekly reports by date range. Excel exports keep dates ready for sorting and calculations.
+
+**Mobile · Kanban and board sets**
+
+- Column headings and tabs appear first, followed by cards in batches. You can switch columns while cards load and stay on the tab you selected.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.4
 
 **Mobile · Kanban and board sets**
@@ -13,9 +28,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Swiping between columns is smoother, especially with vertical lanes.
 - Fixed an issue where a second swipe could be ignored if the previous column was still snapping into place.
 - More tasks load sooner as you scroll toward the bottom of a column, without needing an extra swipe.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.3
 
