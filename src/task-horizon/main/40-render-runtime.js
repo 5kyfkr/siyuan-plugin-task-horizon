@@ -4996,6 +4996,13 @@
             bodyEl.__tmKanbanSnapAnimRaf = 0;
             bodyEl.__tmKanbanSnapAnimToken = '';
             bodyEl.scrollLeft = target;
+            // A final scroll can arrive after the animation flag clears. Start
+            // from the actual landing position, not the pre-animation sample.
+            const landedLeft = bodyEl.scrollLeft;
+            bodyEl.__tmKanbanSnapGestureStartLeft = landedLeft;
+            bodyEl.__tmKanbanSnapLastScrollLeft = landedLeft;
+            bodyEl.__tmKanbanSnapLastScrollTs = now;
+            bodyEl.__tmKanbanSnapScrollVelocity = 0;
             try { __tmMarkHighPriorityInteraction('kanban-scroll-anim-done', 96); } catch (e) {}
             try {
                 bodyEl.__tmKanbanBoardNavLockUntil = 0;

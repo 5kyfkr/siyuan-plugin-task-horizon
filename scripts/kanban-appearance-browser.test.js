@@ -481,6 +481,26 @@ runtime = runtime.slice(0, startup) + `
         assert.ok(!(await first.getAttribute('class')).includes('tm-kanban-col--collapsed'));
         assert.equal(await first.locator('.tm-kanban-col-body').evaluate(el=>getComputedStyle(el).paddingRight),'10px','dock retains 10px inset');
         await page.screenshot({path:path.join(root,'output/playwright/kanban-lanes-plugin-mobile.png')});
+        const tabs = page.locator('.tm-kanban-board-nav__item');
+        const board = page.locator('.tm-body--kanban');
+        for (const index of [2, 1]) {
+            const tab = tabs.nth(index);
+            const key = await tab.getAttribute('data-tm-kanban-col-key');
+            await tab.click();
+            await page.waitForFunction(() => !document.querySelector('.tm-body--kanban').__tmKanbanSnapAnimRaf);
+            // High-DPI screens can deliver the last scroll after the spring finishes.
+            // Replay it even when the test browser rounded to the target a frame early.
+            await board.dispatchEvent('scroll', { bubbles: false });
+            await page.waitForFunction(() => !document.querySelector('.tm-body--kanban').__tmKanbanSnapSettleTimer);
+            await settle(); // The stable-scroll check runs after two frames.
+            await page.waitForFunction(() => !document.querySelector('.tm-body--kanban').__tmKanbanSnapAnimRaf);
+            assert.equal(await tab.getAttribute('aria-selected'), 'true', 'late scroll must not advance to the adjacent tab');
+            assert.equal(await board.evaluate((body, key) => {
+                const a = body.getBoundingClientRect();
+                const b = body.querySelector(`[data-col-key="${key}"]`).getBoundingClientRect();
+                return b.left >= a.left - 1 && b.right <= a.right + 1;
+            }, key), true, 'the clicked column stays in view after settling');
+        }
         await page.setViewportSize({width:1200,height:800});
         await page.evaluate(()=>{kanbanTest.state.modal.classList.remove('tm-modal--dock');kanbanTest.mount();});
         await settle();
