@@ -1135,11 +1135,15 @@
                         display: none;
                     }
                     @media (max-width: 768px) {
+                        .tm-doc-tabs:not(.tm-doc-tabs--overflowing) .tm-doc-tabs-actions,
+                        .tm-doc-tabs-add,
                         .tm-doc-tabs-pin-toggle {
                             display: none;
                         }
                     }
                     @container tm-modal (max-width: 768px) {
+                        .tm-doc-tabs:not(.tm-doc-tabs--overflowing) .tm-doc-tabs-actions,
+                        .tm-doc-tabs-add,
                         .tm-doc-tabs-pin-toggle {
                             display: none;
                         }

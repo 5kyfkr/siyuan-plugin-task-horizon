@@ -20,7 +20,7 @@ assert.match(renderSource, /const docTabsPinIcon = docTabsPinned \? 'push-pin-sl
 assert.match(renderSource, /__tmPhosphorBoldSvg\(docTabsPinIcon, \{ size: 14, className: 'tm-doc-tabs-pin-icon' \}\)/,
     'the pin control must use the requested Phosphor Bold icon');
 assert.match(renderSource, /\.tm-doc-tabs-actions \{[\s\S]*?display: flex;/,
-    'the tab action area must remain visible without tab overflow');
+    'the wide tab bar must show its actions without overflow');
 assert.match(renderSource, /\.tm-doc-tabs-toggle \{[\s\S]*?display: none;[\s\S]*?\.tm-doc-tabs--overflowing \.tm-doc-tabs-toggle \{[\s\S]*?display: inline-flex;/,
     'only the multi-row control may depend on tab overflow');
 assert.match(renderSource, /@media \(max-width: 768px\) \{[\s\S]*?\.tm-doc-tabs-pin-toggle \{[\s\S]*?display: none;/,
@@ -29,8 +29,10 @@ assert.match(renderSource, /@container tm-modal \(max-width: 768px\) \{[\s\S]*?\
     'the pin control must be hidden in narrow desktop containers');
 assert.match(renderSource, /class="tm-doc-tabs-add [^"]+"[\s\S]*?data-tm-click-action="add-doc-tabs"/,
     'the document picker must be reachable even with no overflowing tabs');
-assert.doesNotMatch(renderSource, /\.tm-doc-tabs-(?:add|actions)\b[^{}]*\{[^{}]*display:\s*none;/,
-    'the add control and its action area must not depend on viewport, host or overflow');
+assert.match(renderSource, /@media \(max-width: 768px\) \{\s*[^{}]*\.tm-doc-tabs-add\b[^{}]*\{\s*display: none;/,
+    'the add control must be hidden on narrow viewports');
+assert.match(renderSource, /@container tm-modal \(max-width: 768px\) \{\s*[^{}]*\.tm-doc-tabs-add\b[^{}]*\{\s*display: none;/,
+    'the add control must be hidden in narrow desktop containers');
 assert.match(uiSource, /window\.tmToggleDocTabsPinned = function\(ev\)[\s\S]*?update\(!__tmDocTabsAutoHideEnabled\(\)\);/,
     'the pin control must toggle the existing auto-hide setting');
 assert.match(uiSource, /'push-pin': 'M238\.15,78\.54[\s\S]*?'push-pin-slash': 'M56\.88,31\.93/,

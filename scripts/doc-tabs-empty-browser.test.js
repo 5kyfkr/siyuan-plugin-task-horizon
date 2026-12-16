@@ -141,7 +141,8 @@ const runtime = source.slice(0, startup) + `
         const search = page.locator('.tm-document-location-picker [type=search]');
         const pin = page.locator('.tm-doc-tabs-pin-toggle');
         const toggle = page.locator('.tm-doc-tabs-toggle');
-        const checkActions = async (label, showPin) => {
+        const actions = page.locator('.tm-doc-tabs-actions');
+        const checkActions = async (label, showPin, showAdd) => {
             assert.equal(await pin.isVisible(), showPin, label);
             for (const overflow of [false, true]) {
                 await tab(parentId).evaluate((el, overflow) => {
@@ -150,25 +151,28 @@ const runtime = source.slice(0, startup) + `
                     tabTest.measure();
                 }, overflow);
                 assert.equal(await toggle.isVisible(), overflow, label);
-                await add.click({trial:true});
+                assert.equal(await add.isVisible(), showAdd, label);
+                assert.equal(await actions.isVisible(), showAdd || showPin || overflow, `no empty gutter: ${label}`);
                 const pane = await page.locator('.tm-doc-tabs-scroll').boundingBox();
-                const button = await add.boundingBox();
-                assert.ok(pane.x + pane.width <= button.x, `scroll area must not overlap add: ${label}`);
-                if (overflow) {
-                    assert.ok(button.x + button.width <= (await toggle.boundingBox()).x, label);
-                    await toggle.click({trial:true});
+                let right = pane.x + pane.width;
+                for (const button of [add, toggle]) {
+                    if (!await button.isVisible()) continue;
+                    await button.click({trial:true});
+                    const box = await button.boundingBox();
+                    assert.ok(right <= box.x, `tab controls must not overlap: ${label}`);
+                    right = box.x + box.width;
                 }
             }
             await tab(parentId).evaluate(el => { el.style.removeProperty('min-width'); tabTest.measure(); });
         };
-        for (const width of [768, 450, 960]) {
+        for (const width of [768, 450, 769, 960]) {
             await page.locator('#host').evaluate((host, width) => host.style.width = width + 'px', width);
-            await checkActions(`panel width ${width}`, width > 768);
+            await checkActions(`panel width ${width}`, width > 768, width > 768);
         }
         for (const mode of ['mobile', 'runtime-mobile', 'host-mobile-ui', 'dock']) {
             const modal = page.locator('#host .tm-modal').first();
             await modal.evaluate((el, mode) => el.classList.add('tm-modal--' + mode), mode);
-            await checkActions(mode, false);
+            await checkActions(mode, false, true);
             assert.equal((await add.boundingBox()).width, 28, mode);
             await modal.evaluate((el, mode) => el.classList.remove('tm-modal--' + mode), mode);
         }
@@ -181,14 +185,15 @@ const runtime = source.slice(0, startup) + `
             assert.ok(await dialog.locator('.tm-doc-group-manager__picker-footer').evaluate(el =>
                 el.offsetHeight <= 54 && el.scrollWidth <= el.clientWidth), 'single-row picker footer');
         };
-        await checkActions('mobile viewport', false);
-        await add.click();
+        await checkActions('mobile viewport', false, false);
+        const menuItems = page.locator('#tm-doc-tab-switcher-menu [data-tm-all-doc-main-row]');
+        await page.locator('[data-tm-contextmenu-action="doc-tabs-blank"]').click({button:'right', position:{x:360, y:12}});
+        await menuItems.first().click();
         await checkPickerBars();
         await page.locator('[data-tm-location-close]').click();
         await search.waitFor({state:'detached'});
         await page.setViewportSize({width:1280,height:800});
         await page.locator('[data-tm-contextmenu-action="doc-tabs-blank"]').click({button:'right'});
-        const menuItems = page.locator('#tm-doc-tab-switcher-menu [data-tm-all-doc-main-row]');
         await menuItems.first().waitFor();
         const menuIcons = await menuItems.evaluateAll(items => items.map(item => item.querySelector('svg path')?.getAttribute('d')));
         assert.ok(menuIcons[0] && menuIcons[0] === menuIcons[1], 'add document and new group share the plus icon');
