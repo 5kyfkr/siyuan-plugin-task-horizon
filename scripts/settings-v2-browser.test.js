@@ -617,6 +617,7 @@ async function checkRecommendedRules(page) {
             assert.deepEqual(tabLabels, data.sections.map(section => section.label), `${id} tabs match section headings`);
             assert.equal(new Set(tabLabels).size, tabLabels.length, `${id} duplicate tab labels`);
             const subpages = await page.locator('.tm-settings-v3-sections button').evaluateAll(nodes => nodes.map(node => node.dataset.settingsSubpage));
+            if (id === 'view') assert.ok(subpages.includes('v-columns'), 'table columns have a dedicated settings page');
             subpageCount += subpages.length;
             for (const sub of subpages) {
                 await page.evaluate(sub => tmOpenSettingsV3Subpage(sub), sub);
@@ -652,7 +653,7 @@ async function checkRecommendedRules(page) {
         }
         await page.waitForFunction(() => __settingsTest.searchIndexReady());
         const expected = await page.evaluate(() => __settingsTest.state.settingsSearchGeneratedEntries.filter((entry) => entry.rendered).map((entry) => [entry.key, entry.title]));
-        assert.equal(subpageCount, 31, 'v3 exposes thirty-one secondary pages after adding procrastination settings');
+        assert.equal(subpageCount, 32, 'v3 exposes 32 secondary pages including table column settings');
         const missing = expected.filter(([key]) => !rows.has(key));
         console.log('COVERAGE', rows.size, 'rows;', missing.length, 'missing', JSON.stringify(missing));
         assert.deepEqual(missing, [], 'every indexed production setting must remain reachable');
@@ -701,12 +702,17 @@ async function checkRecommendedRules(page) {
         });
         assert.deepEqual(secretText, ['API 密钥', '', '', ''], 'index descriptions never contain stored field values');
         const badSearchRoutes = await page.evaluate(() => {
+            // The rebuild control only appears when a DingTalk calendar is selected.
+            const caldav = __settingsTest.SettingsStore.data.calendarCaldav;
+            const previousUrl = caldav.calendarUrl;
+            caldav.calendarUrl = 'https://calendar.dingtalk.com/dav/test/';
             const failures = [];
             const entries = __settingsTest.state.settingsSearchGeneratedEntries.filter(entry => entry.rendered);
             for (const entry of entries) {
                 tmOpenSettingsSearchResult(entry.tab, entry.section, entry.key);
                 if (![...document.querySelectorAll('.tm-settings-content [data-tm-settings-search-key]')].some(el => el.dataset.tmSettingsSearchKey === entry.key && (el.__tmChoiceGroup || el).getClientRects().length)) failures.push(entry.title);
             }
+            caldav.calendarUrl = previousUrl;
             return failures;
         });
         assert.deepEqual(badSearchRoutes, [], 'each search result must open the page containing its control');

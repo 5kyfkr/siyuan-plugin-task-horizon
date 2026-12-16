@@ -4888,109 +4888,35 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             body.hidden = true;
 
             const renderStatus = (key) => `<div class="tm-quick-add-picker__status">${__tmT(key)}</div>`;
-            const renderDocs = (docList) => {
-                body.innerHTML = docList.map((doc) => {
-                    const id = String(doc?.id || doc || '').trim();
-                    return id ? renderDocRow(id, resolveDocName(id)) : '';
-                }).join('') || renderStatus("task.noDocuments");
-            };
-
-            // 点击分组标题展开/折叠
             head.onclick = async () => {
                 body.hidden = !body.hidden;
                 head.setAttribute('aria-expanded', String(!body.hidden));
                 if (!body.hidden) {
-                    // 按需查询分组下的文档。
-                    if (groupKey) {
-                        body.innerHTML = renderStatus("task.loadingDocuments");
-                        try {
-                            // 使用 SQL 查询：假设 docGroups 配置的是根文档或目录
-                            // 但 docGroups 配置的是文档列表。
-                            // 如果用户意图是：通过 SQL 查询该分组下（假设分组 ID 是目录 ID？）的文档
-                            // 但 docGroups 的 ID 是随机生成的 UUID，不对应真实目录。
-                            // 唯一关联真实目录的是 g.docs 里的文档 ID。
-
-                            // 另一种理解：用户希望在点击分组时，列出当前 state.taskTree 中加载的所有属于该分组的文档
-                            // 即使它们不在 SettingsStore 的 g.docs 配置里（可能是递归加载进来的）
-
-                            // 1. 获取该分组配置的所有根文档 ID
-                            const rootDocIds = new Set(docs.map(d => String(d?.id || d || '')));
-
-                            // 2. 遍历 state.taskTree，找到所有属于这些根文档（或其子文档）的文档
-                            // state.taskTree 是扁平的文档列表（包含递归加载的子文档）
-                            // 我们需要一种方法判断 taskTree 中的文档是否属于当前分组
-                            // 这里的逻辑假设：如果 taskTree 中的文档是 g.docs 中某个文档的子孙，则属于该分组。
-                            // 但 taskTree 结构中没有直接保留层级关系，只有 doc.id
-                            // 幸好 resolveDocIdsFromGroups 会解析递归，加载到 taskTree
-
-                            // 所以，我们可以认为 state.taskTree 中目前加载的所有文档，
-                            // 如果它是 g.docs 中某个文档的后代（或者就是它自己），那么它就属于该分组。
-                            // 但我们如何判断“后代”关系？API.getSubDocIds 是异步的。
-                            // state.allDocuments 包含了所有文档路径信息（如果有 path 字段）
-                            // 但 state.allDocuments 只包含 ID 和 Name。
-
-                            // 简便方案：既然 resolveDocIdsFromGroups 已经处理了递归逻辑并将结果存入 state.taskTree
-                            // 我们可以尝试重新运行一次 resolveDocIdsFromGroups 的逻辑（针对特定分组），
-                            // 获取该分组应该包含的所有文档 ID（包括递归的）。
-
-                            // 获取该分组的所有目标文档（含递归标记）
-                            const targetDocs = docs;
-                            const alwaysVisibleDocIds = new Set(
-                                (Array.isArray(targetDocs) ? targetDocs : [])
-                                    .filter((doc) => {
-                                        const kind = String(doc?.kind || 'doc').trim() || 'doc';
-                                        return kind === 'doc' && !doc?.recursive;
-                                    })
-                                    .map((doc) => String(doc?.id || '').trim())
-                                    .filter(Boolean)
-                            );
-                            const finalIds = new Set();
-
-                            const promises = targetDocs.map((doc) => __tmExpandSourceEntryDocIds(doc, (sid) => {
-                                const id = String(sid || '').trim();
-                                if (id) finalIds.add(id);
-                            }));
-                            await Promise.all(promises);
-
-                            // 动态查询文档的任务状态（即使不在 taskTree 中）
-                            const allIds = Array.from(finalIds);
-                            // 1. 先从 taskTree 中检查
+                    const keep = __tmGetDocTabKeepIds(groupKey);
+                    const visible = new Set(groupKey === 'all' ? docs : keep.direct);
+                    body.innerHTML = renderStatus('task.loadingDocuments');
+                    try {
+                        // Reuse the tab scope, including persistent documents outside the daily-note window.
+                        if (groupKey !== 'all' || keep.automatic.size) {
+                            const ids = await resolveDocIdsFromGroups({ groupId: groupKey, includeQuickAddDoc: false });
                             const tasksMap = new Map();
-                            const taskTreeDocMap = new Map((Array.isArray(state.taskTree) ? state.taskTree : []).map((doc) => [String(doc?.id || '').trim(), doc]));
-                            allIds.forEach(id => {
-                                const treeDoc = taskTreeDocMap.get(String(id || '').trim());
-                                if (treeDoc && treeDoc.tasks && treeDoc.tasks.length > 0) {
-                                    tasksMap.set(id, true);
+                            for (const id of ids) if (keep.automatic.has(id)) visible.add(id);
+                            if (groupKey !== 'all') {
+                                for (const doc of state.taskTree || []) {
+                                    if (doc.tasks?.length) tasksMap.set(doc.id, true);
                                 }
-                            });
-
-                            await __tmFillDocHasTasksMap(allIds, tasksMap);
-
-                            // 手动添加的单个文档始终显示；笔记本/递归子文档仍按“有任务”显示
-                            const docList = allIds.map(id => {
-                                const docId = String(id || '').trim();
-                                return {
-                                    id: docId,
-                                    hasTasks: tasksMap.has(docId),
-                                    alwaysVisible: alwaysVisibleDocIds.has(docId),
-                                };
-                            }).filter(item => item.alwaysVisible || item.hasTasks);
-
-                            // 排序：按名称
-                            docList.sort((a, b) => {
-                                return resolveDocName(a.id).localeCompare(resolveDocName(b.id));
-                            });
-
-                            // 渲染
-                            renderDocs(docList);
-
-                        } catch (e) {
-                            console.error('[QuickAdd] 加载分组文档失败', e);
-                            renderDocs(docs); // 回退
+                                await __tmFillDocHasTasksMap(ids.filter(id => !visible.has(id)), tasksMap);
+                                for (const id of ids) if (tasksMap.has(id)) visible.add(id);
+                            }
                         }
-                    } else {
-                        renderDocs(docs);
+                        await __tmEnsureDocTabMetadata(visible);
+                    } catch (e) {
+                        console.error('[QuickAdd] 加载分组文档失败', e);
                     }
+                    body.innerHTML = [...visible].map(id => ({
+                        id, name: __tmFindKnownDocById(state.allDocuments, id)?.name || resolveDocName(id),
+                    })).sort((a, b) => a.name.localeCompare(b.name))
+                        .map(({ id, name }) => renderDocRow(id, name)).join('') || renderStatus('task.noDocuments');
                 }
             };
 
@@ -5005,6 +4931,11 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             // 传递 group.id 以便进行动态查询
             listEl.appendChild(renderGroup(__tmResolveDocGroupName(g), docs, String(g?.id || '')));
         });
+        if (SettingsStore.data.selectedDocIds?.length || SettingsStore.data.docTabsAlwaysVisibleByGroup?.all?.length) {
+            const allKeep = __tmGetDocTabKeepIds('all');
+            const legacyDocs = (SettingsStore.data.selectedDocIds || []).filter(id => allKeep.direct.has(id));
+            if (legacyDocs.length || allKeep.automatic.size) listEl.appendChild(renderGroup(__tmT('task.allDocuments'), legacyDocs, 'all'));
+        }
         if (listEl.childElementCount) {
             const label = document.createElement('h3');
             label.className = 'tm-quick-add-picker__label';
@@ -5598,6 +5529,21 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         })();
     };
 
+    function __tmActiveEmptyDocId() {
+        const id = state.activeDocId;
+        if (!id || id === 'all' || state.docTabsArchiveMode) return '';
+        const doc = state.taskTree?.find(item => item.id === id);
+        return doc && !doc.tasks?.length && __tmGetDocTabKeepIds(SettingsStore.data.currentGroupId).persistent.has(id) ? id : '';
+    }
+
+    function __tmEmptyDocActionHtml() {
+        const id = __tmActiveEmptyDocId();
+        if (!id) return '';
+        return `<div class="tm-empty-doc-action"><button type="button" class="tm-btn tm-btn-secondary" data-tm-click-action="add-in-doc" data-tm-doc-id="${esc(id)}">${__tmRenderLucideIcon('plus')}${__tmT('common.newTask')}</button></div>`;
+    }
+
     window.tmAdd = async function() {
+        const id = __tmActiveEmptyDocId();
+        if (id) return window.tmQuickAddOpenForDoc(id);
         window.tmQuickAddOpen?.();
     };

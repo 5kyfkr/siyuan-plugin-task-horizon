@@ -49,6 +49,8 @@
                 'document-tab-group-menu': (event, element) => window.tmShowDocTabCustomGroupMenu(event, docGroupId(element)),
                 'toggle-archive': (event) => window.tmToggleDocTabsArchiveMode(event),
                 'collapse-doc-tabs': (event) => window.tmToggleDocTabsCollapsed(event),
+                'add-doc-tabs': () => window.tmAddDocTabs(),
+                'add-in-doc': (_event, element) => window.tmQuickAddOpenForDoc(element.dataset.tmDocId),
                 'pin-doc-tabs': (event) => window.tmToggleDocTabsPinned(event),
                 'menu-search': closeMenuAfter(() => window.tmShowSearchModal()),
                 settings: closeMenuAfter(() => window.showSettings()),

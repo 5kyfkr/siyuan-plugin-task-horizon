@@ -19,6 +19,10 @@ function __tmBuildTableHeaderCellHtml(colKey, tableLayout) {
     return `<th data-col="${esc(key)}" title="${esc(label || key)}" oncontextmenu="tmShowColumnHeaderContextMenu(event, '${escapedKey}'); return false;" style="${tableLayout.cellStyle(key, `${align} white-space: nowrap; overflow: hidden;`)}">${labelHtml}${resizeHtml}</th>`;
 }
 
+function __tmRenderTableHeadingContent(value) {
+    return __tmRenderHeadingContentHtml(__tmNormalizeHeadingText(value) || __tmT('common.none'));
+}
+
 function __tmResolveTimeGroupQuickAddDate(groupLike = null) {
     const group = (groupLike && typeof groupLike === 'object') ? groupLike : {};
     const sortValue = Number(group.sortValue);

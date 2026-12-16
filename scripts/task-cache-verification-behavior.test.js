@@ -255,7 +255,7 @@ test('group index paint schedules the shared verifier; a superseded probe cannot
 
 test('a definite session miss overlaps snapshot and count reads; neither can bypass coverage or scope guards', async () => {
     const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
-    const counts = loader.slice(loader.indexOf('        let taskCountMapLoadPromise ='), loader.indexOf('        let snapshotFirstRenderCommitted ='));
+    const counts = loader.slice(loader.indexOf('        const restoreEmptyTabs ='), loader.indexOf('        let snapshotFirstRenderCommitted ='));
     const paths = loader.slice(loader.indexOf('        const cacheRead = globalThis.__tmTaskStore'), loader.indexOf('        const canUseTaskIndex ='));
     for (const scenario of ['cold', 'partial', 'group', 'documents', 'superseded']) {
         const ids = [id(1), id(2)], result = deferred(), events = [];
@@ -266,7 +266,7 @@ test('a definite session miss overlaps snapshot and count reads; neither can byp
             getCurrentViewMode: () => 'kanban', isTokenCurrent: () => current,
             skipRender: false, forceFreshTasks: false, forceFullLoadBudget: false, preferFastFirstPaint: true,
             skipSessionRestoreFirstPaint: false, skipDocSessionRestoreFirstPaint: false, stableSwitchNeedsCompleteLoad: false,
-            skipSnapshotFirstPaint: false, snapshotFirstPaintCachedOnly: false, taskIndexDocUpdatedMap: new Map(),
+            skipSnapshotFirstPaint: false, snapshotFirstPaintCachedOnly: false, __tmBuildDocUpdatedFingerprintMap: () => new Map(),
             __tmGroupSessionTaskCache: new Map([[scenario === 'group' ? 'all' : 'other', {}]]),
             __tmBuildGroupSessionTaskCacheKey: options => options.groupId,
             __tmDocSessionTaskCache: new Map((scenario === 'documents' ? ids : scenario === 'partial' ? ids.slice(0, 1) : []).map(key => [key, {}])),
@@ -277,7 +277,8 @@ test('a definite session miss overlaps snapshot and count reads; neither can byp
             __tmRestoreDocSessionTaskState: options => {
                 if (scenario === 'documents' && options.taskCountMap === map) { events.push('documents'); return {}; }
             },
-            state: { flatTasks: {} }, prepareSwitchGroupFirstPaintWindow: () => {}, deferProjection: true,
+            keepInScope: [ids[1]], __tmFindKnownDocById: (_, id) => id === ids[1] ? { name: 'Empty' } : null,
+            state: { flatTasks: {}, taskTree: [{id:ids[0]}] }, prepareSwitchGroupFirstPaintWindow: () => {}, deferProjection: true,
             getActiveModal: () => ({}), showInlineLoading: false, renderLoadedState: () => events.push('paint'),
             scheduleDeferredPostLoadWork: () => {}, scheduleSilentVerifyAfterCacheFirstPaint: () => true,
             __tmTaskSnapshotService: {
@@ -292,6 +293,7 @@ test('a definite session miss overlaps snapshot and count reads; neither can byp
         current = scenario !== 'superseded';
         result.resolve({ map, queryTime: 421 });
         await loading;
+        if (session) assert.equal(context.state.taskTree.find(doc => doc.id === ids[1])?.name, 'Empty');
         assert.deepEqual(events, session ? ['count', scenario, 'paint'] : ['count', 'refresh', 'read', ...(current ? ['checked'] : [])]);
     }
 });

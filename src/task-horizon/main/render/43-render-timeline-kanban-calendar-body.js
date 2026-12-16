@@ -34,7 +34,7 @@
                     html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('doc')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.clickToSwitchDocument")}" onclick="tmPickTaskDocInline('${task.id}', this, event)">${esc(task.docName || '')}</td>`;
                     break;
                 case 'h2':
-                    html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" onclick="tmPickHeadingInline('${task.id}', this, event)">${esc(__tmNormalizeHeadingText(task.h2) || __tmT("common.none"))}</td>`;
+                    html += `<td class="tm-cell-editable tm-task-meta-cell" style="${getCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" onclick="tmPickHeadingInline('${task.id}', this, event)">${__tmRenderTableHeadingContent(task.h2)}</td>`;
                     break;
                 case 'score':
                     html += `<td class="tm-task-meta-cell" data-tm-field="score" style="${getCellStyle('score', 'text-align:center;font-variant-numeric:inherit;')}">${Math.round(__tmEnsureTaskPriorityScore(task))}</td>`;
@@ -434,7 +434,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                ${leftRowsHtml || `<tr><td colspan="${timelineColumnCount}" style="text-align:center; padding:40px; color:var(--tm-secondary-text);">${__tmT("calendar.noTasks")}</td></tr>`}
+                                ${leftRowsHtml || `<tr><td colspan="${timelineColumnCount}" style="text-align:center; padding:40px; color:var(--tm-secondary-text);">${__tmT("calendar.noTasks")}${__tmEmptyDocActionHtml()}</td></tr>`}
                             </tbody>
                         </table>
                     </div>
@@ -1143,17 +1143,22 @@
                 `;
             };
             const headersOnly = state.__tmRenderBoardHeadersOnly === true && !columnPatch;
-            if (!headersOnly && !isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
-                const cachedNavHtml = String(__tmKanbanColsHtmlCache.navHtml || '');
-                return `
-                    <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${cachedNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
-                        ${cachedNavHtml}
-                        <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">
-                            ${__tmKanbanColsHtmlCache.html}
-                        </div>
-                        ${kanbanDetailHtml}
+            // Keep one document action outside the column cache. Heading and time
+            // boards can have no columns at all, while status columns keep their presets.
+            const emptyDocAction = !isAllTabsView && !headersOnly && !filteredRaw.length ? __tmEmptyDocActionHtml() : '';
+            if (columnPatch && emptyDocAction) return '';
+            const renderKanbanShell = (colsHtml, navHtml) => `
+                <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${navHtml ? ' tm-body--kanban-has-board-nav' : ''}${emptyDocAction ? ' tm-body--kanban-empty-doc' : ''}" data-tm-board-group="${esc(currentGroupId)}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
+                    ${emptyDocAction && colsHtml ? emptyDocAction : ''}
+                    ${navHtml}
+                    <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">
+                        ${colsHtml || (emptyDocAction ? `<div class="tm-kanban-empty">${__tmT("calendar.noTasks")}${emptyDocAction}</div>` : '')}
                     </div>
-                `;
+                    ${kanbanDetailHtml}
+                </div>
+            `;
+            if (!headersOnly && !isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
+                return renderKanbanShell(__tmKanbanColsHtmlCache.html, __tmKanbanColsHtmlCache.navHtml || '');
             }
             const cols = (() => {
                 if (quadrantBoardMode) return buildQuadrantBoardCols();
@@ -3059,15 +3064,7 @@
                 __tmKanbanColsHtmlCache = { key: kanbanColsCacheKey, html: colsHtml, navHtml: kanbanBoardNavHtml };
             }
 
-            return `
-                <div class="tm-body tm-body--kanban${bodyAnimClass}${isCompact ? ' tm-body--kanban-compact' : ''}${kanbanBoardNavHtml ? ' tm-body--kanban-has-board-nav' : ''}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle} ondragover="tmKanbanAutoScroll(event)">
-                    ${kanbanBoardNavHtml}
-                    <div class="tm-kanban tm-kanban--clean${isCompact ? ' tm-kanban--compact' : ''}${kanbanFillColumns ? ' tm-kanban--fill' : ''}">
-                        ${colsHtml}
-                    </div>
-                    ${kanbanDetailHtml}
-                </div>
-            `;
+            return renderKanbanShell(colsHtml, kanbanBoardNavHtml);
         };
 
 

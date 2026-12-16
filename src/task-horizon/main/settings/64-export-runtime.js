@@ -44,6 +44,8 @@
         'docPinnedByGroup',
         'docTabsManualArchivedByGroup',
         'docTabsManualUnarchivedByGroup',
+        'docTabsAlwaysVisibleByGroup',
+        'docTabsOnlyWithTasksByGroup',
         'docTabSortMode',
         'docDisplayNameMode',
         'currentGroupId',

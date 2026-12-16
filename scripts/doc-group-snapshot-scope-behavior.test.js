@@ -43,6 +43,7 @@ function createRuntime(snapshot, expectedDocIds = [docB], resolveScope) {
         __TM_TASK_SNAPSHOT_VERSION: 4,
         __TM_TASK_SNAPSHOT_MAX_AGE_MS: 3 * 86400000,
         __tmIsLikelyBlockId: value => /^\d{14}-[a-z0-9]{7}$/.test(value),
+        __tmGetDocTabKeepIds: () => ({ persistent: new Set() }),
         __tmApplyCompletedVisibilityToRuntime: noop,
         __tmIsRuntimeMobileClient: () => false,
         __tmHideMobileMenu: noop,
@@ -103,6 +104,13 @@ async function mainTest() {
     assert.equal(valid.restores.length, 1);
     assert.deepEqual(Array.from(valid.restores[0].options.docIds), [docB, sharedDoc]);
     assert.equal(valid.events.length, 0);
+
+    const missing = createRuntime(makeSnapshot([docB, sharedDoc], [sharedDoc]), [sharedDoc, docB]);
+    missing.context.__tmGetDocTabKeepIds = () => ({ persistent: new Set([docB]) });
+    await missing.context.window.tmSwitchDocGroup('group-b');
+    assert.equal(missing.restores.length, 0, 'a snapshot missing a newly requested empty tab is not a valid fast path');
+    assert.equal(missing.loads.length, 1);
+    assert.ok(missing.state.taskTree.some(doc => doc.id === docB));
 
     for (const status of ['unchanged', 'changed', 'unknown']) {
         const runtime = createRuntime(makeSnapshot([docA]));

@@ -98,6 +98,7 @@
         const otherBlockRefsSig = otherBlockRefs.map((item) => item.id).join(',');
         const pinnedSig = __tmGetDocPinnedIdsForGroup(groupId).join(',');
         const entries = __tmBuildDocGroupLoaderSourceEntries(groupId, groups, group);
+        const keep = __tmGetDocTabKeepIds(groupId, entries);
         const groupCalendarOptimization = group ? __tmGetGroupCalendarSearchOptimization(group) : __tmNormalizeCalendarSearchOptimization(null);
         const recursiveDocLimit = Number.isFinite(Number(SettingsStore?.data?.recursiveDocLimit))
             ? Math.max(1, Math.min(500000, Math.round(Number(SettingsStore.data.recursiveDocLimit))))
@@ -115,7 +116,8 @@
         }).join('|');
         const legacyCompat = SettingsStore?.data?.legacyWin7CompatMode === true ? 1 : 0;
         const scopeKey = [
-            'doc-group-scope-v3',
+            'doc-group-scope-v4',
+            [...keep.persistent].sort().join(','),
             ...(opts.completeScope ? ['complete'] : []),
             groupId,
             `compat${legacyCompat}`,
@@ -139,6 +141,7 @@
             excludedDocIdSet: new Set(excludedDocIds),
             otherBlockRefs,
             entries,
+            keep,
             scopeKey,
             memoryKey: scopeKey,
             forceRefreshScope: !!opts.forceRefreshScope,
@@ -268,6 +271,19 @@
             } catch (e) {}
         }
         const outSeen = new Set(out.map((id) => String(id || '').trim()).filter(Boolean));
+        // The day window and recursive limit may omit explicit tabs. Verify only the
+        // missing automatic documents against their current physical path, never by title.
+        if (ctx.keep && !ctx.opts?.completeScope) {
+            const missing = [...ctx.keep.automatic].filter(id => !outSeen.has(id));
+            const meta = missing.length ? await API.getDocMetaByIds(missing) : null;
+            // Turning off an empty tab must not remove the manual source from the task query.
+            for (const id of [...ctx.keep.direct, ...missing]) {
+                if (outSeen.has(id)) continue;
+                if (!ctx.keep.direct.has(id) && !__tmDocMatchesSourceEntries(meta?.get(id), ctx.entries)) continue;
+                outSeen.add(id);
+                out.push(id);
+            }
+        }
         const otherBlockDocIds = await __tmResolveOtherBlockSourceDocIdsForDocGroup(ctx);
         otherBlockDocIds.forEach((docId) => {
             if (!docId || outSeen.has(docId)) return;
@@ -1314,6 +1330,18 @@
             });
         }
         if (!isTokenCurrent()) return false;
+        // Only materialize explicitly requested tabs within the resolved scope, including on cache hits.
+        const keepIds = customBoardMode ? new Set() : __tmGetDocTabKeepIds(currentGroupId).persistent;
+        const keepInScope = allDocIds.filter(id => keepIds.has(id));
+        await __tmEnsureDocTabMetadata(keepInScope);
+        if (!isTokenCurrent()) return false;
+        const restoreEmptyTabs = () => {
+            if (!keepInScope.length) return;
+            const known = new Set(state.taskTree.map(doc => doc.id));
+            for (const id of keepInScope) {
+                if (!known.has(id)) state.taskTree.push({ ...__tmFindKnownDocById(state.allDocuments, id), id, tasks: [], __tmEmptyTabPlaceholder: true });
+            }
+        };
         const taskIndexDocUpdatedMap = __tmBuildDocUpdatedFingerprintMap(state.allDocuments);
         let taskCountMapLoadPromise = null;
         let taskCountMapMeta = null;
@@ -1483,6 +1511,7 @@
                 const countMeta = await ensureTaskCountMapForCacheRestore();
                 const sessionMeta = canRestoreCache() && __tmRestoreGroupSessionTaskState({ ...sessionScope(), taskCountMap: countMeta?.map });
                 if (sessionMeta && isTokenCurrent()) {
+                    restoreEmptyTabs();
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
                     if (!isTokenCurrent()) return;
                     try { recalcStats(); } catch (e) {}
@@ -1511,6 +1540,7 @@
                         taskCountMap: countMeta?.map,
                     });
                     if (docSessionMeta && isTokenCurrent()) {
+                        restoreEmptyTabs();
                         await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
                         if (!isTokenCurrent()) return;
                         try { recalcStats(); } catch (e) {}
@@ -1567,6 +1597,7 @@
                     repairs.forEach(({ record }, id) => { record.readToken = globalThis.__tmTaskStore?.captureRead?.([id]); });
                 }
                 if (snapshotMeta && isTokenCurrent()) {
+                    restoreEmptyTabs();
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
                     if (!isTokenCurrent()) return;
                     try { recalcStats(); } catch (e) {}
@@ -1630,6 +1661,7 @@
                         : 0,
                 });
                 if (indexMeta && isTokenCurrent()) {
+                    restoreEmptyTabs();
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
                     if (!isTokenCurrent()) return;
                     try { recalcStats(); } catch (e) {}
@@ -1685,7 +1717,7 @@
             taskCountMapLoadPromise = null;
             taskCountMapMeta = null;
         }
-        // 仅在“全部文档”范围也没有任何文档时打开设置；具体分组为空是合法的空状态。
+        // 仅在普通视图的“全部文档”范围也没有任何文档时打开设置；具体分组或组合板为空是合法的空状态。
         if (allDocIds.length === 0) {
             state.__tmLoadedDocIdsForTasks = [];
             state.taskTree = [];
@@ -1699,7 +1731,11 @@
                 renderLoadedState();
             }
             scheduleDeferredPostLoadWork();
-            const shouldOpenSettings = currentGroupId === 'all'
+            // 组合板还没有子看板（或筛选不到任何文档）同样是合法的空状态，
+            // 界面已有自己的空状态入口，不能当成“尚未配置文档”而弹出设置。
+            const shouldOpenSettings = !customBoardMode
+                && !options?.skipOpenSettings
+                && currentGroupId === 'all'
                 && !(Array.isArray(state.otherBlocks) && state.otherBlocks.length);
             if (shouldOpenSettings && activeModal && isTokenCurrent()) showSettings();
             if (retryEmptyDocScope || waitForDocScopeResolve) return false;
@@ -2333,7 +2369,7 @@
                 for (const docId of allDocIds) {
                     // 获取该文档的所有任务
                     const rawTasks = tasksByDoc.get(docId) || [];
-                    const cachedDoc = state.allDocuments.find(d => d.id === docId);
+                    const cachedDoc = __tmFindKnownDocById(state.allDocuments, docId);
 
                     // 获取文档名称
                     const cachedDocName = String(cachedDoc?.name || '').trim();
@@ -2369,7 +2405,7 @@
                     try { __tmMergeLocalTaskPatchIntoTaskTree([{ tasks: rootTasks }]); } catch (e) {}
 
                     // 添加到任务树
-                    if (rawTasks.length > 0 || state.selectedDocIds.includes(docId) || otherBlockDocIdSet.has(docId) || (quickAddDocId && docId === quickAddDocId)) {
+                    if (rawTasks.length > 0 || keepIds.has(docId) || otherBlockDocIdSet.has(docId) || (quickAddDocId && docId === quickAddDocId)) {
                          nextTaskTree.push({
                             id: docId,
                             name: docName,

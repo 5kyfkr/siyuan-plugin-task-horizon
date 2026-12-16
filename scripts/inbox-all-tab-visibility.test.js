@@ -25,6 +25,7 @@ let rule = { conditions: [] };
 let saves = 0;
 const storage = new Map();
 const context = vm.createContext({
+    __tmGetDocTabKeepIds: () => ({ direct: [], persistent: [] }),
     Map, Set, state, __TM_CUSTOM_BOARD_VIEW_MODE: 'comboBoard',
     SettingsStore: { data, save: async () => { saves++; } },
     Storage: { get: (key, fallback) => storage.has(key) ? storage.get(key) : fallback, set: (key, value) => storage.set(key, value) },

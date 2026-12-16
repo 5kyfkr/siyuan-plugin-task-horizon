@@ -10797,7 +10797,7 @@ return false;
         const headings = headingsRaw
             .map((h) => ({
                 id: String(h?.id || '').trim(),
-                content: String(h?.content || '').trim() || __tmT("homepage.untitledHeading"),
+                content: API.normalizeTaskContent(h?.content) || __tmT("homepage.untitledHeading"),
                 sort: Number(h?.sort) || Number(h?.rank) || 0
             }))
             .filter((h) => !!h.id);
@@ -10850,30 +10850,18 @@ return false;
             return;
         }
 
-        __tmOpenInlineEditor(anchorEl, ({ editor, close }) => {
-            const maxLen = headings.reduce((m, h) => Math.max(m, String(h?.content || '').trim().length), (__tmT("task.no2", { headingLabel: headingLabel })).length);
+        const popup = __tmOpenInlineEditor(anchorEl, ({ editor, close }) => {
+            const maxLen = headings.reduce((m, h) => Math.max(m, h.content.length), __tmT("task.no2", { headingLabel }).length);
             const w = Math.min(320, Math.max(140, maxLen * 12 + 36));
-            editor.style.minWidth = '0';
+            editor.classList.add('tm-task-heading-picker');
             editor.style.width = `${w}px`;
-            editor.style.padding = '8px';
             const wrap = document.createElement('div');
-            wrap.style.display = 'flex';
-            wrap.style.flexDirection = 'column';
-            wrap.style.gap = '4px';
+            wrap.className = 'tm-task-heading-picker__options';
 
             const makeBtn = (value, label, active) => {
                 const b = document.createElement('button');
                 b.className = 'tm-btn tm-btn-secondary';
-                b.style.padding = '6px 8px';
-                b.style.fontSize = '12px';
-                b.style.textAlign = 'left';
-                b.style.justifyContent = 'flex-start';
-                b.style.display = 'block';
-                b.style.width = '100%';
-                if (active) {
-                    b.style.borderColor = 'var(--tm-primary-color)';
-                    b.style.background = 'var(--tm-selected-bg, rgba(64, 158, 255, 0.12))';
-                }
+                if (active) b.setAttribute('aria-current', 'true');
                 b.textContent = label;
                 b.onclick = async () => {
                     await saveHeading(value, close);
@@ -10882,13 +10870,11 @@ return false;
             };
 
             wrap.appendChild(makeBtn('', __tmT("task.no2", { headingLabel: headingLabel }), !currentHeadingId));
-            headings.forEach((h) => {
-                const hid = String(h?.id || '').trim();
-                const text = String(h?.content || '').trim() || __tmT("homepage.untitledHeading");
-                wrap.appendChild(makeBtn(hid, text, hid === currentHeadingId));
-            });
+            headings.forEach(h => wrap.appendChild(makeBtn(h.id, h.content, h.id === currentHeadingId)));
             editor.appendChild(wrap);
-        });
+        }, { fitAnchorSpace: true, autoFocus: false });
+        const editor = popup?.editor;
+        (editor?.querySelector('[aria-current="true"]') || editor?.querySelector('button'))?.focus();
     };
 
     window.tmPickTaskDocInline = async function(id, el, ev) {

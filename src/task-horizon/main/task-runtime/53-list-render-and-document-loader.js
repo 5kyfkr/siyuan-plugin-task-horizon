@@ -14,7 +14,7 @@
         const colCount = Number(context.colCount) || colOrder.length || 7;
         const alwaysVisibleHeadingTasks = __tmGetAlwaysVisibleTaskDocHeadingTasks();
         if (state.filteredTasks.length === 0 && alwaysVisibleHeadingTasks.length === 0 && !state.quadrantEnabled) {
-            return `<tr><td colspan="${colCount}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}</td></tr>`;
+            return `<tr><td colspan="${colCount}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}${__tmEmptyDocActionHtml()}</td></tr>`;
         }
 
         const isGloballyLocked = GlobalLock.isLocked();
@@ -344,7 +344,7 @@
                         break;
                     case 'h2':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" data-tm-click-action="pick-heading">${esc(__tmNormalizeHeadingText(task.h2) || __tmT("common.none"))}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell" style="${getTableCellStyle('h2')}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.clickToSwitchHeading")}" data-tm-click-action="pick-heading">${__tmRenderTableHeadingContent(task.h2)}</td>`;
                         break;
                     case 'score': {
                         const v = Math.round(__tmEnsureTaskPriorityScore(task));
@@ -834,7 +834,7 @@
         appendCompletedRootGroup();
 
         if (allRows.length === 0) {
-            return `<tr><td colspan="${colCount}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}</td></tr>`;
+            return `<tr><td colspan="${colCount}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}${__tmEmptyDocActionHtml()}</td></tr>`;
         }
 
         if (virtualEnabled) {

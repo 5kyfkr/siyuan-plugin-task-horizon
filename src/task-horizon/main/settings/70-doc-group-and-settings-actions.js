@@ -1010,6 +1010,29 @@
         } catch (e) {}
     };
 
+    async function __tmRefreshAfterDocSourceRemoval(groupId) {
+        if (groupId === 'all') {
+            state.selectedDocIds = SettingsStore.data.selectedDocIds.slice();
+            window.__tmInvalidateDocScopeCache?.();
+        }
+        if (state.settingsModal) showSettings();
+        const current = SettingsStore.data.currentGroupId || 'all';
+        if (!state.modal?.isConnected || (current !== groupId && current !== 'all')) return;
+        // Resolve the remaining sources instead of deleting a tab by id: a parent,
+        // notebook or other group can still supply the same document.
+        const previous = state.activeDocId;
+        const loaded = await loadSelectedDocuments({
+            source: 'remove-doc-source', forceRefreshScope: true, showInlineLoading: false,
+            skipEmptyDocGroupCloudSync: true, skipOpenSettings: true,
+        });
+        if (loaded === false || current !== (SettingsStore.data.currentGroupId || 'all')) return;
+        if (previous && previous !== 'all' && (state.activeDocId === 'all'
+            || (state.activeDocId === previous && !__tmIsDocTabCustomGroupActiveId(previous)
+                && !__tmResolveDocTabSwitchTarget(previous, { fallbackToAll: false })))) {
+            await window.tmSwitchDoc('all');
+        }
+    }
+
     window.clearCurrentGroupDocs = async function() {
         const currentId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
         if (currentId === 'all') return;
@@ -1025,6 +1048,7 @@
             if (!confirm(message)) return;
             group.docs = [];
             group.excludedDocIds = [];
+            __tmUpdateDocTabOverrides(currentId);
             const manualArchiveMap = __tmNormalizeDocTabsManualArchivedByGroup(SettingsStore.data.docTabsManualArchivedByGroup);
             if (manualArchiveMap[currentId]) {
                 delete manualArchiveMap[currentId];
@@ -1037,7 +1061,7 @@
             }
             delete group.notebookId;
             await SettingsStore.updateDocGroups(groups);
-            showSettings();
+            await __tmRefreshAfterDocSourceRemoval(currentId);
         }
     };
 
@@ -1053,11 +1077,12 @@
             const removedDocId = String((typeof removed === 'object' ? removed?.id : removed) || '').trim();
             if (removedDocId) {
                 group.excludedDocIds = __tmGetGroupExcludedDocIds(group).filter((id) => id !== removedDocId);
+                __tmUpdateDocTabOverrides(currentId, [removedDocId]);
                 __tmClearDocManualArchivedInGroups(removedDocId, currentId);
                 __tmClearDocManualUnarchivedInGroups(removedDocId, currentId);
             }
             await SettingsStore.updateDocGroups(groups);
-            showSettings();
+            await __tmRefreshAfterDocSourceRemoval(currentId);
         }
     };
 
@@ -1079,10 +1104,11 @@
             return;
         }
         group.excludedDocIds = __tmGetGroupExcludedDocIds(group).filter((item) => item !== id);
+        __tmUpdateDocTabOverrides(currentId, [id]);
         __tmClearDocManualArchivedInGroups(id, currentId);
         __tmClearDocManualUnarchivedInGroups(id, currentId);
         await SettingsStore.updateDocGroups(groups);
-        if (state.settingsModal) showSettings();
+        await __tmRefreshAfterDocSourceRemoval(currentId);
     };
 
     window.removeOtherBlockSourceDocFromGroup = async function(docId, groupId) {
@@ -1222,6 +1248,12 @@
             }
         } catch (e) {}
 
+        const overrides = [SettingsStore.data.docTabsAlwaysVisibleByGroup, SettingsStore.data.docTabsOnlyWithTasksByGroup];
+        for (const gid of new Set(overrides.flatMap(map => Object.keys(map || {})))) {
+            if (!overrides.some(map => map?.[gid]?.includes(id))) continue;
+            __tmUpdateDocTabOverrides(gid, [id]);
+            changed = true;
+        }
         try {
             if (__tmClearDocManualArchivedInGroups(id)) changed = true;
         } catch (e) {}
@@ -1242,9 +1274,7 @@
         }
 
         await SettingsStore.save();
-        try { window.__tmInvalidateDocScopeCache?.(); } catch (e) {}
-        state.selectedDocIds = SettingsStore.data.selectedDocIds;
-        if (state.settingsModal) showSettings();
+        await __tmRefreshAfterDocSourceRemoval('all');
     };
 
     function __tmGetSettingsDocPickerRoot() {
@@ -1348,14 +1378,118 @@
         __tmFilterDocPicker(__tmGetSettingsDocPickerRoot(), value);
     };
 
-    function __tmOpenDocumentLocationPicker(selectedId = '') {
+    // No enabled value resets overrides for removed sources; no ids clears the group.
+    function __tmUpdateDocTabOverrides(groupId, ids = null, enabled = null) {
+        const data = SettingsStore.data;
+        const on = new Set(ids ? data.docTabsAlwaysVisibleByGroup?.[groupId] : []);
+        const off = new Set(ids ? data.docTabsOnlyWithTasksByGroup?.[groupId] : []);
+        const direct = enabled === null ? null : __tmGetDocTabKeepIds(groupId).direct;
+        for (const id of ids || []) {
+            on.delete(id);
+            off.delete(id);
+            if (enabled === true && !direct.has(id)) on.add(id);
+            if (enabled === false && direct.has(id)) off.add(id);
+        }
+        for (const [key, values] of [['docTabsAlwaysVisibleByGroup', on], ['docTabsOnlyWithTasksByGroup', off]]) {
+            const map = { ...data[key] };
+            if (values.size) map[groupId] = [...values];
+            else delete map[groupId];
+            data[key] = map;
+        }
+    }
+
+    // Save mixed selections (new sources and existing automatic documents) together.
+    async function __tmSetPersistentDocTabs(groupId, ids, enabled, { add = [], switchTo = '' } = {}) {
+        if (groupId !== 'all' && !__tmGetDocGroupById(groupId)) {
+            hint(__tmT('task.theTargetGroupDoesNotExist'), 'warning');
+            return;
+        }
+        const { docTabsAlwaysVisibleByGroup, docTabsOnlyWithTasksByGroup, selectedDocIds, docGroups } = SettingsStore.data;
+        try {
+            if (SettingsStore.loadError) throw new Error(SettingsStore.loadError);
+            if (ids.length) __tmUpdateDocTabOverrides(groupId, ids, enabled);
+            if (!add.length) {
+                await SettingsStore.save();
+            } else if (groupId === 'all') {
+                await SettingsStore.updateDocIds([...new Set([...(SettingsStore.data.selectedDocIds || []), ...add])]);
+                state.selectedDocIds = SettingsStore.data.selectedDocIds.slice();
+            } else {
+                const result = await __tmAddDocsToGroup(add, groupId, { deferRefresh: true });
+                if (!result.added && ids.length) await SettingsStore.save();
+            }
+        } catch (e) {
+            SettingsStore.data.docTabsAlwaysVisibleByGroup = docTabsAlwaysVisibleByGroup;
+            SettingsStore.data.docTabsOnlyWithTasksByGroup = docTabsOnlyWithTasksByGroup;
+            if (add.length && groupId === 'all') SettingsStore.data.selectedDocIds = selectedDocIds;
+            if (add.length && groupId !== 'all') SettingsStore.data.docGroups = docGroups;
+            hint(__tmT('settings.saveFailed', { value1: e.message }), 'error');
+            return;
+        }
+        if (!add.length || groupId === 'all') window.__tmInvalidateDocScopeCache?.();
+        // Preserve expanded branches, focus and scroll when only a switch changes.
+        if (state.settingsModal && add.length) showSettings();
+        if (groupId !== (SettingsStore.data.currentGroupId || 'all')) return;
+        if (switchTo) state.docTabsArchiveMode = false;
+        const loaded = await loadSelectedDocuments({ forceRefreshScope: true });
+        if (loaded === false || groupId !== (SettingsStore.data.currentGroupId || 'all')) return;
+        if (switchTo) await window.tmSwitchDoc(switchTo);
+        else if (ids.includes(state.activeDocId) && !__tmResolveDocTabSwitchTarget(state.activeDocId, { fallbackToAll: false })) {
+            await window.tmSwitchDoc('all');
+        }
+        hint(__tmT('settings.documentTabsUpdated'), 'success');
+    }
+
+    window.tmSetDocTabAlwaysVisible = async function(input, groupId, id) {
+        input.disabled = true;
+        try {
+            await __tmSetPersistentDocTabs(groupId, [id], input.checked);
+        } finally {
+            if (input.isConnected) {
+                const checked = __tmGetDocTabKeepIds(groupId).persistent.has(id);
+                // The same document can be covered by more than one source.
+                state.settingsModal?.querySelectorAll(`[data-tm-tab-switch="${CSS.escape(id)}"]`).forEach(control => { control.checked = checked; });
+                input.disabled = false;
+            }
+        }
+    };
+
+    window.tmAddDocTabs = async function(groupId = SettingsStore.data.currentGroupId || 'all') {
+        const groupName = groupId === 'all' ? __tmT('task.allDocuments') : __tmResolveDocGroupName(__tmGetDocGroupById(groupId));
+        const title = __tmT('settings.addDocumentTabsTo', { groupName });
+        const selection = await __tmOpenDocumentLocationPicker('', { groupId, title });
+        if (!selection) return;
+        const { add, keep } = selection;
+        const switchTo = add.length + keep.length === 1 ? add[0] || keep[0] : '';
+        await __tmSetPersistentDocTabs(groupId, keep, true, { add, switchTo });
+    };
+
+    async function __tmDocTabPickerStatus(groupId) {
+        const entries = __tmGetCurrentGroupSourceEntries(groupId);
+        const { direct, persistent, excluded } = __tmGetDocTabKeepIds(groupId, entries);
+        const scope = new Set(direct);
+        await Promise.all(entries.filter(entry => entry.recursive).map(entry =>
+            __tmExpandSourceEntryDocIds(entry, id => scope.add(id), { completeScope: true })));
+        const archived = new Set(__tmGetManualArchivedDocIdsForGroup(groupId));
+        const status = (key, action = '') => ({ label: __tmT(`settings.documentTabState.${key}`), action, disabled: !action });
+        return (id) => {
+            if (id === SettingsStore.data.newTaskDocId) return status('inbox');
+            if (excluded.has(id)) return status('hidden');
+            if (archived.has(id)) return status('archived');
+            if (!scope.has(id)) return status('add', 'add');
+            if (persistent.has(id)) return status(direct.has(id) ? 'added' : 'persistent');
+            if (direct.has(id)) return status('direct', 'keep');
+            return status('keep', 'keep');
+        };
+    }
+
+    function __tmOpenDocumentLocationPicker(selectedId = '', tabOptions = null) {
         return new Promise((resolve) => {
             const modal = document.createElement('div');
             modal.className = 'tm-doc-group-manager__picker-dialog tm-document-location-picker';
             modal.innerHTML = `
                 <section class="tm-doc-group-manager__picker-dialog-box" role="dialog" aria-modal="true" aria-labelledby="tmDocumentLocationTitle">
                     <header class="tm-doc-group-manager__picker-dialog-head">
-                        <h3 id="tmDocumentLocationTitle">${__tmT("settings.chooseCreationLocation")}</h3>
+                        <h3 id="tmDocumentLocationTitle">${tabOptions ? esc(tabOptions.title) : __tmT("settings.chooseCreationLocation")}</h3>
                         <button type="button" class="tm-doc-group-manager__picker-dialog-close" data-tm-location-close aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("common.close")}">${__tmRenderLucideIcon('x')}</button>
                     </header>
                     <div class="tm-doc-group-manager__picker" data-tm-doc-picker>
@@ -1369,9 +1503,9 @@
                         </div>
                         <div class="tm-doc-group-manager__picker-tree" data-tm-doc-picker-tree aria-busy="true"></div>
                         <div class="tm-doc-group-manager__picker-footer">
-                            <span class="tm-doc-group-manager__picker-selected" data-tm-location-selected>${__tmT("settings.selectParentDocument")}</span>
+                            <span class="tm-doc-group-manager__picker-selected" data-tm-location-selected>${tabOptions ? '' : __tmT("settings.selectParentDocument")}</span>
                             <div class="tm-doc-group-manager__picker-actions">
-                                <button type="button" class="tm-btn tm-btn-primary tm-doc-group-manager__add-button" data-tm-location-confirm disabled>${__tmT("settings.selectLocation")}</button>
+                                <button type="button" class="tm-btn tm-btn-primary tm-doc-group-manager__add-button" data-tm-location-confirm disabled>${__tmT(tabOptions ? 'common.ok' : 'settings.selectLocation')}</button>
                             </div>
                         </div>
                     </div>
@@ -1385,6 +1519,17 @@
             const confirmBtn = root.querySelector('[data-tm-location-confirm]');
             const selectedLabel = root.querySelector('[data-tm-location-selected]');
             let documents = [];
+            const selectedIds = new Set();
+            let statusForDoc = null;
+            const selection = () => {
+                const add = [], keep = [];
+                for (const id of selectedIds) {
+                    const action = statusForDoc(id).action;
+                    if (action === 'add') add.push(id);
+                    if (action === 'keep') keep.push(id);
+                }
+                return { add, keep };
+            };
             let closed = false;
             const close = (value = null) => {
                 if (closed) return;
@@ -1395,6 +1540,15 @@
             };
             const removeFromStack = __tmModalStackBind(() => close());
             const syncSelection = () => {
+                if (tabOptions) {
+                    const { add, keep } = selection();
+                    confirmBtn.disabled = !(add.length || keep.length);
+                    selectedLabel.textContent = [
+                        add.length && __tmT('settings.documentTabsToAdd', { count: add.length }),
+                        keep.length && __tmT('settings.documentTabsToKeep', { count: keep.length }),
+                    ].filter(Boolean).join(' · ') || __tmT('settings.selectDocumentsFirst');
+                    return;
+                }
                 const doc = documents.find(item => item.id === selectedId);
                 confirmBtn.disabled = !doc;
                 selectedLabel.textContent = doc?.path || doc?.name || __tmT("settings.selectParentDocument");
@@ -1406,11 +1560,22 @@
                 treeEl.setAttribute('aria-busy', 'true');
                 treeEl.innerHTML = `<div class="tm-doc-group-manager__picker-skeleton" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("settings.loadingDocuments")}"><span></span><span></span><span></span></div>`;
                 try {
-                    const [docs, notebooks] = await Promise.all([API.getAllDocuments(), API.lsNotebooks()]);
+                    const [docs, notebooks, status] = await Promise.all([
+                        API.getAllDocuments(), API.lsNotebooks(),
+                        tabOptions && __tmDocTabPickerStatus(tabOptions.groupId),
+                    ]);
                     if (closed) return;
                     documents = docs;
+                    statusForDoc = status;
+                    if (tabOptions && docs.length) state.allDocuments = docs;
+                    if (selectedIds.size) {
+                        const available = new Set(docs.map(doc => doc.id));
+                        for (const id of selectedIds) if (!available.has(id) || status(id).disabled) selectedIds.delete(id);
+                    }
                     const tree = __tmBuildSettingsDocPickerTree(docs, notebooks);
-                    treeEl.innerHTML = __tmRenderDocPickerTree(tree, { selectedIds: new Set([selectedId]), singleSelect: true })
+                    treeEl.innerHTML = (tabOptions
+                        ? __tmRenderDocPickerTree(tree, { selectedIds, statusForDoc })
+                        : __tmRenderDocPickerTree(tree, { selectedIds: new Set([selectedId]), singleSelect: true }))
                         + `<div class="tm-doc-group-manager__picker-empty" data-tm-doc-picker-empty hidden>${__tmT("calendar.noMatchingDocuments")}</div>`;
                     let ancestor = treeEl.querySelector('input:checked')?.closest('details');
                     while (ancestor) {
@@ -1420,6 +1585,7 @@
                     __tmFilterDocPicker(root, input.value);
                 } catch (e) {
                     documents = [];
+                    selectedIds.clear();
                     treeEl.textContent = __tmT("settings.failedToReadTheDocument", { value1: String(e?.message || e || '') });
                 } finally {
                     if (!closed) {
@@ -1437,10 +1603,12 @@
             };
             treeEl.onchange = ev => {
                 if (!(ev.target instanceof HTMLInputElement) || !ev.target.matches('[data-tm-doc-picker-checkbox]')) return;
-                selectedId = ev.target.value;
+                if (!tabOptions) selectedId = ev.target.value;
+                else if (ev.target.checked) selectedIds.add(ev.target.value);
+                else selectedIds.delete(ev.target.value);
                 syncSelection();
             };
-            confirmBtn.onclick = () => close(documents.find(doc => doc.id === selectedId) || null);
+            confirmBtn.onclick = () => close(tabOptions ? selection() : documents.find(doc => doc.id === selectedId) || null);
             modal.querySelector('[data-tm-location-close]').onclick = () => close();
             modal.onclick = ev => { if (ev.target === modal) close(); };
             refreshBtn.onclick = () => { void load(); };
@@ -1600,14 +1768,15 @@
             return { added: 0, existed: 0, group: null };
         }
 
-        const groups = Array.isArray(SettingsStore.data.docGroups) ? SettingsStore.data.docGroups : [];
-        const group = groups.find((item) => String(item?.id || '').trim() === targetGroupId);
+        const groups = (SettingsStore.data.docGroups || []).slice();
+        const index = groups.findIndex(item => String(item?.id || '').trim() === targetGroupId);
+        const group = index < 0 ? null : { ...groups[index], docs: [...(groups[index].docs || [])] };
         if (!group) {
             hint(__tmT("task.theTargetGroupDoesNotExist"), 'warning');
             return { added: 0, existed: 0, group: null };
         }
 
-        if (!Array.isArray(group.docs)) group.docs = [];
+        groups[index] = group;
         let added = 0;
         let existed = 0;
         docIds.forEach((docId) => {
@@ -1627,6 +1796,7 @@
         }
 
         await SettingsStore.updateDocGroups(groups);
+        if (options.deferRefresh) return { added, existed, group };
 
         await Promise.allSettled(docIds.map(async (docId) => {
             const docMeta = await fetchDocMeta(docId);
@@ -1839,17 +2009,17 @@
 
     // 根据索引移除文档
     window.removeDocByIndex = async function(index) {
+        __tmUpdateDocTabOverrides('all', [SettingsStore.data.selectedDocIds[index]]);
         await SettingsStore.removeDocId(index);
-        state.selectedDocIds = SettingsStore.data.selectedDocIds;
-        if (state.settingsModal) showSettings(); // 重新渲染设置界面
+        await __tmRefreshAfterDocSourceRemoval('all');
     };
 
     // 清空所有文档
     window.clearAllDocs = async function() {
         if (!confirm(__tmT("settings.clearAllSelectedDocuments"))) return;
+        __tmUpdateDocTabOverrides('all', SettingsStore.data.selectedDocIds);
         await SettingsStore.clearDocIds();
-        state.selectedDocIds = SettingsStore.data.selectedDocIds;
-        if (state.settingsModal) showSettings(); // 重新渲染设置界面
+        await __tmRefreshAfterDocSourceRemoval('all');
     };
 
     window.updateQueryLimit = async function(value) {

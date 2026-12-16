@@ -6,6 +6,26 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.6
+
+**Document groups and tabs**
+
+- **Always show** is on by default for documents you add manually. Their tabs stay visible before you add the first task and after you finish the last one. Turn it off to let task status determine tab visibility without removing the document from the group.
+- Expand a parent document or notebook in group settings to turn on **Always show** for individual documents collected automatically. Parent and child tabs have independent settings. You can also right-click a tab to change this setting.
+- Click **+** on the tab bar or right-click and choose **Add document tabs** to add several documents at once. The tab bar now updates as soon as you remove a document.
+- The **New task** dialog now lists empty documents you added manually or set to **Always show**. You can also click **New task** directly on an empty document tab in table, checklist, timeline, and Kanban views.
+
+**Table and timeline**
+
+- The H2 column now shows block reference labels and matches the formatting of group headings. The heading picker scrolls and opens at the current heading.
+
+**Board sets**
+
+- Switching to the board sets view no longer opens plugin settings if you haven’t created a board set or added any boards yet.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.5
 
 **Custom date columns**
@@ -17,9 +37,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Mobile · Kanban and board sets**
 
 - Column headings and tabs appear first, followed by cards in batches. You can switch columns while cards load and stay on the tab you selected.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.4
 

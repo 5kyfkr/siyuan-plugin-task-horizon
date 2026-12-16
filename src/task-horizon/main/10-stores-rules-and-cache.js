@@ -3086,10 +3086,16 @@
                 return '';
             }
         })();
+        const groupId = String(opts.groupId || data.currentGroupId || 'all').trim() || 'all';
+        const keep = __tmGetDocTabKeepIds(groupId);
         const payload = {
-            v: 1,
+            v: 2,
             day,
-            groupId: String(opts.groupId || data.currentGroupId || 'all').trim() || 'all',
+            groupId,
+            directDocTabs: [...keep.direct].sort(),
+            persistentDocTabs: [...keep.persistent].sort(),
+            archivedDocTabs: data.docTabsManualArchivedByGroup?.[groupId] || [],
+            unarchivedDocTabs: data.docTabsManualUnarchivedByGroup?.[groupId] || [],
             viewMode,
             activeDocId: String(opts.activeDocId || state?.activeDocId || 'all').trim() || 'all',
             ruleId: String(state?.currentRule ?? data.currentRule ?? '').trim(),
@@ -3303,7 +3309,9 @@
             activeDocId,
             preserve,
             queryLimit: Number.isFinite(Number(opts.queryLimit)) ? Math.max(1, Math.round(Number(opts.queryLimit))) : 0,
-            taskTree: __tmCloneTaskSnapshotValue(Array.isArray(state.taskTree) ? state.taskTree : [], 0) || [],
+            // A tab restored from document metadata isn't a task checkpoint.
+            taskTree: __tmCloneTaskSnapshotValue((Array.isArray(state.taskTree) ? state.taskTree : [])
+                .filter(doc => !doc?.__tmEmptyTabPlaceholder || doc.tasks?.length), 0) || [],
             otherBlocks: __tmCloneTaskSnapshotValue(Array.isArray(state.otherBlocks) ? state.otherBlocks : [], 0) || [],
         };
         try {
@@ -5408,7 +5416,7 @@
     const __TM_DOC_GROUP_SETTINGS_KEYS = Object.freeze([
         'selectedDocIds', 'defaultDocId', 'defaultDocIdByGroup', 'showCompletedTasksByGroup',
         'allDocsExcludedDocIds', 'docGroups', 'docTabCustomGroups', 'otherBlockRefs',
-        'docPinnedByGroup', 'docTabsManualArchivedByGroup', 'docTabsManualUnarchivedByGroup',
+        'docPinnedByGroup', 'docTabsManualArchivedByGroup', 'docTabsManualUnarchivedByGroup', 'docTabsAlwaysVisibleByGroup', 'docTabsOnlyWithTasksByGroup',
     ]);
 
     const __TM_LEGACY_TASK_TITLE_SETTING_KEYS = Object.freeze([
@@ -9732,6 +9740,9 @@
             // 文档页签手动移出归档（按分组存储，覆盖自动归档状态）
             // 结构: { [groupId]: ['docId1', 'docId2'] }
             docTabsManualUnarchivedByGroup: {},
+            // Only persist exceptions: automatic documents opted in, manual documents opted out.
+            docTabsAlwaysVisibleByGroup: {},
+            docTabsOnlyWithTasksByGroup: {},
             // 文档页签自定义分组
             // 结构: [{ id: 'uuid', name: '分组名', entries: [{ id: 'docId', includeChildren: boolean }] }]
             docTabCustomGroups: [],
@@ -11120,6 +11131,8 @@
             this.data.docPinnedByGroup = Storage.get('tm_doc_pinned_by_group', this.data.docPinnedByGroup) || {};
             this.data.docTabsManualArchivedByGroup = __tmNormalizeDocTabsManualArchivedByGroup(Storage.get('tm_doc_tabs_manual_archived_by_group', this.data.docTabsManualArchivedByGroup));
             this.data.docTabsManualUnarchivedByGroup = __tmNormalizeDocTabsManualArchivedByGroup(Storage.get('tm_doc_tabs_manual_unarchived_by_group', this.data.docTabsManualUnarchivedByGroup));
+            this.data.docTabsAlwaysVisibleByGroup = __tmNormalizeDocTabsManualArchivedByGroup(Storage.get('tm_doc_tabs_always_visible_by_group', this.data.docTabsAlwaysVisibleByGroup));
+            this.data.docTabsOnlyWithTasksByGroup = __tmNormalizeDocTabsManualArchivedByGroup(Storage.get('tm_doc_tabs_only_with_tasks_by_group', this.data.docTabsOnlyWithTasksByGroup));
             this.data.currentGroupId = Storage.get('tm_current_group_id', 'all');
             this.data.customStatusOptions = Storage.get('tm_custom_status_options', this.data.customStatusOptions);
             this.data.customDurationOptions = Storage.get('tm_custom_duration_options', this.data.customDurationOptions);
@@ -11734,6 +11747,8 @@
             Storage.set('tm_doc_pinned_by_group', this.data.docPinnedByGroup || {});
             Storage.set('tm_doc_tabs_manual_archived_by_group', __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsManualArchivedByGroup));
             Storage.set('tm_doc_tabs_manual_unarchived_by_group', __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsManualUnarchivedByGroup));
+            Storage.set('tm_doc_tabs_always_visible_by_group', __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsAlwaysVisibleByGroup));
+            Storage.set('tm_doc_tabs_only_with_tasks_by_group', __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsOnlyWithTasksByGroup));
             Storage.set('tm_current_group_id', this.data.currentGroupId);
             __tmNormalizeCheckboxStatusBindingConfig(this.data);
             Storage.set('tm_custom_status_options', this.data.customStatusOptions);
@@ -11963,6 +11978,8 @@
             this.data.docPinnedByGroup = normalizedPinMap;
             this.data.docTabsManualArchivedByGroup = __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsManualArchivedByGroup);
             this.data.docTabsManualUnarchivedByGroup = __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsManualUnarchivedByGroup);
+            this.data.docTabsAlwaysVisibleByGroup = __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsAlwaysVisibleByGroup);
+            this.data.docTabsOnlyWithTasksByGroup = __tmNormalizeDocTabsManualArchivedByGroup(this.data.docTabsOnlyWithTasksByGroup);
             const seed = Number(this.data.docColorSeed);
             this.data.docColorSeed = (Number.isFinite(seed) && seed > 0) ? Math.floor(seed) : 1;
             this.data.docDefaultColorScheme.seed = this.data.docColorSeed;
@@ -12487,6 +12504,8 @@
                 };
                 this.data.docTabsManualArchivedByGroup = cleanMap(this.data.docTabsManualArchivedByGroup);
                 this.data.docTabsManualUnarchivedByGroup = cleanMap(this.data.docTabsManualUnarchivedByGroup);
+                this.data.docTabsAlwaysVisibleByGroup = cleanMap(this.data.docTabsAlwaysVisibleByGroup);
+                this.data.docTabsOnlyWithTasksByGroup = cleanMap(this.data.docTabsOnlyWithTasksByGroup);
                 this.data.showCompletedTasksByGroup = cleanMap(this.data.showCompletedTasksByGroup);
                 const removedIdSet = new Set(removedIds);
                 this.data.docTabCustomGroups = __tmNormalizeDocTabCustomGroups(this.data.docTabCustomGroups)

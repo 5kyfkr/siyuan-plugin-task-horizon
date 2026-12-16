@@ -84,6 +84,9 @@ const archiveContext = vm.createContext({
     Map, Set, SettingsStore: { data: { currentGroupId: 'all', docTabsManualArchiveOnly: false } },
     __tmTaskStore: { getFlatMap: () => projected },
     __tmIsTaskDoneEffective: (task) => task.done === true,
+    __tmGetCurrentGroupSourceEntries: () => [],
+    __tmGetExcludedDocIdsForGroup: () => [],
+    __tmNormalizeDocGroupExcludedDocIds: ids => ids || [],
     __tmIsDocManuallyArchivedInGroup: () => false,
     __tmIsDocManuallyUnarchivedInGroup: () => false,
 });

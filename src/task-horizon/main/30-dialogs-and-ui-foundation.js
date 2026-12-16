@@ -884,14 +884,69 @@
         return !!__tmGetDocTaskStateForTabs(doc).isArchived;
     }
 
+    async function __tmEnsureDocTabMetadata(ids, { requirePath = false } = {}) {
+        const missing = [...ids].filter(id => {
+            const doc = __tmFindKnownDocById(state.allDocuments, id);
+            return !doc?.name || (requirePath && (!doc.notebook || !doc.path));
+        });
+        if (!missing.length) return;
+        const fetched = await API.getDocMetaByIds(missing).catch(() => new Map());
+        const additions = [];
+        fetched.forEach((doc, id) => {
+            const known = __tmFindKnownDocById(state.allDocuments, id);
+            if (!known) additions.push(doc);
+            else {
+                if (!known.name) known.name = doc.name;
+                if (requirePath && doc.notebook) Object.assign(known, { notebook: doc.notebook, path: doc.path, storagePath: doc.storagePath });
+            }
+        });
+        // Append together so the shared position index only needs to rebuild once.
+        for (const doc of additions) (state.allDocuments ||= []).push(doc);
+    }
+
+    function __tmDocMatchesSourceEntries(doc, entries) {
+        if (!doc?.id) return false;
+        const ancestors = new Set(String(doc.storagePath || '').split('/').slice(0, -1));
+        return entries.some(entry => {
+            if (entry.excludedDocIds?.includes(doc.id)) return false;
+            if (entry.kind === 'notebook') return entry.id === doc.notebook;
+            return entry.id === doc.id || (entry.recursive && (entry.id === doc.notebook || ancestors.has(entry.id)));
+        });
+    }
+
+    function __tmGetDocTabKeepIds(groupId, entries = __tmGetCurrentGroupSourceEntries(groupId)) {
+        const gid = String(groupId || 'all').trim() || 'all';
+        const excluded = new Set(__tmGetExcludedDocIdsForGroup(gid));
+        const direct = new Set(entries
+            .filter(entry => entry.kind === 'doc' && !excluded.has(entry.id) && !entry.excludedDocIds?.includes(entry.id))
+            .map(entry => entry.id));
+        // A manual source remains selectable even when its empty tab has been turned off.
+        const disabled = new Set(__tmNormalizeDocGroupExcludedDocIds(SettingsStore.data.docTabsOnlyWithTasksByGroup?.[gid]));
+        const automatic = new Set(__tmNormalizeDocGroupExcludedDocIds(SettingsStore.data.docTabsAlwaysVisibleByGroup?.[gid])
+            .filter(id => !direct.has(id) && !excluded.has(id)));
+        const persistent = new Set([...direct].filter(id => !disabled.has(id)));
+        for (const id of automatic) persistent.add(id);
+        return { direct, automatic, persistent, excluded };
+    }
+
     function __tmDocShouldShowInDocTabs(doc, options = {}) {
         const docState = __tmGetDocTaskStateForTabs(doc, options?.docStateCache);
-        if (!docState.hasAny) return false;
         const docId = String(doc?.id || '').trim();
+        if (!docId) return false;
         const groupId = String(options?.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+        let keep = null;
+        if (!docState.hasUndone) {
+            const key = `#docTabKeep:${groupId}`;
+            keep = options.docStateCache?.get(key);
+            if (!keep) {
+                keep = __tmGetDocTabKeepIds(groupId);
+                options.docStateCache?.set(key, keep);
+            }
+        }
+        if (!docState.hasAny && !keep?.persistent.has(docId)) return false;
         const manuallyArchived = __tmIsDocManuallyArchivedInGroup(docId, groupId);
         const manuallyUnarchived = __tmIsDocManuallyUnarchivedInGroup(docId, groupId);
-        const automaticallyArchived = SettingsStore?.data?.docTabsManualArchiveOnly !== true && docState.isArchived;
+        const automaticallyArchived = SettingsStore?.data?.docTabsManualArchiveOnly !== true && docState.isArchived && !keep?.persistent.has(docId);
         if (manuallyUnarchived) return options?.archiveMode === true ? false : true;
         if (manuallyArchived) return options?.archiveMode === true;
         if (options?.archiveMode === true) return !!(automaticallyArchived || manuallyArchived);
@@ -13676,9 +13731,11 @@ return Number(state.contextInteractionQuietUntil || 0);
             ? (Array.isArray(state.taskTree) ? state.taskTree : []).find((doc) => String(doc?.id || '').trim() === id)
             : null;
         const docTabStateForMenu = docForMenu ? __tmGetDocTaskStateForTabs(docForMenu) : { hasAny: false, hasUndone: false, isArchived: false };
+        const persistent = !isOtherBlocksTab && id !== SettingsStore.data.newTaskDocId && __tmGetDocTabKeepIds(pinGroupId).persistent.has(id);
         const docTabManuallyArchived = __tmIsDocManuallyArchivedInGroup(id, pinGroupId);
         const docTabManuallyUnarchived = __tmIsDocManuallyUnarchivedInGroup(id, pinGroupId);
         const canManuallyArchiveDocTab = docTabStateForMenu.hasUndone
+            || persistent
             || (SettingsStore.data.docTabsManualArchiveOnly === true && docTabStateForMenu.hasAny)
             || docTabManuallyUnarchived;
         const canMoveDocOutOfArchiveTab = docTabManuallyArchived || docTabStateForMenu.isArchived;
@@ -13744,10 +13801,15 @@ return Number(state.contextInteractionQuietUntil || 0);
                 } catch (e) {}
                 await loadSelectedDocuments();
             }));
+            if (persistent || (__tmIsLikelyBlockId(id) && id !== SettingsStore.data.newTaskDocId && !excludedInGroup && !docTabManuallyArchived)) {
+                menu.appendChild(item(__tmRenderContextMenuLabel('eye', __tmT(persistent ? 'task.stopKeepingDocumentTab' : 'task.keepDocumentTab')), async () => {
+                    await __tmSetPersistentDocTabs(pinGroupId, [id], !persistent);
+                }));
+            }
             if (canManuallyArchiveDocTab && state.docTabsArchiveMode !== true && !docTabManuallyArchived) {
                 menu.appendChild(item(__tmRenderContextMenuLabel('archive', __tmT("task.archiveTab")), async () => {
                     const result = docTabManuallyUnarchived && SettingsStore.data.docTabsManualArchiveOnly !== true
-                        && !docTabStateForMenu.hasUndone
+                        && docTabStateForMenu.isArchived && !persistent
                         ? await __tmSetDocManualUnarchivedForGroup(id, false, pinGroupId)
                         : await __tmSetDocManualArchivedForGroup(id, true, pinGroupId);
                     if (result?.changed) hint(__tmT("task.tabArchived"), 'success');
@@ -13757,7 +13819,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     let result;
                     if (docTabManuallyArchived) {
                         result = await __tmSetDocManualArchivedForGroup(id, false, pinGroupId);
-                        if (result?.changed && docTabStateForMenu.isArchived && SettingsStore.data.docTabsManualArchiveOnly !== true) {
+                        if (result?.changed && !persistent && docTabStateForMenu.isArchived && SettingsStore.data.docTabsManualArchiveOnly !== true) {
                             result = await __tmSetDocManualUnarchivedForGroup(id, true, pinGroupId);
                         }
                     } else {
@@ -14421,6 +14483,9 @@ return Number(state.contextInteractionQuietUntil || 0);
         header.style.cssText = 'padding:2px 2px 0; font-size:12px; color:var(--tm-secondary-text); line-height:1.5;';
         header.textContent = __tmT("task.tabBar", { groupName: groupName });
         menu.appendChild(header);
+        menu.appendChild(__tmBuildAllDocTabMenuActionButton(__tmRenderContextMenuLabel('plus', __tmT('task.addDocumentTab')), () => {
+            window.tmAddDocTabs();
+        }, { compact: true, stretch: false }));
         menu.appendChild(__tmBuildAllDocTabMenuActionButton(__tmRenderContextMenuLabel('plus', __tmT("task.newTabGroup")), () => {
             window.tmCreateDocTabCustomGroupFromSettings?.();
         }, { compact: true, stretch: false }));
@@ -16033,7 +16098,20 @@ return Number(state.contextInteractionQuietUntil || 0);
                         }
                         taskCountMap = new Map(docIds.map(id => [id, meta.docFreshnessMap.get(id).taskCount]));
                     }
-                    return { snapshot, docIds, taskCountMap, canRestore, repairedDocIds, recentRepairs, repairBase: selection.repairBase,
+                    // Sparse snapshots omit empty documents. Keep verified task repairs and
+                    // materialize only known zero-count tabs, without mutating the pooled tree.
+                    const emptyTabs = [];
+                    if (snapshot.taskTree.length < expectedDocs.size) {
+                        const cachedIds = new Set(snapshot.taskTree.map(doc => doc.id));
+                        for (const id of __tmGetDocTabKeepIds(groupId).persistent) {
+                            if (!expectedDocs.has(id) || cachedIds.has(id)) continue;
+                            if (taskCountMap?.get(id) !== 0) return null;
+                            const doc = __tmFindKnownDocById(state.allDocuments, id);
+                            if (!doc?.name) return null;
+                            emptyTabs.push({ ...doc, tasks: [], __tmEmptyTabPlaceholder: true });
+                        }
+                    }
+                    return { snapshot, docIds, taskCountMap, emptyTabs, canRestore, repairedDocIds, recentRepairs, repairBase: selection.repairBase,
                         sessionHit: selection.lookup === 'session', pendingDocIds: selection.pendingDocIds };
                 }
             }
@@ -16121,6 +16199,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     taskCountMap: cached.taskCountMap
                 });
                 if (snapshotMeta) {
+                    if (cached.emptyTabs.length) state.taskTree = state.taskTree.concat(cached.emptyTabs);
                     cached.recentRepairs?.forEach((record, id) => { record.readToken = globalThis.__tmTaskStore?.captureRead?.([id]); });
                     try { recalcStats(); } catch (e) {}
                     let viewSnapshotMeta = null;
@@ -20401,14 +20480,18 @@ return Number(state.contextInteractionQuietUntil || 0);
         return `<span class="${cls}">${__tmPhosphorBoldSvg(iconName, { ...options, size, className: 'tm-inline-icon__svg' })}</span>`;
     }
 
+    function __tmRenderHeadingContentHtml(text) {
+        const rawText = String(text || '');
+        return (rawText.trim() && typeof API !== 'undefined' && API && typeof API.renderTaskContentHtml === 'function')
+            ? API.renderTaskContentHtml(rawText, rawText)
+            : esc(rawText);
+    }
+
     function __tmRenderHeadingLevelIconLabel(text, level, options = {}) {
         const cls = ['tm-icon-label', String(options?.className || '').trim()].filter(Boolean).join(' ');
         const style = String(options?.style || '').trim();
         const styleAttr = style ? ` style="${__tmEscAttr(style)}"` : '';
-        const rawText = String(text || '');
-        const contentHtml = (rawText.trim() && typeof API !== 'undefined' && API && typeof API.renderTaskContentHtml === 'function')
-            ? API.renderTaskContentHtml(rawText, rawText)
-            : esc(rawText);
+        const contentHtml = __tmRenderHeadingContentHtml(text);
         return `<span class="${cls}"${styleAttr}>${__tmRenderHeadingLevelInlineIcon(level, { size: options?.size || 14 })}<span>${contentHtml}</span></span>`;
     }
 

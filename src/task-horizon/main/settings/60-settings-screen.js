@@ -77,7 +77,9 @@
             group.nodesById.forEach((node) => {
                 const splitAt = node.path.lastIndexOf('/');
                 const parentPath = splitAt > 0 ? node.path.slice(0, splitAt) : '';
-                const parent = parentPath ? pathMap.get(parentPath) : null;
+                // A title path isn't unique when siblings have the same name.
+                const parentId = String(node.doc.storagePath || '').split('/').at(-2);
+                const parent = parentId ? group.nodesById.get(parentId) : parentPath ? pathMap.get(parentPath) : null;
                 if (parent && parent !== node) parent.children.push(node);
                 else group.roots.push(node);
             });
@@ -100,25 +102,27 @@
             const docId = String(node?.id || '').trim();
             if (!docId) return '';
             const displayName = __tmGetDocDisplayName(node.doc, node.name || __tmT("kernel.untitledDocument"));
-            const alreadyAdded = disabledIds.has(docId);
-            const checked = alreadyAdded || selectedIds.has(docId);
+            const status = options.statusForDoc?.(docId);
+            const alreadyAdded = disabledIds.has(docId) || status?.disabled === true;
+            const checked = disabledIds.has(docId) || selectedIds.has(docId);
             const hasChildren = Array.isArray(node.children) && node.children.length > 0;
             const searchText = [displayName, node.name, node.alias, node.path, docId].filter(Boolean).join(' ');
-            const rowTag = hasChildren ? 'span' : 'div';
+            // A disabled label swallows clicks on the title instead of opening its branch.
+            const expandOnly = hasChildren && alreadyAdded;
             const row = `
-                <${rowTag} class="tm-doc-group-manager__picker-row${alreadyAdded ? ' is-added' : ''}"
+                <span class="tm-doc-group-manager__picker-row${alreadyAdded ? ' is-added' : ''}"
                     data-tm-doc-picker-row data-tm-doc-picker-search="${esc(searchText)}"
                     style="--tm-doc-picker-depth:${Math.max(0, depth)}">
                     ${hasChildren ? `<span class="tm-doc-group-manager__picker-chevron" aria-hidden="true">${icon('chevron-right', 14)}</span>` : ''}
-                    <label class="tm-doc-group-manager__picker-label" onclick="event.stopPropagation()">
+                    ${expandOnly ? '<span class="tm-doc-group-manager__picker-label">' : '<label class="tm-doc-group-manager__picker-label" onclick="event.stopPropagation()">'}
                         <input type="${singleSelect ? 'radio' : 'checkbox'}" ${singleSelect ? 'name="tm-document-location"' : ''} data-tm-doc-picker-checkbox value="${esc(docId)}"
                             ${checked ? 'checked' : ''}${alreadyAdded ? ' disabled' : ''}
-                            ${singleSelect ? '' : `onchange="tmToggleSettingsDocPickerSelection('${escSq(docId)}', this.checked)"`}>
+                            ${singleSelect || options.statusForDoc ? '' : `onchange="tmToggleSettingsDocPickerSelection('${escSq(docId)}', this.checked)"`}>
                         ${__tmRenderDocIcon(node.doc, { size: 14, className: 'tm-doc-group-manager__picker-doc-icon', fallbackHtml: `<span class="tm-doc-group-manager__picker-doc-icon">${fallbackDocIcon}</span>` })}
                         <span class="tm-doc-group-manager__picker-name" title="${esc(node.path || displayName)}">${esc(displayName)}</span>
-                        ${alreadyAdded ? `<span class="tm-doc-group-manager__picker-status">${__tmT("settings.added")}</span>` : ''}
-                    </label>
-                </${rowTag}>
+                        ${status || alreadyAdded ? `<span class="tm-doc-group-manager__picker-status">${esc(status?.label || __tmT("settings.added"))}</span>` : ''}
+                    ${expandOnly ? '</span>' : '</label>'}
+                </span>
             `;
             if (!hasChildren) return `<div class="tm-doc-group-manager__picker-item" data-tm-doc-picker-item>${row}</div>`;
             return `
@@ -141,6 +145,129 @@
             </details>
         `).join('');
     }
+
+    // All sources use the same compact row. Only the name toggles the branch; the
+    // switch never selects descendants or changes the document collection scope.
+    function __tmRenderSettingsSourceRow({ id, name, groupId, keep, archived, path, badges = '', actions = '',
+        kind = 'doc', expandable = false, depth = 0, canKeep = true, expanded = false }) {
+        const mainTag = expandable ? 'button' : 'div';
+        const toggleAttrs = expandable
+            ? `type="button" data-tm-source-toggle="${esc(id)}" aria-expanded="${expanded}"`
+                + (depth ? '' : ` onclick="tmToggleSettingsSource(this, '${escSq(groupId)}', '${escSq(kind)}')"`)
+            : '';
+        const isArchived = canKeep && archived.has(id);
+        const inbox = id === SettingsStore.data.newTaskDocId;
+        const switchLabel = __tmT('settings.documentTabState.persistent');
+        const icon = key => __tmRenderLucideIcon(key, '', { size: 14 });
+        return `
+            <div class="tm-doc-group-manager__source-row" data-tm-tab-doc-id="${esc(id)}" style="--tm-source-depth:${depth}">
+                <${mainTag} class="tm-doc-group-manager__source-main" ${toggleAttrs}>
+                    <span class="tm-doc-group-manager__source-chevron">${expandable ? icon('chevron-right') : ''}</span>
+                    <span class="tm-doc-group-manager__source-icon">${icon(kind === 'notebook' ? 'archive' : 'file-text')}</span>
+                    <span class="tm-doc-group-manager__source-copy">
+                        <span class="tm-doc-group-manager__source-top">
+                            <span class="tm-doc-group-manager__source-name" title="${esc(name)}">${esc(name)}</span>
+                            ${badges}
+                            ${isArchived ? `<span class="tm-doc-group-manager__badge">${__tmT('settings.documentTabState.archived')}</span>` : ''}
+                        </span>
+                        ${path?.text ? `<span class="tm-doc-group-manager__source-path" title="${esc(path.title)}">${esc(path.text)}</span>` : ''}
+                    </span>
+                </${mainTag}>
+                <div class="tm-doc-group-manager__source-actions">
+                    ${actions}
+                    ${canKeep && !isArchived ? `
+                        <label class="tm-doc-group-manager__tab-switch" title="${esc(__tmT('settings.documentTabSwitchHint'))}">
+                            <span>${switchLabel}</span>
+                            <input type="checkbox" class="b3-switch fn__flex-center" data-tm-tab-switch="${esc(id)}"
+                                ${inbox || keep.persistent.has(id) ? 'checked' : ''} ${inbox ? 'disabled' : ''}
+                                aria-label="${esc(switchLabel + ' · ' + name)}"
+                                onchange="tmSetDocTabAlwaysVisible(this, '${escSq(groupId)}', '${escSq(id)}')">
+                        </label>` : ''}
+                </div>
+            </div>`;
+    }
+
+    // Load only the expanded root (including empty documents past the normal task
+    // scan limit). Nested branches share this result and render only visible rows.
+    window.tmToggleSettingsSource = async function(button, groupId, kind) {
+        const row = button.closest('[data-tm-tab-doc-id]');
+        const parentId = button.dataset.tmSourceToggle;
+        if (button.getAttribute('aria-expanded') === 'true') {
+            button.setAttribute('aria-expanded', 'false');
+            const panel = row.nextElementSibling;
+            if (panel?.matches('.tm-doc-group-manager__source-children')) panel.remove();
+            return;
+        }
+        button.setAttribute('aria-expanded', 'true');
+        const panel = document.createElement('div');
+        panel.className = 'tm-doc-group-manager__source-children';
+        panel.textContent = __tmT('settings.loadingDocuments');
+        row.after(panel);
+        try {
+            const entries = __tmGetCurrentGroupSourceEntries(groupId).filter(entry =>
+                entry.kind === kind && entry.id === parentId && entry.recursive);
+            const scope = new Set();
+            await Promise.all(entries.map(entry => __tmExpandSourceEntryDocIds(entry, id => scope.add(id), { completeScope: true })));
+            if (!panel.isConnected) return;
+            if (kind === 'doc') scope.delete(parentId);
+            for (const id of __tmGetExcludedDocIdsForGroup(groupId)) scope.delete(id);
+            await __tmEnsureDocTabMetadata(scope, { requirePath: true });
+            if (!panel.isConnected) return;
+            const docs = Array.from(scope, id => __tmFindKnownDocById(state.allDocuments, id)).filter(Boolean);
+            const roots = __tmBuildSettingsDocPickerTree(docs, state.notebooks).flatMap(book => book.roots);
+            if (!roots.length) {
+                panel.textContent = __tmT('settings.noChildDocumentTabs');
+                return;
+            }
+            const expanded = new Set();
+            const batchSize = 80;
+            let limit = batchSize;
+            panel.innerHTML = `${docs.length > 12 ? `<input type="search" class="b3-text-field" placeholder="${esc(__tmT('settings.searchDocumentNamePathOrId'))}" aria-label="${esc(__tmT('calendar.searchDocuments'))}">` : ''}<div data-tm-source-tree></div>`;
+            const tree = panel.querySelector('[data-tm-source-tree]');
+            const search = panel.querySelector('input[type="search"]');
+            const render = () => {
+                const keep = __tmGetDocTabKeepIds(groupId);
+                const archived = new Set(__tmGetManualArchivedDocIdsForGroup(groupId));
+                const query = __tmNormalizeSettingsDocPickerText(search?.value);
+                const rows = [];
+                const visit = (nodes, depth) => {
+                    for (const node of nodes) {
+                        const { id, doc, children } = node;
+                        const open = expanded.has(id);
+                        // Search all levels, including collapsed branches, without changing their state.
+                        if (!query || __tmSettingsDocPickerMatches([node.name, node.alias, node.path, id].join(' '), query)) {
+                            if (rows.length >= limit) return false;
+                            rows.push(__tmRenderSettingsSourceRow({ id, groupId, keep, archived, depth: query ? 1 : depth,
+                                name: __tmGetDocDisplayName(doc, node.name), expandable: !query && !!children.length, expanded: open,
+                                path: query ? { text: node.path, title: node.path } : null }));
+                        }
+                        if (children.length && (query || open) && !visit(children, depth + 1)) return false;
+                    }
+                    return true;
+                };
+                const complete = visit(roots, 1);
+                tree.innerHTML = (rows.join('') || esc(__tmT('calendar.noMatchingDocuments')))
+                    + (complete ? '' : `<button type="button" class="tm-btn tm-btn-secondary" data-tm-more-sources>${__tmT('settings.showMoreDocuments')}</button>`);
+            };
+            if (search) search.oninput = () => { limit = batchSize; render(); };
+            tree.onclick = event => {
+                const toggle = event.target.closest('[data-tm-source-toggle]');
+                if (toggle) {
+                    const id = toggle.dataset.tmSourceToggle;
+                    if (expanded.has(id)) expanded.delete(id);
+                    else expanded.add(id);
+                    render();
+                    tree.querySelector(`[data-tm-source-toggle="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+                } else if (event.target.closest('[data-tm-more-sources]')) {
+                    limit += batchSize;
+                    render();
+                }
+            };
+            render();
+        } catch (error) {
+            panel.textContent = __tmT('settings.failedToReadTheDocument', { value1: error?.message || String(error) });
+        }
+    };
 
     function __tmPrepareSettingsDocPickerDraft(groupId, existingIds = []) {
         const normalizedGroupId = String(groupId || 'all').trim() || 'all';
@@ -994,7 +1121,6 @@
             __tmSettingsDocPickerDraft.selectedIds.clear();
         }
         const currentGroupCalendarOptimization = __tmGetGroupCalendarSearchOptimization(currentGroup);
-        const currentGroupExcludedDocIds = __tmGetExcludedDocIdsForGroup(currentGroupId);
         let activeTab = 'docs';
         if (state.settingsActiveTab === 'main') activeTab = 'main';
         if (state.settingsActiveTab === 'docs') activeTab = 'docs';
@@ -1114,6 +1240,7 @@
                 seenDocs.set(key, docItem);
                 return;
             }
+            existing.recursive = !!(existing.recursive || docItem.recursive);
             existing.hasDirectDocSource = !!(existing.hasDirectDocSource || docItem.hasDirectDocSource);
             existing.hasOtherBlockSource = !!(existing.hasOtherBlockSource || docItem.hasOtherBlockSource);
             existing.otherBlockCount = (Number(existing.otherBlockCount) || 0) + (Number(docItem.otherBlockCount) || 0);
@@ -1133,18 +1260,14 @@
 
         const resolveDocName = (docId) => {
             if (!docId) return __tmT("task.unknownDocument");
-            let doc = state.allDocuments.find(d => d.id === docId);
-            if (!doc) {
-                const docEntry = state.taskTree.find(d => d.id === docId);
-                if (docEntry) doc = { id: docId, name: docEntry.name };
-            }
+            const doc = __tmFindKnownDocById(state.allDocuments, docId) || __tmFindLoadedDocById(state.taskTree, docId);
             return doc ? __tmGetDocDisplayName(doc, doc.name || __tmT("task.unknownDocument")) : __tmT("task.unknownDocument");
         };
         /* 来源行副标题：优先显示父路径（同名文档可区分），ID 收进 title */
         const resolveDocPathLabel = (docId, doc = null) => {
             const id = String(docId || '').trim();
             if (!id) return { text: '', title: '' };
-            const target = doc || state.allDocuments.find((item) => String(item?.id || '').trim() === id) || null;
+            const target = doc || __tmFindKnownDocById(state.allDocuments, id);
             const rawPath = String(target?.hpath || target?.path || '').trim();
             const segs = rawPath.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
             if (segs.length) segs.pop();
@@ -1164,6 +1287,9 @@
             const searchQuery = searchEnabled ? String(state.settingsDocGroupQuery || '').trim().toLowerCase() : '';
             const isAllDocs = currentGroupId === 'all';
             const isNotebookGroup = !!String(currentGroup?.notebookId || '').trim();
+            const tabKeep = __tmGetDocTabKeepIds(currentGroupId);
+            const archivedTabs = new Set(__tmGetManualArchivedDocIdsForGroup(currentGroupId));
+            const currentGroupExcludedDocIds = [...tabKeep.excluded];
             const currentGroupName = isAllDocs ? __tmT("task.allDocuments") : (__tmResolveDocGroupName(currentGroup) || __tmT("kernel.untitledGroup"));
             const currentGroupIndex = isAllDocs
                 ? -1
@@ -1224,6 +1350,7 @@
                             const itemKind = String((typeof docItem === 'object' ? docItem?.kind : '') || 'doc').trim() || 'doc';
                             const isNotebook = itemKind === 'notebook';
                             const isRecursive = !isNotebook && !!(typeof docItem === 'object' ? docItem?.recursive : false);
+                            const isExcluded = tabKeep.excluded.has(docId);
                             const hasOtherBlockSource = !isNotebook && !!(typeof docItem === 'object' ? docItem?.hasOtherBlockSource : false);
                             const hasDirectDocSource = isNotebook || !!(typeof docItem === 'object' ? docItem?.hasDirectDocSource : true);
                             const otherBlockCount = Math.max(0, Number(typeof docItem === 'object' ? docItem?.otherBlockCount : 0) || 0);
@@ -1245,26 +1372,19 @@
                             const directRemoveAction = isAllDocs
                                 ? `removeDocFromAll('${escSq(docId)}')`
                                 : `removeDocFromGroupById('${escSq(docId)}')`;
-                            return `
-                                <div class="tm-doc-group-manager__source-row">
-                                    <span class="tm-doc-group-manager__source-icon">${icon(isNotebook ? 'archive' : 'file-text', 15)}</span>
-                                    <div class="tm-doc-group-manager__source-copy">
-                                        <div class="tm-doc-group-manager__source-top">
-                                            <div class="tm-doc-group-manager__source-name" title="${esc(docName)}">${esc(docName)}</div>
-                                            ${isNotebook ? `<span class="tm-doc-group-manager__badge">${__tmT("settings.notebook")}</span>` : ''}
-                                            ${isRecursive ? `<span class="tm-doc-group-manager__badge">${__tmT("settings.withSubdocuments")}</span>` : ''}
-                                            ${hasOtherBlockSource ? `<span class="tm-doc-group-manager__badge tm-doc-group-manager__badge--warning" title="${esc(otherBlockBadgeTitle)}">${__tmT("settings.otherBlocks", { value1: otherBlockCount > 1 ? ` ${otherBlockCount}` : '' })}</span>` : ''}
-                                        </div>
-                                        ${isNotebook ? '' : `<div class="tm-doc-group-manager__source-meta"><span class="tm-doc-group-manager__source-path" title="${esc(pathLabel.title)}">${esc(pathLabel.text)}</span></div>`}
-                                    </div>
-                                    <div class="tm-doc-group-manager__source-actions">
-                                        ${isNotebook
-                                            ? `<span class="tm-doc-group-manager__row-note">${isAllDocs ? __tmT("settings.fromANotebookGroup") : __tmT("settings.unlinkInMoreActions")}</span>`
-                                            : `${hasDirectDocSource ? `<button type="button" class="tm-doc-group-manager__text-action" onclick="${directRemoveAction}">${icon('trash-2', 13)}<span>${__tmT("task.remove")}</span></button>` : ''}
-                                               ${hasOtherBlockSource ? `<button type="button" class="tm-doc-group-manager__text-action" onclick="removeOtherBlockSourceDocFromGroup('${escSq(docId)}', '${escSq(sourceGroupId)}')">${icon('trash-2', 13)}<span>${__tmT("settings.removeOtherBlocks")}</span></button>` : ''}`}
-                                    </div>
-                                </div>
-                            `;
+                            const badges = `
+                                ${isNotebook ? `<span class="tm-doc-group-manager__badge">${__tmT('settings.notebook')}</span>` : ''}
+                                ${isRecursive ? `<span class="tm-doc-group-manager__badge">${__tmT(isExcluded ? 'settings.onlySubdocuments' : 'settings.withSubdocuments')}</span>` : ''}
+                                ${isExcluded && !isRecursive ? `<span class="tm-doc-group-manager__badge">${__tmT('settings.documentTabState.hidden')}</span>` : ''}
+                                ${hasOtherBlockSource ? `<span class="tm-doc-group-manager__badge tm-doc-group-manager__badge--warning" title="${esc(otherBlockBadgeTitle)}">${__tmT('settings.otherBlocks', { value1: otherBlockCount > 1 ? ` ${otherBlockCount}` : '' })}</span>` : ''}`;
+                            const removeButton = (action, label) => `<button type="button" class="tm-doc-group-manager__text-action" title="${esc(label)}" aria-label="${esc(label)}" onclick="${action}">${icon('trash-2', 14)}</button>`;
+                            const actions = isNotebook
+                                ? `<span class="tm-doc-group-manager__row-note">${isAllDocs ? __tmT('settings.fromANotebookGroup') : __tmT('settings.unlinkInMoreActions')}</span>`
+                                : `${hasDirectDocSource ? removeButton(directRemoveAction, __tmT('task.remove')) : ''}
+                                   ${hasOtherBlockSource ? removeButton(`removeOtherBlockSourceDocFromGroup('${escSq(docId)}', '${escSq(sourceGroupId)}')`, __tmT('settings.removeOtherBlocks')) : ''}`;
+                            return __tmRenderSettingsSourceRow({ id: docId, name: docName, groupId: currentGroupId,
+                                kind: itemKind, expandable: isNotebook || isRecursive, keep: tabKeep, archived: archivedTabs,
+                                path: pathLabel, badges, actions, canKeep: !isNotebook && tabKeep.direct.has(docId) });
                         }).join('')}
                     </div>
                 `;
@@ -1285,7 +1405,7 @@
                         onclick="if (event.target === this) tmCloseSettingsDocPicker()">
                         <section class="tm-doc-group-manager__picker-dialog-box" role="dialog" aria-modal="true" aria-labelledby="tmSettingsDocPickerTitle">
                             <header class="tm-doc-group-manager__picker-dialog-head">
-                                <h3 id="tmSettingsDocPickerTitle">${__tmT("task.selectDocument")}</h3>
+                                <h3 id="tmSettingsDocPickerTitle">${esc(__tmT('settings.addDocumentsToGroup', { groupName: currentGroupName }))}</h3>
                                 <button type="button" class="tm-doc-group-manager__picker-dialog-close"
                                     data-tm-action="tmCloseSettingsDocPicker" title="${globalThis.__taskHorizonHostBridge.i18n.html("common.close")}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("common.close")}">
                                     ${icon('x', 17)}
@@ -1334,31 +1454,17 @@
                 }
                 return `${addForm}${renderSourceRows()}`;
             };
-            const renderExcludedPane = () => {
-                if (!currentGroupExcludedDocIds.length) {
-                    return `<div class="tm-doc-group-manager__empty">${__tmT("settings.noHiddenDocumentTabsRightClickADocumentTab")}</div>`;
-                }
+            const renderExcludedDocs = () => {
+                const hintKey = !currentGroupExcludedDocIds.length ? 'settings.noHiddenDocumentTabsRightClickADocumentTab'
+                    : isAllDocs ? 'settings.thisAffectsOnlyTheAllDocumentsView' : 'settings.afterRestoringTheDocumentReappearsInTheCurrentGroup';
                 return `
-                    <div class="tm-doc-group-manager__pane-intro">
-                        ${isAllDocs ? __tmT("settings.thisAffectsOnlyTheAllDocumentsView") : __tmT("settings.afterRestoringTheDocumentReappearsInTheCurrentGroup")}
-                    </div>
+                    <div class="tm-doc-group-manager__pane-intro">${__tmT(hintKey)}</div>
                     <div class="tm-doc-group-manager__source-list">
-                        ${currentGroupExcludedDocIds.map((docId) => {
-                            const docName = resolveDocName(docId);
-                            const excludedPathLabel = resolveDocPathLabel(docId);
-                            return `
-                                <div class="tm-doc-group-manager__source-row">
-                                    <span class="tm-doc-group-manager__source-icon">${icon('file-text', 15)}</span>
-                                    <div class="tm-doc-group-manager__source-copy">
-                                        <div class="tm-doc-group-manager__source-name" title="${esc(docName)}">${esc(docName)}</div>
-                                        <div class="tm-doc-group-manager__source-meta"><span class="tm-doc-group-manager__source-path" title="${esc(excludedPathLabel.title)}">${esc(excludedPathLabel.text)}</span></div>
-                                    </div>
-                                    <div class="tm-doc-group-manager__source-actions"><button type="button" class="tm-doc-group-manager__restore" onclick="removeExcludedDocFromCurrentGroup('${escSq(docId)}')">${__tmT("settings.showAgain")}</button></div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                `;
+                        ${currentGroupExcludedDocIds.map(id => __tmRenderSettingsSourceRow({
+                            id, name: resolveDocName(id), path: resolveDocPathLabel(id), canKeep: false,
+                            actions: `<button type="button" class="tm-doc-group-manager__restore" onclick="removeExcludedDocFromCurrentGroup('${escSq(id)}')">${__tmT('settings.showAgain')}</button>`
+                        })).join('')}
+                    </div>`;
             };
             const renderOptimizationPane = () => `
                 <div class="tm-doc-group-manager__pane-intro">${__tmT("settings.suitedToGroupsBuiltAroundDailyNotesCanAlso")}</div>
@@ -1457,9 +1563,9 @@
                             </div>
                             <div class="tm-doc-group-manager__pane">
                                 ${renderSourcePane()}
-                                <details class="tm-doc-group-manager__fold">
+                                <details class="tm-doc-group-manager__fold" data-tm-excluded-docs>
                                     <summary>${__tmT("settings.hiddenDocumentTabs")}<span class="tm-doc-group-manager__fold-count">${currentGroupExcludedDocIds.length}</span></summary>
-                                    ${renderExcludedPane()}
+                                    ${renderExcludedDocs()}
                                 </details>
                                 ${isAllDocs ? '' : `
                                 <details class="tm-doc-group-manager__fold">

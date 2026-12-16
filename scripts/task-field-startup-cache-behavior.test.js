@@ -52,6 +52,7 @@ function createContext() {
         __tmCaptureTaskPatchInverse: () => ({ priority: 'low' }),
         __tmIsPatchNoop: () => false,
         __tmHasCalendarSidebarChecklist: () => false,
+        __tmGetCustomFieldDefMap: () => new Map([['project', { type: 'text' }]]),
         __tmGetTaskAttachmentPaths: () => [],
         __tmGetTaskAttachmentMetaMap: () => new Map(),
         __tmGetTaskAttachmentAttrSlotCount: () => 0,

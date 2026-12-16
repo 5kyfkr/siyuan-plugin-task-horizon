@@ -157,7 +157,9 @@
             })).filter((item) => item.id),
             docPinnedByGroup: __tmNormalizeDocPinnedByGroupForSync(data.docPinnedByGroup),
             docTabsManualArchivedByGroup: __tmNormalizeDocTabsManualArchivedByGroupForSync(data.docTabsManualArchivedByGroup),
-            docTabsManualUnarchivedByGroup: __tmNormalizeDocTabsManualArchivedByGroupForSync(data.docTabsManualUnarchivedByGroup)
+            docTabsManualUnarchivedByGroup: __tmNormalizeDocTabsManualArchivedByGroupForSync(data.docTabsManualUnarchivedByGroup),
+            docTabsAlwaysVisibleByGroup: __tmNormalizeDocTabsManualArchivedByGroupForSync(data.docTabsAlwaysVisibleByGroup),
+            docTabsOnlyWithTasksByGroup: __tmNormalizeDocTabsManualArchivedByGroupForSync(data.docTabsOnlyWithTasksByGroup)
         };
     }
 
@@ -236,6 +238,8 @@
         targetData.docPinnedByGroup = __tmSafeCloneJson(snapshot.docPinnedByGroup, {});
         targetData.docTabsManualArchivedByGroup = __tmSafeCloneJson(snapshot.docTabsManualArchivedByGroup, {});
         targetData.docTabsManualUnarchivedByGroup = __tmSafeCloneJson(snapshot.docTabsManualUnarchivedByGroup, {});
+        targetData.docTabsAlwaysVisibleByGroup = __tmSafeCloneJson(snapshot.docTabsAlwaysVisibleByGroup, {});
+        targetData.docTabsOnlyWithTasksByGroup = __tmSafeCloneJson(snapshot.docTabsOnlyWithTasksByGroup, {});
         const remoteUpdatedAt = __tmParseUpdatedAtNumber(source?.settingsUpdatedAt);
         if (opt.syncOverallUpdatedAt !== false && remoteUpdatedAt > 0) targetData.settingsUpdatedAt = remoteUpdatedAt;
     }
@@ -273,7 +277,7 @@
                 .map((doc) => String(doc?.id || '').trim())
                 .filter(Boolean)
         );
-        if (validDocIds.has(activeDocId)) return false;
+        if (validDocIds.has(activeDocId) && __tmResolveDocTabSwitchTarget(activeDocId, { fallbackToAll: false })) return false;
         state.activeDocId = 'all';
         return true;
     }
@@ -373,7 +377,11 @@
                 const refreshedScopeFingerprint = scopeResolved
                     ? __tmBuildDocScopeFingerprint(refreshedDocIds, currentGroupId)
                     : '';
-                const scopeChanged = !scopeResolved || refreshedScopeFingerprint !== previousScopeFingerprint;
+                // A document can become an explicit tab without changing the set of queried IDs.
+                const loaded = new Set((state.taskTree || []).map(doc => doc.id));
+                const requested = __tmGetDocTabKeepIds(currentGroupId).persistent;
+                const scopeChanged = !scopeResolved || refreshedScopeFingerprint !== previousScopeFingerprint
+                    || refreshedDocIds.some(id => requested.has(id) && !loaded.has(id));
                 await __tmReloadCurrentDocGroupAfterSync({
                     forceRefreshScope: !scopeResolved,
                     skipTaskReload: !scopeChanged,

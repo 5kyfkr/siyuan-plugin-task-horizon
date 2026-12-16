@@ -377,7 +377,7 @@
                         const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
                         try {
                             const res = await this.call('/api/query/sql', {
-                                stmt: `SELECT id, content, hpath, box FROM blocks WHERE type = 'd' AND id IN (${idList}) LIMIT ${chunk.length}`,
+                                stmt: `SELECT id, content, hpath, box, path FROM blocks WHERE type = 'd' AND id IN (${idList}) LIMIT ${chunk.length}`,
                             });
                             if (res.code === 0 && Array.isArray(res.data)) {
                                 res.data.forEach((row) => {
@@ -388,6 +388,7 @@
                                         name: String(row?.content || '').trim() || __tmT("kernel.untitledDocument"),
                                         path: String(row?.hpath || '').trim(),
                                         notebook: String(row?.box || '').trim(),
+                                        storagePath: String(row?.path || ''),
                                     });
                                 });
                             }
@@ -1071,6 +1072,7 @@
                         d.id,
                         d.content as name,
                         d.hpath as path,
+                        d.path as storagePath,
                         d.box as notebook,
                         d.created,
                         d.updated,
@@ -1097,6 +1099,7 @@
                         alias: __tmNormalizeDocAliasValue(doc.alias),
                         icon: __tmNormalizeDocIconValue(__tmReadIalAttrValue(doc.ial, 'icon')),
                         path: doc.path || '',
+                        storagePath: doc.storagePath || '',
                         notebook: doc.notebook || '',
                         taskCount: 0,
                         created: doc.created,
@@ -19078,14 +19081,15 @@ if (!state.homepageOpen) return;
         const openAll = opts.openAll === true;
         const docId = openAll ? 'all' : String(opts.docId || __tmResolveDocTopbarSourceDocId() || '').trim();
         if (!docId) return { changed: false, reason: 'no-doc' };
-        if (!openAll && opts.requireTasks !== false) {
-            const hasTasks = await __tmDocHasTaskBlocks(docId);
-            if (!hasTasks) return { changed: false, reason: 'no-tasks', docId };
-        }
         const target = openAll
             ? { groupId: 'all', group: null, matchedBy: 'embedded' }
             : await __tmResolveDocTopbarTargetGroup(docId);
         if (!target?.groupId) return { changed: false, reason: 'group-not-found', docId };
+        if (!openAll && opts.requireTasks !== false) {
+            if (!__tmGetDocTabKeepIds(target.groupId).persistent.has(docId) && !await __tmDocHasTaskBlocks(docId)) {
+                return { changed: false, reason: 'no-tasks', docId };
+            }
+        }
 
         const prevGroupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
         const prevDocId = String(state.activeDocId || 'all').trim() || 'all';
@@ -29882,6 +29886,8 @@ return true;
             return true;
         }
         const body = modal.querySelector('.tm-body.tm-body--kanban');
+        // The first task also removes the document-level action outside the columns.
+        if (body?.classList?.contains('tm-body--kanban-empty-doc')) return false;
         const board = body?.querySelector('.tm-kanban');
         if (!(board instanceof HTMLElement)) return false;
         const columns = Array.from(board.children).filter((column) => column.matches('.tm-kanban-col'));

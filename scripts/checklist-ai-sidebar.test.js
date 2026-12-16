@@ -50,6 +50,7 @@ const context = vm.createContext({
     },
     __TM_CHECKLIST_COMPACT_META_FIELD_DEFAULTS: [],
     __tmBuildTaskRowModel: () => [],
+    __tmEmptyDocActionHtml: () => '',
     __tmTaskBoundary: {
         getTask: (taskId) => state.pendingInsertedTasks[taskId] || state.flatTasks[taskId] || null,
     },

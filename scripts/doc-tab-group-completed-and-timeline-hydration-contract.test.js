@@ -38,9 +38,22 @@ const buildVisibilityPolicy = new Function(
     '__tmIsTaskDoneEffective',
     '__tmIsDocManuallyArchivedInGroup',
     '__tmIsDocManuallyUnarchivedInGroup',
-    `${docTabVisibility}; return __tmDocShouldShowInDocTabs;`
+    `const __tmGetCurrentGroupSourceEntries = () => SettingsStore.data.entries || [];
+     const __tmGetExcludedDocIdsForGroup = () => [];
+     const __tmNormalizeDocGroupExcludedDocIds = ids => ids || [];
+     ${docTabVisibility}; return __tmDocShouldShowInDocTabs;`
 );
 const doneDoc = { id: 'doc-a', tasks: [{ id: 'task-a', done: true, children: [] }] };
+const sourceData = { currentGroupId: 'group-a', entries: [{ id: 'doc-a', kind: 'doc' }] };
+const sourcePolicy = buildVisibilityPolicy({ data: sourceData }, task => task.done, () => false, () => false);
+const emptySource = { id: 'doc-a', tasks: [] };
+assert.equal(sourcePolicy(emptySource), true, 'manual sources keep empty tabs by default');
+assert.equal(sourcePolicy(doneDoc), true, 'manual sources also keep completed tabs by default');
+sourceData.docTabsOnlyWithTasksByGroup = { 'group-a': ['doc-a'] };
+assert.equal(sourcePolicy(emptySource), false, 'manual opt-out hides an empty tab');
+assert.equal(sourcePolicy(doneDoc), false, 'manual opt-out restores automatic archiving');
+assert.equal(sourcePolicy(doneDoc, { archiveMode: true }), true);
+assert.equal(sourcePolicy({ id: 'doc-a', tasks: [{ id: 'open', done: false }] }), true, 'opt-out is not exclusion');
 const automaticPolicy = buildVisibilityPolicy({ data: { currentGroupId: 'group-a', docTabsManualArchiveOnly: false } }, (task) => task.done === true, () => false, () => false);
 assert.equal(automaticPolicy(doneDoc, { archiveMode: false }), false, 'completed documents should remain automatically archived by default');
 assert.equal(automaticPolicy(doneDoc, { archiveMode: true }), true, 'completed documents should appear in the archive by default');

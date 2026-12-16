@@ -565,7 +565,7 @@
                     <div class="tm-checklist-layout">
                         <div class="tm-checklist-pane tm-checklist-pane--compact tm-checklist-pane--right-font-${compactRightFontSize}${checklistFieldsBelow ? ' tm-checklist-pane--fields-below' : ''}${checklistCompactTreeGuides ? ' tm-checklist-pane--tree-guides' : ''}${wrapCfg.enabled ? ' tm-checklist-pane--wrap' : ''}${state.groupByDocName ? ' tm-checklist-pane--group-doc' : ''}">
                             <div class="tm-checklist-scroll">
-                                <div class="tm-checklist-items">${itemsHtml || `<div class="tm-checklist-empty-detail">${__tmT("calendar.noTasks")}</div>`}${checklistLoadMoreHtml}</div>
+                                <div class="tm-checklist-items">${itemsHtml || `<div class="tm-checklist-empty-detail">${__tmT("calendar.noTasks")}${__tmEmptyDocActionHtml()}</div>`}${checklistLoadMoreHtml}</div>
                             </div>
                             <div class="tm-checklist-scrollbar"><div class="tm-checklist-scrollbar-thumb"></div></div>
                         </div>

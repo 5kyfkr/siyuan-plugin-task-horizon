@@ -904,7 +904,7 @@
                     </tr>
                 `;
             }).join('')
-            : `<tr><td colspan="${Math.max(1, colOrder.length || 3)}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}</td></tr>`;
+            : `<tr><td colspan="${Math.max(1, colOrder.length || 3)}" style="text-align: center; padding: 40px; color: var(--tm-secondary-text);">${__tmT("calendar.noTasks")}${__tmEmptyDocActionHtml()}</td></tr>`;
         const thead = colOrder.map((col) => headers[col] || '').join('');
         return `
             <div class="tm-calendar-task-list" style="height:100%; display:flex; flex-direction:column;">

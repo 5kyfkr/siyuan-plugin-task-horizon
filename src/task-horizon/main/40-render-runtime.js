@@ -435,6 +435,7 @@
         // 获取文档分组信息
         const docGroups = SettingsStore.data.docGroups || [];
         const currentGroup = docGroups.find(g => g.id === currentGroupId);
+        const isNotebookGroup = !!String(currentGroup?.notebookId || '').trim();
         const groupName = currentGroupId === 'all' ? __tmT("task.allDocuments") : (currentGroup ? __tmResolveDocGroupName(currentGroup) : __tmT("task.unknownGroup"));
         const hasTaskModeOption = !!(SettingsStore.data.groupByTaskName || state.groupByTaskName);
         const hostInfo = globalThis.__tmRuntimeHost?.getInfo?.() || null;
@@ -465,6 +466,7 @@
         ].filter(Boolean).join(' ');
         const docTabsToggleTitle = docTabsCollapsed ? __tmT("task.expandMultiRowDocumentTabs") : __tmT("task.collapseToASingleRowOfDocumentTabs");
         const docTabsPinned = !docTabsAutoHide;
+        const addDocTabsTitle = __tmT('task.addDocumentTab');
         const docTabsPinTitle = docTabsPinned ? __tmT("task.cancelpinTheTabBar") : __tmT("task.pinTheTabBar");
         const docTabsPinIcon = docTabsPinned ? 'push-pin-slash' : 'push-pin';
         const docTabsArchiveButtonPosition = String(SettingsStore.data.docTabsArchiveButtonPosition || '').trim() === 'before-all' ? 'before-all' : 'after-docs';
@@ -899,7 +901,7 @@
                      ondragleave="tmDocTabDragLeave(event)"
                      ondragover="tmDocTabDragOver(event)"
                      ondrop="tmDocTabDrop(event, '')">
-                    <div class="tm-doc-tabs-scroll" style="display:flex; gap:8px; flex:1; padding: ${isMobile ? '4px 0 4px 0' : '4px 0 4px 0'};" data-tm-contextmenu-action="doc-tabs-blank" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '')">
+                    <div class="tm-doc-tabs-scroll" style="display:flex; gap:8px; flex:1; padding:4px 0;" data-tm-contextmenu-action="doc-tabs-blank" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '')">
                         ${docTabsArchiveButtonPosition === 'before-all' ? docTabsArchiveButtonHtml : ''}
                         <div class="tm-doc-tab tm-doc-tab--all ${state.activeDocId === 'all' ? 'active' : ''}" data-tm-click-action="all-docs" data-tm-contextmenu-action="all-docs">${docTabsArchiveMode ? __tmT("task.allArchived") : __tmT("calendar.all")}</div>
                         ${(() => {
@@ -993,6 +995,10 @@
                     </div>
                     ${docTabsCanMultirow ? `
                     <div class="tm-doc-tabs-actions">
+                        ${isNotebookGroup ? '' : `
+                        <button type="button" class="tm-doc-tabs-add bc-btn bc-btn--sm bc-btn--ghost"
+                            data-tm-click-action="add-doc-tabs" aria-label="${esc(addDocTabsTitle)}"
+                            ${__tmBuildTooltipAttrs(addDocTabsTitle, { side: 'bottom', ariaLabel: false })}>${__tmRenderLucideIcon('plus')}</button>`}
                         <button class="tm-doc-tabs-toggle bc-btn bc-btn--sm bc-btn--ghost"
                             data-tm-click-action="collapse-doc-tabs"
                             aria-label="${docTabsToggleTitle}"
@@ -1051,7 +1057,6 @@
                         position: relative;
                         z-index: 1;
                         contain: paint;
-                        --tm-doc-tabs-action-width: 30px;
                     }
                     .tm-doc-tabs.tm-doc-tabs--transitioning {
                         will-change: transform, opacity;
@@ -1066,7 +1071,6 @@
                         overflow-y: hidden;
                         scrollbar-gutter: stable;
                         max-height: 56px;
-                        padding-right: var(--tm-doc-tabs-action-width) !important;
                     }
                     .tm-doc-tabs--multirow:not(.tm-doc-tabs--collapsed) {
                         align-items: stretch;
@@ -1081,7 +1085,6 @@
                         overflow-x: hidden;
                         overflow-y: auto;
                         padding-left: 6px !important;
-                        padding-right: var(--tm-doc-tabs-action-width) !important;
                     }
                     .tm-doc-tabs--multirow:not(.tm-doc-tabs--collapsed) .tm-doc-tab {
                         max-width: min(220px, calc(50% - 8px));
@@ -1091,47 +1094,33 @@
                     }
                     .tm-doc-tabs-actions {
                         display: flex;
+                        flex: 0 0 auto;
+                        align-self: flex-start;
                         align-items: center;
-                        justify-content: center;
                         gap: 4px;
-                        position: absolute;
-                        top: 0;
-                        right: 0;
                         height: 36px;
-                        width: var(--tm-doc-tabs-action-width);
-                        padding: 4px 2px;
+                        padding: 4px 3px;
                         box-sizing: border-box;
-                        background: var(--tm-header-bg);
-                        z-index: 5;
+                        --tm-doc-tab-button-size: 24px;
                     }
-                    .tm-doc-tabs--overflowing {
-                        --tm-doc-tabs-action-width: 58px;
+                    .tm-doc-tabs-actions > button {
+                        width: var(--tm-doc-tab-button-size);
+                        min-width: var(--tm-doc-tab-button-size);
+                        height: var(--tm-doc-tab-button-size);
+                        min-height: var(--tm-doc-tab-button-size);
+                        padding: 0;
+                        transition: background 0.16s ease, border-color 0.16s ease;
                     }
                     .tm-doc-tabs-toggle {
                         display: none;
-                        width: 24px;
-                        min-width: 24px;
-                        height: 24px;
-                        min-height: 24px;
-                        padding: 0;
-                        align-items: center;
-                        justify-content: center;
-                        transition: background 0.16s ease, border-color 0.16s ease;
                     }
                     .tm-doc-tabs--overflowing .tm-doc-tabs-toggle {
                         display: inline-flex;
                     }
+                    .tm-doc-tabs-add,
                     .tm-doc-tabs-pin-toggle {
-                        width: 24px;
-                        min-width: 24px;
-                        height: 24px;
-                        min-height: 24px;
-                        padding: 0;
                         display: inline-flex;
-                        align-items: center;
-                        justify-content: center;
                         color: var(--tm-secondary-text);
-                        transition: background 0.16s ease, border-color 0.16s ease;
                     }
                     .tm-doc-tabs-pin-icon {
                         display: block;
@@ -1139,68 +1128,20 @@
                     .tm-doc-tabs--multirow:not(.tm-doc-tabs--collapsed) .tm-doc-tabs-toggle {
                         transform: rotate(180deg);
                     }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs-actions {
-                        height: 36px;
-                        padding: 4px 2px;
+                    .tm-modal:is(.tm-modal--mobile, .tm-modal--runtime-mobile, .tm-modal--host-mobile-ui, .tm-modal--dock) .tm-doc-tabs-actions {
+                        --tm-doc-tab-button-size: 28px;
                     }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs,
-                    .tm-modal.tm-modal--runtime-mobile .tm-doc-tabs,
-                    .tm-modal.tm-modal--host-mobile-ui .tm-doc-tabs,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs {
-                        --tm-doc-tabs-action-width: 34px;
-                    }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs-pin-toggle,
-                    .tm-modal.tm-modal--runtime-mobile .tm-doc-tabs-pin-toggle,
-                    .tm-modal.tm-modal--host-mobile-ui .tm-doc-tabs-pin-toggle,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs-pin-toggle {
+                    .tm-modal:is(.tm-modal--mobile, .tm-modal--runtime-mobile, .tm-modal--host-mobile-ui, .tm-modal--dock) .tm-doc-tabs-pin-toggle {
                         display: none;
-                    }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--runtime-mobile .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--host-mobile-ui .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs-actions {
-                        display: none;
-                    }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs--overflowing .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--runtime-mobile .tm-doc-tabs--overflowing .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--host-mobile-ui .tm-doc-tabs--overflowing .tm-doc-tabs-actions,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs--overflowing .tm-doc-tabs-actions {
-                        display: flex;
-                    }
-                    .tm-modal.tm-modal--mobile .tm-doc-tabs-toggle,
-                    .tm-modal.tm-modal--dock .tm-doc-tabs-toggle {
-                        width: 28px;
-                        min-width: 28px;
-                        height: 28px;
-                        min-height: 28px;
                     }
                     @media (max-width: 768px) {
-                        .tm-doc-tabs {
-                            --tm-doc-tabs-action-width: 30px;
-                        }
                         .tm-doc-tabs-pin-toggle {
                             display: none;
-                        }
-                        .tm-doc-tabs-actions {
-                            display: none;
-                        }
-                        .tm-doc-tabs--overflowing .tm-doc-tabs-actions {
-                            display: flex;
                         }
                     }
                     @container tm-modal (max-width: 768px) {
-                        .tm-doc-tabs {
-                            --tm-doc-tabs-action-width: 30px;
-                        }
                         .tm-doc-tabs-pin-toggle {
                             display: none;
-                        }
-                        .tm-doc-tabs-actions {
-                            display: none;
-                        }
-                        .tm-doc-tabs--overflowing .tm-doc-tabs-actions {
-                            display: flex;
                         }
                     }
                     .tm-box--with-cal-dock .tm-doc-tabs {
