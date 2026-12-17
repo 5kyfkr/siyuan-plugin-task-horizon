@@ -6,6 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.7
+
+**Recurring tasks**
+
+- The next occurrence keeps the latest priority, notes, and custom field values. If you clear a note, it stays blank.
+- Open statuses such as **In progress** carry over even when you finish early or check off the task directly in a SiYuan document.
+
+**Task details**
+
+- **Hide completed subtasks** now also hides subtasks marked **Abandoned** at every level.
+
+**Calendar**
+
+- Dragging a task onto the calendar now preserves its document link. With **Schedules follow document colors** enabled, both the drag preview and the new event show the document color immediately.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.6
 
 **Document groups and tabs**
@@ -22,9 +40,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Board sets**
 
 - Switching to the board sets view no longer opens plugin settings if you haven’t created a board set or added any boards yet.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.5
 

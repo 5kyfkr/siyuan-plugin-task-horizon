@@ -42,6 +42,10 @@
         const history = __tmNormalizeTaskRepeatHistory(task.repeatHistory);
         const occurrenceId = __tmGetTaskOccurrenceId(task);
         const existing = history.find((entry) => entry.id === context.operationId);
+        const beforeTask = intent.nativeObserved ? { ...task, ...intent.nativeObserved } : task;
+        const inherited = recurring && (intent.done || repeatState.pendingNativeDoneReset)
+            ? __tmResolveRecurringOpenStatus(beforeTask, context.statusOptions) : null;
+        const nextOpenStatus = inherited ? { ...context.undoneStatus, customStatus: inherited.id } : context.undoneStatus;
         const requestedOccurrence = String(intent.occurrenceId || occurrenceId);
         const previousDone = intent.nativeObserved
             ? intent.nativeObserved.previousDone === true
@@ -60,7 +64,7 @@
                 return { patch: {}, receipt: { ...receipt, outcome: 'alreadyApplied' } };
             }
             return { patch: {
-                ...context.undoneStatus, done: false, taskCompleteAt: '',
+                ...nextOpenStatus, done: false, taskCompleteAt: '',
                 repeatState: __tmNormalizeTaskRepeatState({ ...repeatState, pendingNativeDoneReset: false }),
             }, receipt };
         }
@@ -127,7 +131,7 @@
                     || !__tmRepeatEntryOwnsCheckbox(task, entry)) throw new Error(__tmT('task.repeatChangedRefresh'));
                 return {
                     patch: {
-                        ...context.undoneStatus, done: false, taskCompleteAt: '',
+                        ...nextOpenStatus, done: false, taskCompleteAt: '',
                         repeatHistory: history.filter((_, i) => i !== index),
                         repeatState: __tmNormalizeTaskRepeatState({ ...repeatState, occurrenceId,
                             pendingNativeDoneReset: false, lastCompletionId: '', lastCompletedAt: '',
@@ -195,7 +199,6 @@
         const keepNativeDone = !!next && context.keepNativeDone === true && !!todayKey && __tmGetRecurringOccurrenceDateKey(next) > todayKey;
         const focus = __tmGetTaskTomatoFocusValues(task);
         const cumulative = __tmGetTaskTomatoCumulativeValues(task);
-        const beforeTask = intent.nativeObserved ? { ...task, ...intent.nativeObserved } : task;
         const entry = {
             id: context.operationId, occurrenceId, completedAt,
             ruleSignature: __tmGetTaskRepeatScheduleSignature(rule),
@@ -204,7 +207,8 @@
             nextStart: next?.startDate || '', nextDue: next?.completionTime || '',
             content: task.content || task.raw_content || '', docId: task.root_id || task.docId || '',
             docName: task.docName || task.doc_name || '', h2: task.h2 || '', h2Id: task.h2Id || '', h2Path: task.h2Path || '',
-            priority: task.priority || '', customStatus: task.customStatus || '', duration: task.duration || '', remark: task.remark || '', docSeq: task.docSeq,
+            priority: task.priority || '', duration: task.duration || '', remark: task.remark || '', docSeq: task.docSeq,
+            customStatus: (repeatState.pendingNativeDoneReset ? nextOpenStatus?.customStatus : beforeTask.customStatus) || '',
             tomatoMinutes: String(cumulative.tomatoMinutes), tomatoHours: String(cumulative.tomatoHours), tomatoCount: String(cumulative.tomatoCount),
             tomatoOccurrenceMinutes: String(focus.tomatoMinutes), tomatoOccurrenceHours: String(focus.tomatoHours), tomatoOccurrenceCount: String(focus.tomatoCount),
             rating: fsrs ? rating : 0, fsrsBefore: next?.review?.beforeCard || null, fsrsAfter: next?.review?.afterCard || null,
@@ -224,7 +228,7 @@
                 ...__tmBuildTaskTomatoBaselinePatch(task),
             }),
             repeatHistory: __tmNormalizeTaskRepeatHistory([entry, ...history]),
-            ...((!next || keepNativeDone) ? context.doneStatus : context.undoneStatus),
+            ...((!next || keepNativeDone) ? context.doneStatus : nextOpenStatus),
             done: !next || keepNativeDone,
             taskCompleteAt: (!next || keepNativeDone) ? completedAt : '',
         });
@@ -260,6 +264,7 @@
             previousDone: data.previousDone,
             keepNativeDone,
             doneStatus, undoneStatus,
+            statusOptions: SettingsStore.data.customStatusOptions,
             previousMarker: __tmResolveTaskMarker(task),
             targetMarker: data.nativeObserved?.targetMarker || __tmFindStatusOptionById((data.done ? doneStatus : undoneStatus).customStatus)?.marker || (data.done ? 'X' : ' '),
             targetClosed: __tmIsTaskMarkerClosed(data.nativeObserved?.targetMarker

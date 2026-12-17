@@ -58,7 +58,7 @@ function createHarness(options = {}) {
         __tmReadNativeDocTaskDoneFromDom: () => options.domDone ?? false,
         __tmReadNativeDocTaskMarkerFromDom: () => options.marker || (options.domDone ? 'X' : ' '),
         __tmNormalizeTaskStatusMarker: (value, fallback = '') => value == null ? fallback : value,
-        __tmResolveTaskStatusId: (task) => ({ ' ': 'todo', X: 'completed', '/': 'doing', '-': 'cancelled', '?': 'custom' }[task.taskMarker]),
+        __tmResolveTaskStatusId: (task) => ({ ' ': task.customStatus || 'todo', X: 'completed', '/': 'doing', '-': 'cancelled', '?': 'custom' }[task.taskMarker]),
         __tmFindStatusOptionById: (id) => ({ marker: ({ todo: ' ', completed: 'X', doing: '/', cancelled: '-', custom: '?' })[id] }),
         __tmResolveTaskMarker: (task) => task.taskMarker || (task.done ? 'X' : ' '),
         __tmIsTaskMarkerClosed: (marker) => marker !== ' ' && marker !== '/',
@@ -151,6 +151,19 @@ async function main() {
         assert.equal(await unchanged.sync(), false, `text undo must skip unchanged marker ${JSON.stringify(marker)}`);
         assertSkipped(unchanged);
     }
+    for (const cached of [false, true]) {
+        const note = createHarness({ exists: true, cached, domDone: true, marker: 'X',
+            task: { custom_status: 'blocked', repeat_rule: '{"enabled":true,"type":"daily"}' },
+            previousState: { previousDone: false, previousMarker: ' ', status: cached ? 'todo' : '' } });
+        await note.sync();
+        assert.equal(note.calls.writes[0].options.nativeObserved.customStatus, 'blocked');
+        assert.equal(note.calls.writes[0].options.statusPatch.customStatus, 'completed');
+    }
+    const cleared = createHarness({ exists: true, cached: true, domDone: true, marker: 'X',
+        task: { customStatus: '', repeatRule: { enabled: true, type: 'daily' } },
+        previousState: { previousDone: false, previousMarker: ' ', status: 'blocked' } });
+    await cleared.sync();
+    assert.equal(cleared.calls.writes[0].options.nativeObserved.customStatus, 'todo', 'clearing the status must not revive a stale cached value');
     const echo = createHarness({ exists: true, domDone: true, previousState: { userInitiated: false } });
     await echo.sync();
     assert.equal(echo.calls.writes.length, 0, 'synchronization echoes must not create completion commands');

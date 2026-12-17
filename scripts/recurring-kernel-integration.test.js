@@ -16,6 +16,9 @@ const fn = (source, name) => {
 };
 async function run() {
     const host = createHarness();
+    const config = JSON.parse(host.storage.get('task-settings.json'));
+    config.customStatusOptions.push({ id: 'blocked', name: 'Blocked', marker: ' ' }, { id: 'doing', name: 'Doing', marker: '/' });
+    host.storage.set('task-settings.json', JSON.stringify(config));
     await host.start();
     const setup = await host.call('taskHorizonMutateTask', { action: 'patch', taskID: IDS.firstTask,
         patch: { startDate: '2026-10-19', completionTime: '2026-10-21',
@@ -25,14 +28,14 @@ async function run() {
     const local = [], undos = [];
     let sequence = 0;
     const context = vm.createContext({ Date, Intl, Math, Number, String, JSON, Set, Map, Array, Object,
-        SettingsStore: { data: {} }, state: {}, MetaStore: { set() {} }, __tmUndoState: { applying: false },
+        SettingsStore: { data: config }, state: {}, MetaStore: { set() {} }, __tmUndoState: { applying: false },
         __tmNormalizeTaskCompleteAtValue: value => String(value || ''),
         __tmCreateMutationOperationId: () => 'integration-' + (++sequence),
         __tmNormalizeTaskAttachmentPaths: value => value || [], __tmGetCustomFieldDefs: () => [], __tmNormalizeCustomFieldValue: (_field, value) => value,
         __tmResolveCheckboxLinkedStatusId: done => done ? 'done' : 'todo',
         __tmNormalizeQueueTaskValue: (_key, value) => value,
-        __tmFindStatusOptionById: id => ({ marker: id === 'done' ? 'X' : ' ' }), __tmIsTaskMarkerClosed: marker => marker === 'X',
-        __tmResolveTaskMarker: value => value.done ? 'X' : ' ', __tmGetActiveTaskMutationLaneId: id => id,
+        __tmFindStatusOptionById: id => config.customStatusOptions.find(item => item.id === id), __tmIsTaskMarkerClosed: marker => marker === 'X',
+        __tmResolveTaskMarker: value => config.customStatusOptions.find(item => item.id === value.customStatus)?.marker || ' ', __tmGetActiveTaskMutationLaneId: id => id,
         __tmSettleTomatoAfterTaskDone: async () => {}, __tmTaskStore: { upsertLocal: task => local.push(task) },
         __tmApplyTaskFieldPatchToLocalMirrors() {}, __tmMarkLocalTaskPatchWatermark() {}, __tmSyncRecurringInstanceTasks() {},
         __tmPushUndoRecord: record => undos.push(record), __tmDispatchTaskAttrPatchUpdated() {}, __tmScheduleViewRefresh() {},
@@ -126,6 +129,7 @@ async function run() {
         constructor(...args) { super(...(args.length ? args : [2026, 9, 21, 12])); }
     };
     context.SettingsStore.data.recurringTaskKeepNativeDoneUntilNextOccurrence = true;
+    await context.__tmExecuteTaskCommandGateway({ action: 'patch', taskID: IDS.firstTask, patch: { customStatus: 'blocked' } });
     const held = await execute('keep-in-note');
     assert.equal(held.task.repeatState.pendingNativeDoneReset, true);
     checkDocumentMarker(true);
@@ -150,6 +154,7 @@ async function run() {
     assert.match(released.markdown, /\[ \]/);
     assert.equal(released.repeatState.pendingNativeDoneReset, false);
     checkDocumentMarker(false);
+    assert.equal(released.customStatus, 'blocked', 'releasing the held X must restore the last open status');
     assert.equal(released.taskCompleteAt, '');
     assert.equal(released.completionTime, held.task.completionTime);
     assert.equal(released.repeatState.occurrenceId, held.task.repeatState.occurrenceId);
@@ -236,7 +241,29 @@ async function run() {
     assert.equal(january.completionTime, '2027-01-07');
     assert.equal(january.repeatState.occurrenceCount, 3);
     assert.deepEqual(Array.from(january.repeatHistory, row => row.sourceDue).sort(), ['2026-12-17', '2026-12-31']);
-    console.log('real kernel completion, retry, undo, failure, conflict, hold release and deadline edits passed');
+    // Read the kernel back after mid-round edits, including a cleared remark.
+    await persist(IDS.firstTask, { customStatus: 'blocked', priority: 'high', remark: 'waiting', customFieldValues: { energy: 'high' } });
+    await finish('waiting');
+    const waiting = await context.__tmReadTaskMutationBaseline();
+    assert.equal(waiting.customStatus, 'blocked');
+    assert.equal(waiting.priority, 'high');
+    assert.equal(waiting.remark, 'waiting');
+    assert.equal(host.attrs.get(IDS.firstTask)['custom-tm-energy'], 'High');
+    await persist(IDS.firstTask, { customStatus: 'doing', priority: 'low', remark: '', customFieldValues: { energy: 'reading' } });
+    await execute('latest', { baseline: waiting, statusPatch: { customStatus: 'done' } });
+    const latest = await context.__tmReadTaskMutationBaseline();
+    assert.equal(latest.customStatus, 'doing');
+    assert.match(latest.markdown, /\[\/\]/);
+    assert.equal(latest.done, false);
+    assert.equal(latest.priority, 'low');
+    assert.equal(latest.remark || '', '');
+    assert.equal(host.attrs.get(IDS.firstTask)['custom-tm-energy'], 'Reading');
+    assert.equal(latest.repeatHistory[0].before.customStatus, 'doing');
+    assert.equal(latest.repeatHistory[1].before.customStatus, 'blocked');
+    await persist(IDS.firstTask, { customStatus: 'todo' });
+    await finish('back-to-todo');
+    assert.equal((await context.__tmReadTaskMutationBaseline()).customStatus, 'todo');
+    console.log('real kernel completion, retry, undo, failure, conflict, hold release, deadline edits and latest fields passed');
 }
 
 async function testReminderDeletionMarkers() {

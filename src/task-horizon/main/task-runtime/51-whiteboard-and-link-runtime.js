@@ -12512,7 +12512,7 @@ return false;
                 ? item.children
                 : (Array.isArray(liveTask?.children) ? liveTask.children : []);
             if (globalThis.__tmProjectVisibility?.isTaskHidden(baseTask)) return acc;
-            if (!showCompletedSubtasks && __tmIsTaskCompletedForProjection(baseTask)) return acc;
+            if (!showCompletedSubtasks && (__tmIsTaskCompletedForProjection(baseTask) || __tmIsTaskCanceled(baseTask))) return acc;
             const nextChildren = __tmBuildTaskDetailSubtaskTree(sourceChildren, showCompletedSubtasks, seen);
             baseTask.children = nextChildren;
             acc.push(baseTask);

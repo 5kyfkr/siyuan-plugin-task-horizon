@@ -105,6 +105,46 @@ for (const keepNativeDone of [false, true]) {
     assert.equal(plan({ ...initial, ...clone(result.patch) }, { done: false, restoreCompletionId: result.receipt.completionId }).patch.repeatHistory.length, 0);
 }
 
+// Inherit the latest open status, never the completion marker or a previous round's values.
+const statusOptions = [
+    { id: 'todo', marker: ' ' }, { id: 'blocked', marker: ' ' }, { id: 'doing', marker: '/' },
+    { id: 'done', marker: 'X' }, { id: 'cancelled', marker: '-' }, { id: 'closed', marker: '?' },
+];
+const blocked = task({ customStatus: 'blocked', priority: 'high', remark: 'round one' });
+const advance = (value, id, extra = {}, intent = {}) => plan(value, { done: true, ...intent }, id, { statusOptions, ...extra }).patch;
+const blockedNext = advance(blocked, 'blocked');
+assert.equal(blockedNext.customStatus, 'blocked');
+assert.equal(blockedNext.done, false);
+assert.equal(blockedNext.taskCompleteAt, '');
+const edited = { ...blocked, ...clone(blockedNext), customStatus: 'doing', priority: 'low', remark: '', customFieldValues: { client: 'B' } };
+const editedNext = advance(edited, 'edited');
+assert.equal(editedNext.customStatus, 'doing');
+for (const field of ['priority', 'remark', 'customFieldValues']) assert.ok(!Object.hasOwn(editedNext, field));
+assert.equal(editedNext.repeatHistory[0].before.customStatus, 'doing');
+assert.equal(editedNext.repeatHistory[1].before.customStatus, 'blocked');
+assert.equal(plan({ ...edited, ...clone(editedNext) }, { done: false, restoreCompletionId: 'edited' }, 'undo-edit', { statusOptions }).patch.customStatus, 'doing');
+for (const customStatus of ['done', 'cancelled', 'closed', 'removed', '']) {
+    assert.equal(advance({ ...edited, customStatus }, 'fallback-' + customStatus, { undoneStatus: { customStatus: 'blocked' } }).customStatus, 'blocked');
+}
+assert.equal(advance({ ...blocked, customStatus: 'done' }, 'native', {}, {
+    nativeObserved: { previousDone: false, done: false, customStatus: 'blocked', targetMarker: 'X' },
+}).customStatus, 'blocked');
+assert.equal(advance({ ...blocked, repeatRule: { ...blocked.repeatRule, maxOccurrences: 1 } }, 'final').customStatus, 'done');
+assert.equal(plan(blocked, { done: false }, 'normal-uncheck', { statusOptions }).patch.customStatus, 'todo');
+const hold = source => ({ ...source, ...clone(advance(source, 'hold-' + source.repeatHistory.length, { keepNativeDone: true })), taskMarker: 'X' });
+const release = (source, extra = {}) => plan(source, { done: false, source: 'task-repeat-native-reset' }, 'release',
+    { statusOptions, previousDone: true, keepNativeDone: false, ...extra }).patch;
+const heldDoing = hold(edited);
+assert.equal(heldDoing.customStatus, 'done');
+assert.equal(release(heldDoing).customStatus, 'doing');
+assert.equal(release({ ...heldDoing, customStatus: 'blocked' }).customStatus, 'blocked', 'a new open status outranks an old hold');
+assert.equal(release({ ...heldDoing, repeatState: { ...heldDoing.repeatState, lastCompletionId: '' } }).customStatus, 'doing', 'legacy hold without a completion ID');
+assert.equal(release(hold(heldDoing)).customStatus, 'doing', 'completing early twice must not inherit the held X');
+assert.equal(release(heldDoing, { statusOptions: statusOptions.filter(o => o.id !== 'doing') }).customStatus, 'todo');
+assert.equal(release({ ...heldDoing, repeatHistory: [blockedNext.repeatHistory[0]] }).customStatus, 'todo', 'unrelated history cannot supply the next status');
+assert.equal(plan(heldDoing, { done: false, source: 'detail-repeat-history-delete', restoreCompletionId: 'hold-1' },
+    'delete-record', { statusOptions }).patch.customStatus, 'doing');
+
 // A due-based daily task advances one occurrence per click, even when several are late.
 for (const keepNativeDone of [false, true]) {
     for (const fromNote of [false, true]) {

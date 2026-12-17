@@ -146,6 +146,24 @@ async function run() {
     const unsafeUndo = await host.call('taskHorizonUndoLastMutation', { undoID: reminderEdit.data.undoID });
     assert.equal(unsafeUndo.ok, false, 'undo must still protect a later user edit to reminder times');
     assert.equal(unsafeUndo.error.code, 'CONFLICT');
+    {
+        const fixture = createHarness();
+        const settings = JSON.parse(fixture.storage.get('task-settings.json'));
+        settings.customStatusOptions.push({ id: 'blocked', name: 'Blocked', marker: ' ' }, { id: 'open', name: 'Open', marker: ' ' });
+        settings.checkboxUndoneStatusId = 'open';
+        fixture.storage.set('task-settings.json', JSON.stringify(settings));
+        await fixture.start();
+        const setup = await fixture.call('taskHorizonUpdateTask', IDS.firstTask, {
+            repeatRule: daily, completionTime: daily.anchorDate, customStatus: 'blocked',
+        }, { agentWrite: true });
+        assert.equal(setup.ok, true, JSON.stringify(setup));
+        const next = await fixture.call('taskHorizonUpdateTask', IDS.firstTask, {
+            done: true, expectedOccurrenceId: setup.data.task.occurrenceId,
+        }, { agentWrite: true });
+        assert.equal(next.ok, true, JSON.stringify(next));
+        assert.equal(next.data.task.customStatus, 'blocked');
+        assert.equal(next.data.task.repeatHistory[0].before.customStatus, 'blocked');
+    }
     console.log('agent recurrence, explicit reminder intent, atomic writes, completion and undo passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

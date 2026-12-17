@@ -1425,6 +1425,27 @@
         return 'var(--tm-primary-color)';
     }
 
+    // The drag preview must show the color the dropped schedule will inherit,
+    // including the linked document color while document colors are followed.
+    function getScheduleDragPreviewColor(payload, settings = null, calendarId = '') {
+        const settingsNow = settings || getSettings();
+        const calId = String(calendarId || payload?.calendarId || '').trim() || pickDefaultCalendarId(settingsNow);
+        let docId = String(payload?.documentID || payload?.docId || '').trim();
+        if (!docId) {
+            try {
+                docId = resolveScheduleLinkedDocIdForTask({
+                    taskId: payload?.taskId || payload?.id || '',
+                    blockId: payload?.blockId || '',
+                });
+            } catch (e) {}
+        }
+        try {
+            const color = String(getScheduleInheritedColorContext(calId, settingsNow, docId).color || '').trim();
+            if (color) return color;
+        } catch (e) {}
+        return getCalendarDefColorById(calId, settingsNow);
+    }
+
     function buildTaskScheduleDragPayload(taskId, basePayload = null, options = {}) {
         const base = (basePayload && typeof basePayload === 'object') ? basePayload : {};
         const id = String(taskId || base.taskId || base.id || '').trim();
@@ -1459,7 +1480,7 @@
     function buildTaskScheduleExternalEventData(payload) {
         const safePayload = buildTaskScheduleDragPayload(payload?.taskId || payload?.id, payload);
         if (!safePayload?.taskId) return null;
-        const color = getCalendarDefColorById(safePayload.calendarId, getSettings());
+        const color = getScheduleDragPreviewColor(safePayload, getSettings());
         return normalizeCalendarEngineEventInput({
             title: safePayload.title,
             duration: toDurationStr(safePayload.durationMin),
@@ -9981,6 +10002,33 @@
         ).trim();
     }
 
+    // Resolve the linked document the same way the full schedule source does:
+    // the task's current document first, then a stored/previous mapping. The
+    // optimistic single-schedule patch only receives the schedule record, so
+    // without this lookup a record created without docId would briefly fall
+    // back to its group/schedule color until the next full source refresh.
+    function resolveScheduleLinkedDocIdForTask(item) {
+        const taskId = String(item?.taskId || item?.task_id || item?.linkedTaskId || item?.linked_task_id || '').trim();
+        const blockId = getScheduleLinkedBlockId(item);
+        for (const linkedId of [taskId, blockId]) {
+            if (!linkedId) continue;
+            try {
+                const snapshotDocId = getCalendarTaskDocumentId(getCalendarTaskSnapshotById(linkedId));
+                if (snapshotDocId) return snapshotDocId;
+            } catch (e) {}
+        }
+        const storedDocId = getScheduleLinkedDocId(item);
+        if (storedDocId) return storedDocId;
+        for (const linkedId of [taskId, blockId]) {
+            if (!linkedId) continue;
+            try {
+                const cachedDocId = String(state.linkedDocIdCache?.get?.(linkedId) || '').trim();
+                if (cachedDocId) return cachedDocId;
+            } catch (e) {}
+        }
+        return '';
+    }
+
     function getCalendarTaskDocumentId(task) {
         return String(
             task?.root_id
@@ -13128,6 +13176,7 @@
             ? new Date(start.getTime() + 24 * 60 * 60000)
             : new Date(start.getTime() + safeMin * 60000);
         const calendarId = String(source.calendarId || '').trim() || pickDefaultCalendarId(settings);
+        const docId = String(source.documentID || source.docId || '').trim();
         const externalDropKey = buildCalendarExternalDropCommitKey(taskId, start, end, calendarId, allDay);
         if (await maybeUpdateEmptyTaskDueDateFromAllDayDrop(source, start, allDay, {
             source: String(options.source || 'calendar-drop-task-due-date').trim() || 'calendar-drop-task-due-date',
@@ -13140,6 +13189,7 @@
             start,
             end,
             calendarId,
+            docId,
             durationMin: safeMin,
             durationExplicit: true,
             allDay,
@@ -13310,7 +13360,7 @@
             : new Date(start.getTime() + safeMin * 60000);
         const title = String(safePayload.title || '').trim() || __tmT("kernel.task");
         const calId = String(safePayload.calendarId || '').trim() || pickDefaultCalendarId(settings);
-        const color = getCalendarDefColorById(calId, settings);
+        const color = getScheduleDragPreviewColor(safePayload, settings, calId);
         const nextKey = `${start.getTime()}|${end.getTime()}|${allDay ? 1 : 0}|${title}|${color}`;
         if (nextKey === String(state.externalDragPreview.mainPreviewKey || '')) return;
         state.externalDragPreview.mainPreviewKey = nextKey;
@@ -17754,7 +17804,10 @@
         const base = (input && typeof input === 'object') ? input : {};
         const taskId = String(base.taskId || '').trim();
         const blockId = getScheduleLinkedBlockId(base);
-        const docId = getScheduleLinkedDocId(base);
+        let docId = getScheduleLinkedDocId(base);
+        if (!docId) {
+            try { docId = resolveScheduleLinkedDocIdForTask({ taskId, blockId }); } catch (e) {}
+        }
         let startMs = toMs(base.start);
         let endMs = toMs(base.end);
         const durationMin = Number(base.durationMin);
@@ -20856,8 +20909,7 @@
             : new Date(start.getTime() + safeMin * 60000);
         const title = String(payload.title || '').trim() || __tmT("kernel.task");
         const calId = String(payload.calendarId || '').trim() || pickDefaultCalendarId(settings);
-        const defs = getCalendarDefs(settings);
-        const color = String(defs.find((d) => String(d?.id || '').trim() === calId)?.color || 'var(--tm-primary-color)').trim() || 'var(--tm-primary-color)';
+        const color = getScheduleDragPreviewColor(payload, settings, calId);
         const nextKey = `${start.getTime()}|${end.getTime()}|${allDay ? 1 : 0}|${title}|${color}`;
         if (nextKey === String(state.sideDay.previewKey || '')) return;
         state.sideDay.previewKey = nextKey;
@@ -22605,6 +22657,7 @@
                         start,
                         end,
                         calendarId,
+                        docId: String(payload?.documentID || payload?.docId || '').trim(),
                         durationMin: durMin,
                         allDay,
                         externalDropKey,
@@ -23847,7 +23900,7 @@
         if (!range) return [];
         const taskId = String(item?.taskId || item?.task_id || item?.linkedTaskId || item?.linked_task_id || '').trim();
         const blockId = getScheduleLinkedBlockId(item);
-        const directDocId = getScheduleLinkedDocId(item);
+        const directDocId = resolveScheduleLinkedDocIdForTask(item);
         const docMap = new Map();
         if (directDocId) {
             if (taskId) docMap.set(taskId, directDocId);
@@ -39794,6 +39847,7 @@
                         start,
                         end,
                         calendarId,
+                        docId: String(payload?.documentID || payload?.docId || '').trim(),
                         durationMin: durMin,
                         allDay,
                         externalDropKey,

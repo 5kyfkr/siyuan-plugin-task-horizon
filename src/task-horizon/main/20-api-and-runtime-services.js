@@ -4202,7 +4202,8 @@
     function __tmResolveTaskStatusId(task, statusOptionsInput = null) {
         const statusOptions = __tmGetStatusOptions(statusOptionsInput);
         if (typeof __tmIsRecurringNativeDoneHeld === 'function' && __tmIsRecurringNativeDoneHeld(task)) {
-            return __tmGetDefaultUndoneStatusId(statusOptions);
+            return __tmResolveRecurringOpenStatus(task, statusOptions)?.id
+                || __tmGetDefaultUndoneStatusId(statusOptions);
         }
         if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(task)) {
             return __tmGetDefaultUndoneStatusId(statusOptions);
@@ -4318,14 +4319,15 @@
         const statusOptions = Array.isArray(statusArtifacts.options) ? statusArtifacts.options : [];
         const opts = (options && typeof options === 'object') ? options : {};
         const taskLike = (task && typeof task === 'object') ? task : {};
-        const nativeDoneHeld = (typeof __tmIsRecurringNativeDoneHeld === 'function' && __tmIsRecurringNativeDoneHeld(taskLike))
-            || (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(taskLike));
-        const directMarker = nativeDoneHeld ? ' ' : (taskLike.taskMarker ?? taskLike.task_marker ?? taskLike.marker);
+        const held = typeof __tmIsRecurringNativeDoneHeld === 'function' && __tmIsRecurringNativeDoneHeld(taskLike);
+        const showOpen = held || (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(taskLike));
+        const inherited = held ? __tmResolveRecurringOpenStatus(taskLike, statusOptions) : null;
+        const directMarker = showOpen ? (inherited?.marker || ' ') : (taskLike.taskMarker ?? taskLike.task_marker ?? taskLike.marker);
         let marker = __tmNormalizeTaskStatusMarker(directMarker, '');
         if (!marker) marker = __tmResolveTaskMarkdownMarker(taskLike);
         if (marker) marker = __tmNormalizeTaskStatusMarker(marker, ' ');
-        const configuredStatus = nativeDoneHeld
-            ? __tmGetDefaultUndoneStatusId(statusOptions)
+        const configuredStatus = showOpen
+            ? (inherited?.id || __tmGetDefaultUndoneStatusId(statusOptions))
             : String(taskLike?.customStatus ?? taskLike?.custom_status ?? '').trim();
         const configuredMatched = configuredStatus
             ? ((statusArtifacts.idMap instanceof Map ? statusArtifacts.idMap.get(configuredStatus) : null) || null)

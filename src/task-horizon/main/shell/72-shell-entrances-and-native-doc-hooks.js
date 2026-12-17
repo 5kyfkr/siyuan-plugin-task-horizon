@@ -2587,6 +2587,12 @@
             __tmApplyNativeDocCheckboxDomProjection(rawId, done);
             return false;
         }
+        // The note already has its new marker, but the SQL row still has the
+        // last saved status. Capture it before cache normalization or projection.
+        const savedStatus = task.custom_status !== undefined ? task.custom_status : (task.customStatus ?? previous.status);
+        const previousStatus = done && !previous.previousDone && (task.repeat_rule || task.repeatRule)
+            ? __tmResolveTaskStatusId({ taskMarker: previousMarker || ' ', customStatus: savedStatus })
+            : previous.status;
         // Document tasks may not be cached until the manager is opened.
         // Register the resolved task before entering the shared completion writer.
         if (!globalThis.__tmTaskBoundary?.getTask?.(taskId)) {
@@ -2604,7 +2610,7 @@
                 done: previous.previousDone === true,
                 taskMarker: previous.previousMarker || (previous.previousDone ? 'X' : ' '),
                 targetMarker: marker,
-                customStatus: previous.status || '', taskCompleteAt: previous.taskCompleteAt || '',
+                customStatus: previousStatus || '', taskCompleteAt: previous.taskCompleteAt || '',
             },
             fsrsRating: 3, recordUndo: previous.userInitiated === true,
             skipInteractionGate: true,

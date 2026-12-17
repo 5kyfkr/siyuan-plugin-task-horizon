@@ -236,6 +236,9 @@ function createStatusContext() {
         '__tmIsTaskClosedForDisplay',
         '__tmResolveTaskStatusDisplayOption',
     ].forEach((name) => vm.runInContext(extractFunction(apiSource, name), context, { filename: `${name}.js` }));
+    for (const name of ['__tmParseTaskRepeatJson', '__tmResolveRecurringOpenStatus']) {
+        vm.runInContext(extractFunction(taskModelSource, name), context);
+    }
     return context;
 }
 
@@ -267,6 +270,16 @@ async function testMarkerRulesAndStatusResolution() {
     }
     assert.equal(context.__tmIsTaskDoneEffective({ taskMarker: '-', done: false }), false);
     assert.equal(context.__tmResolveTaskStatusDisplayOption(heldTask, options).id, 'todo');
+    context.__tmGetStatusOptions = value => value;
+    vm.runInContext(extractFunction(apiSource, '__tmResolveTaskStatusId'), context);
+    const statuses = [...options, { id: 'blocked', marker: ' ' }, { id: 'doing', marker: '/' }];
+    const held = { ...heldTask, repeatState: { pendingNativeDoneReset: true, lastCompletionId: 'second' } };
+    for (const id of ['blocked', 'doing', 'cancelled', 'waiting', 'deleted']) {
+        held.repeatHistory = [{ id: 'other', before: { customStatus: 'done' } }, { id: 'second', before: { customStatus: id } }];
+        const expected = ['blocked', 'doing'].includes(id) ? id : 'todo';
+        assert.equal(context.__tmResolveTaskStatusId(held, statuses), expected);
+        assert.equal(context.__tmResolveTaskStatusDisplayOption(held, statuses).id, expected);
+    }
 
     context.SettingsStore.data.legacyWin7CompatMode = true;
     assert.equal(context.__tmIsTaskMarkerDone('x'), true);
@@ -1169,6 +1182,7 @@ function testTaskDetailCompletionReadsUseLatestProjection() {
         __tmTaskStateKernel: { getTask: () => null },
     });
     context.globalThis = context;
+    context.__tmIsTaskCanceled = createStatusContext().__tmIsTaskCanceled;
     vm.runInContext(extractFunction(writerRuntimeSource, '__tmIsTaskCompletedForProjection'), context);
     vm.runInContext(extractFunction(writerRuntimeSource, '__tmBuildTaskDetailSubtaskTree'), context);
     vm.runInContext(extractFunction(taskDetailSource, '__tmGetTaskDetailTaskById'), context);
@@ -1176,6 +1190,19 @@ function testTaskDetailCompletionReadsUseLatestProjection() {
     const tree = context.__tmBuildTaskDetailSubtaskTree([staleChild], true);
     assert.equal(tree[0]?.taskMarker, ' ',
         'detail subtask rebuilding must prefer the latest child projection over a stale completed snapshot');
+
+    const subtasks = [
+        { ...staleChild, children: [{ id: 'nested-canceled', taskMarker: '-' }, { id: 'active', taskMarker: '/' }] },
+        { id: 'completed', taskMarker: 'X' },
+        { id: 'canceled', taskMarker: '-' },
+    ];
+    const filtered = context.__tmBuildTaskDetailSubtaskTree(subtasks, false);
+    assert.deepEqual(Array.from(filtered, (child) => child.id), ['task-child']);
+    assert.deepEqual(Array.from(filtered[0].children, (child) => child.id), ['active']);
+    const restored = context.__tmBuildTaskDetailSubtaskTree(subtasks, true);
+    assert.deepEqual(Array.from(restored, (child) => child.id), ['task-child', 'completed', 'canceled']);
+    assert.deepEqual(Array.from(restored[0].children, (child) => child.id), ['nested-canceled', 'active']);
+
     assert.equal(context.__tmGetTaskDetailTaskById('task-child')?.taskMarker, ' ',
         'detail task reads must prefer the latest projection over the raw task boundary');
     const parent = context.__tmGetTaskDetailTaskById('task-parent');

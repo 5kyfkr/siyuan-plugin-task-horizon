@@ -1055,6 +1055,26 @@
         return !!completedAt && completedAt === __tmNormalizeTaskCompleteAtValue(repeatState.lastCompletedAt);
     }
 
+    function __tmResolveRecurringOpenStatus(task, statusOptions) {
+        if (!Array.isArray(statusOptions)) return null;
+        const findOpen = id => (id && statusOptions.find(item => item?.id === id && (item.marker === ' ' || item.marker === '/'))) || null;
+        const current = findOpen(task.customStatus ?? task.custom_status);
+        if (current) return current;
+
+        // Only a held checkbox hides the current round's status. Never reuse
+        // a previous round's values for an ordinary task or a cleared field.
+        const state = __tmParseTaskRepeatJson(task.repeatState || task.repeat_state);
+        if (state?.pendingNativeDoneReset !== true && state?.pending_native_done_reset !== true) return null;
+        const raw = task.repeatHistory || task.repeat_history;
+        const history = Array.isArray(raw) ? raw : __tmNormalizeTaskRepeatHistory(raw, { readOnly: true });
+        const owner = history.find(entry => state.lastCompletionId
+            ? entry?.id === state.lastCompletionId
+            : state.lastCompletedAt && entry?.completedAt === state.lastCompletedAt);
+        // Completing early twice: before retains the physical X for undo,
+        // while the entry itself records the logical status of that round.
+        return findOpen(owner?.before?.done ? owner.customStatus : (owner?.before?.customStatus ?? owner?.customStatus));
+    }
+
     function __tmRepeatEntryOwnsCheckbox(task, entry) {
         if (!entry || task?.isRecurringInstance || __tmIsCheckinTask(task)) return false;
         const state = __tmNormalizeTaskRepeatState(task.repeatState || task.repeat_state);
@@ -2801,6 +2821,8 @@
             for (const fid of fieldIds) values[fid] = task.customFieldValues?.[fid] ?? raw[fid];
             result.set(id, { id, root_id: __tmResolveCustomFieldScopeDocId(task), priority: task.priority ?? task.custom_priority,
                 customStatus: task.customStatus ?? task.custom_status, taskMarker: task.taskMarker ?? task.task_marker ?? __tmResolveTaskMarkdownMarker(task),
+                repeatRule: task.repeatRule ?? task.repeat_rule, repeatState: task.repeatState ?? task.repeat_state,
+                taskCompleteAt: task.taskCompleteAt ?? task.task_complete_at, repeatHistory: task.repeatHistory ?? task.repeat_history,
                 done: task.done, customFieldValues: values });
         }
         return result;
