@@ -519,7 +519,9 @@
         const mobile = opts.mobile === true;
         const prefix = mobile ? 'tmMobile' : 'tmDesktop';
         const viewMode = String(opts.viewMode || state.viewMode || '').trim();
-        const customBoardMode = viewMode === __TM_CUSTOM_BOARD_VIEW_MODE;
+        const customBoardMode = typeof __tmIsCustomBoardShellContext === 'function'
+            ? __tmIsCustomBoardShellContext(viewMode)
+            : viewMode === __TM_CUSTOM_BOARD_VIEW_MODE;
         const docOptions = opts.docOptions || __tmBuildDocGroupMenuOptions();
         const ruleOptions = opts.ruleOptions || __tmBuildRuleMenuOptions();
         const groupOptions = opts.groupOptions || __tmBuildGroupModeMenuOptions();

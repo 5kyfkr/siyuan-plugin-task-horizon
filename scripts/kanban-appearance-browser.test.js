@@ -121,6 +121,57 @@ runtime = runtime.slice(0, startup) + `
         });
         const settle = async () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await settle();
+        const misalignedCards = await page.evaluate(() => {
+            const { state, SettingsStore } = kanbanTest;
+            const savedFields = SettingsStore.data.kanbanCardFields;
+            SettingsStore.data.kanbanCardFields = ['startDate']; // Enabled but unset: no second line.
+            state.modal.classList.add('tm-modal--task-wrap');
+            state.showCompletedTasks = true;
+            kanbanTest.applyFilters();
+            kanbanTest.mount();
+            const board = state.modal.querySelector('.tm-kanban');
+            const cards = ['active', 'task-0', 'child'].map(id => board.querySelector(`.tm-kanban-card[data-id="${id}"]`));
+            const child = cards[2];
+            const issues = [];
+            if (child.querySelector('.tm-kanban-subtask-meta')) issues.push('empty subtask metadata');
+            for (const card of cards) card.style.contentVisibility = 'visible';
+            for (const size of [10, 12, 14, 20]) for (const circle of [false, true]) for (const compact of [false, true]) {
+                state.modal.classList.toggle('tm-modal--task-checkbox-circle', circle);
+                board.classList.toggle('tm-kanban--compact', compact);
+                board.style.setProperty('--tm-font-size', `${size}px`);
+                for (const card of cards) {
+                    const title = card.querySelector('.tm-kanban-card-title-inline, .tm-kanban-subtask-title');
+                    const checkbox = card.querySelector('input.tm-task-checkbox').getBoundingClientRect();
+                    const center = checkbox.top + checkbox.height / 2;
+                    const line = title.getBoundingClientRect().top + parseFloat(getComputedStyle(title).lineHeight) / 2;
+                    const rect = card.getBoundingClientRect();
+                    const unevenPadding = card === child && Math.abs(center - (rect.top + rect.height / 2)) > 0.5;
+                    if (!checkbox.height || Math.abs(line - center) > 0.5 || unevenPadding) {
+                        issues.push({ id: card.dataset.id, size, circle, compact, line, center, unevenPadding });
+                    }
+                }
+            }
+            // A trailing remark should only have the card's own padding below it.
+            for (const card of [cards[1], child]) {
+                card.classList.add('tm-kanban-card--has-remark');
+                card.insertAdjacentHTML('beforeend', '<div class="tm-task-card-remark">666</div>');
+                for (const compact of [false, true]) {
+                    board.classList.toggle('tm-kanban--compact', compact);
+                    const style = getComputedStyle(card);
+                    const gap = card.getBoundingClientRect().bottom - card.lastElementChild.getBoundingClientRect().bottom;
+                    const inset = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+                    if (Math.abs(gap - inset) > 0.5) issues.push({ id: card.dataset.id, compact, gap, inset });
+                }
+            }
+            state.modal.classList.remove('tm-modal--task-wrap', 'tm-modal--task-checkbox-circle');
+            SettingsStore.data.kanbanCardFields = savedFields;
+            state.showCompletedTasks = false;
+            kanbanTest.applyFilters();
+            kanbanTest.mount();
+            return issues;
+        });
+        assert.deepEqual(misalignedCards, [], 'titles align to checkbox centers and single-line subtasks have equal padding');
+        await settle();
         const first = page.locator('.tm-kanban-col[data-col-key="doc:20261012000000-aaaaaaa"]');
         assert.equal(await first.locator('.tm-kanban-col-progress').getAttribute('aria-valuenow'), '75', 'homepage project semantics include subtasks and ended/canceled tasks');
         assert.equal(await first.locator('.tm-kanban-col-progress').getAttribute('aria-valuetext'), '项目进度 75%');

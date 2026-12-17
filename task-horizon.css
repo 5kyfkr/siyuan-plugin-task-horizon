@@ -6069,6 +6069,10 @@ select.tm-btn-secondary {
     display: none !important;
 }
 
+.tm-modal[data-tm-combo-board-shell="1"] .tm-doc-tabs {
+    display: none !important;
+}
+
 .tm-modal.tm-modal--dock .tm-filter-rule-bar {
     height: 42px;
     min-height: 42px;
@@ -9902,6 +9906,15 @@ select.tm-btn-secondary {
     min-width: 0;
 }
 
+.tm-modal[data-tm-combo-board-shell="1"]:is(.tm-modal--mobile, .tm-modal--dock) .tm-filter-rule-bar .tm-title {
+    --tm-combo-home-track: 30px;
+    --tm-combo-choice-track: minmax(0, 1fr);
+    display: grid !important;
+    grid-template-columns: var(--tm-combo-brand-track, 30px) var(--tm-combo-home-track) var(--tm-combo-choice-track);
+    width: 100%;
+    min-width: 0;
+}
+
 .tm-modal:is(.tm-modal--mobile, .tm-modal--dock) .tm-filter-rule-bar .tm-custom-board-topbar {
     --tm-combo-manage-track: 30px;
     display: inline-grid !important;
@@ -10004,6 +10017,67 @@ select.tm-btn-secondary {
     .tm-modal[data-tm-render-mode="comboBoard"] .tm-mobile-menu-btn > div {
         gap: var(--tm-topbar-icon-gap) !important;
     }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-filter-rule-bar {
+        gap: 6px !important;
+        padding-inline: 8px !important;
+        padding-left: 4px !important;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-topbar-row--main {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) max-content;
+        gap: 6px !important;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-title {
+        --tm-combo-home-track: 30px;
+        --tm-combo-choice-track: minmax(0, 1fr);
+        display: grid !important;
+        grid-template-columns: var(--tm-combo-brand-track, 30px) var(--tm-combo-home-track) var(--tm-combo-choice-track);
+        width: 100%;
+        min-width: 0;
+        column-gap: var(--tm-topbar-icon-gap) !important;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-topbar-row--brand {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-custom-board-topbar {
+        --tm-combo-manage-track: 30px;
+        display: inline-grid !important;
+        grid-template-columns: minmax(0, max-content) var(--tm-combo-manage-track);
+        width: max-content;
+        gap: var(--tm-topbar-icon-gap);
+        max-width: 100%;
+        min-width: 0;
+        justify-self: start;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-custom-board-set-select {
+        width: max-content !important;
+        max-width: min(24vw, 140px);
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-custom-board-set-select .bc-select-trigger {
+        gap: 0;
+        padding-inline: 6px;
+        overflow: hidden;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-custom-board-set-select .bc-select-trigger__chevron {
+        display: none;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-topbar-right {
+        gap: var(--tm-topbar-icon-gap) !important;
+    }
+
+    .tm-modal[data-tm-combo-board-shell="1"] .tm-mobile-menu-btn > div {
+        gap: var(--tm-topbar-icon-gap) !important;
+    }
 }
 
 .tm-filter-rule-bar .tm-custom-board-manage-btn {
@@ -10091,6 +10165,10 @@ select.tm-btn-secondary {
 .tm-custom-board-select-control {
     width: 100%;
     min-width: 0;
+}
+
+.tm-custom-board-select-control > select {
+    align-items: center;
 }
 
 .tm-custom-board-select-control--touch > select {
@@ -11225,9 +11303,8 @@ select.tm-btn-secondary {
     margin-bottom: 2px;
 }
 
-.tm-kanban--compact .tm-kanban-card.tm-kanban-card--has-remark .tm-task-card-remark {
-    margin-top: 0;
-    margin-bottom: 4px;
+.tm-kanban--compact .tm-kanban-card.tm-kanban-card--has-remark > .tm-task-card-remark {
+    margin-block: 0;
 }
 
 .tm-kanban-col-body {
@@ -11702,6 +11779,8 @@ select.tm-btn-secondary {
 
 .tm-kanban--clean {
     --tm-kanban-card-row-min-height: calc(var(--tm-font-size) + 4px);
+    --tm-kanban-title-line-height: calc((var(--tm-font-size) - 1px) * 1.35);
+    --tm-kanban-first-line-height: max(var(--tm-kanban-title-line-height), var(--tm-circle-checkbox-size, var(--tm-checkbox-size, 14px)));
     --tm-kanban-card-content-indent: 23px;
     --tm-kanban-subtask-indent: calc(var(--tm-kanban-card-content-indent) + 2px);
     align-items: flex-start;
@@ -12293,12 +12372,14 @@ select.tm-btn-secondary {
     gap: 7px;
 }
 
-.tm-kanban--clean .tm-kanban-card-head .tm-task-checkbox,
-.tm-kanban--clean .tm-kanban-card-head .tm-task-checkbox-wrap,
-.tm-kanban--clean .tm-kanban-subtask-row-main .tm-task-checkbox,
-.tm-kanban--clean .tm-kanban-subtask-row-main .tm-task-checkbox-wrap {
-    font-size: calc(var(--tm-font-size) - 2px);
-    margin-top: max(0px, calc(0.675em - 8px));
+.tm-kanban--clean .tm-kanban-card-head .tm-task-checkbox {
+    margin-top: 0;
+}
+
+/* Center short lines beside the checkbox without changing wrapped line spacing. */
+.tm-kanban--clean .tm-kanban-card-title-inline,
+.tm-kanban--clean .tm-kanban-subtask-title {
+    margin-block: calc((var(--tm-kanban-first-line-height) - var(--tm-kanban-title-line-height)) / 2);
 }
 
 .tm-kanban--clean .tm-kanban-card-text,
@@ -12337,7 +12418,8 @@ select.tm-btn-secondary {
 
 .tm-kanban--clean .tm-kanban-card-main > .tm-kanban-more {
     position: absolute;
-    top: 0;
+    top: calc(var(--tm-kanban-first-line-height) / 2);
+    transform: translateY(-50%);
     right: 0;
     z-index: 1;
     align-self: auto;
@@ -12654,7 +12736,7 @@ select.tm-btn-secondary {
 }
 
 .tm-kanban--clean .tm-kanban-subtask-row.tm-kanban-card {
-    min-height: 34px;
+    min-height: 0;
     padding: 5px 2px 5px var(--tm-kanban-subtask-indent);
     border-radius: 8px;
     background: transparent;
@@ -12692,7 +12774,7 @@ select.tm-btn-secondary {
     display: flex;
     align-items: flex-start;
     gap: 7px;
-    min-height: 24px;
+    min-height: 20px;
     min-width: 0;
 }
 
@@ -12701,6 +12783,7 @@ select.tm-btn-secondary {
     align-items: center;
 }
 
+.tm-kanban--clean .tm-kanban-subtask-row-main:has(> .tm-kanban-subtask-text > .tm-kanban-subtask-meta),
 .tm-modal.tm-modal--task-wrap .tm-kanban-subtask-row-main:is(.tm-kanban-subtask-row-main--title-wrapped, :has(> .tm-kanban-subtask-text > .tm-kanban-subtask-meta)) {
     align-items: flex-start;
 }
@@ -12709,6 +12792,8 @@ select.tm-btn-secondary {
     margin-top: 1px;
 }
 
+.tm-kanban--clean .tm-kanban-card-head > .tm-task-checkbox-wrap,
+.tm-kanban--clean .tm-kanban-subtask-row-main:has(> .tm-kanban-subtask-text > .tm-kanban-subtask-meta) > .tm-task-checkbox-wrap,
 .tm-modal.tm-modal--task-wrap .tm-kanban.tm-kanban--clean .tm-kanban-subtask-row-main:is(.tm-kanban-subtask-row-main--title-wrapped, :has(> .tm-kanban-subtask-text > .tm-kanban-subtask-meta)) > .tm-task-checkbox-wrap,
 .tm-modal.tm-modal--task-wrap .tm-whiteboard.tm-kanban--clean .tm-kanban-subtask-row-main:is(.tm-kanban-subtask-row-main--title-wrapped, :has(> .tm-kanban-subtask-text > .tm-kanban-subtask-meta)) > .tm-task-checkbox-wrap {
     margin-top: var(--tm-card-circle-checkbox-offset, max(0px, calc(((var(--tm-font-size) - 1px) * 1.35 - var(--tm-checkbox-size, 14px)) / 2)));
@@ -12754,7 +12839,9 @@ select.tm-btn-secondary {
     padding: 0 5px;
 }
 
+/* Let the buttons keep their hit areas without stretching the title row. */
 .tm-kanban--clean .tm-kanban-subtask-actions {
+    height: var(--tm-kanban-first-line-height);
     flex-direction: row;
     align-items: center;
     gap: 3px;
@@ -12762,6 +12849,7 @@ select.tm-btn-secondary {
 }
 
 .tm-kanban--clean .tm-kanban-subtask-actions .tm-kanban-subtask-more {
+    align-self: center;
     margin-top: 0;
 }
 

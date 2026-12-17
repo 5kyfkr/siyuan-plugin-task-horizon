@@ -450,6 +450,10 @@
         const docTabsCanMultirow = true;
         const docTabsCollapsed = !docTabsCanMultirow || state.docTabsCollapsed !== false;
         const docTabsAutoHide = SettingsStore.data.docTabsAutoHideEnabled === true;
+        // A homepage opened from the combination board still belongs to that
+        // shell: the topbar must keep offering the board-set selector instead
+        // of falling back to document-group, rule and grouping selects.
+        const comboBoardMode = __tmIsCustomBoardShellContext(renderMode);
         const docTabsHidden = __tmIsCustomBoardShellContext(renderMode)
             || (docTabsAutoHide ? state.docTabsAutoVisible !== true : !!state.docTabsHidden);
         const isKanbanRenderMode = renderMode === 'kanban' || renderMode === 'comboBoard';
@@ -526,6 +530,9 @@
             + (taskCheckboxCircleStyleEnabled ? ' tm-modal--task-checkbox-circle' : '');
         try { state.modal.setAttribute('data-task-horizon-shell', '1'); } catch (e) {}
         try { state.modal.setAttribute('data-tm-render-mode', currentRenderMode); } catch (e) {}
+        if (comboBoardMode) {
+            try { state.modal.setAttribute('data-tm-combo-board-shell', '1'); } catch (e) {}
+        }
         try {
             const wrapCfg = __tmGetWrapConfig();
             state.modal.classList.toggle('tm-modal--task-wrap', !!wrapCfg.enabled);
@@ -675,7 +682,6 @@
             isDesktopNarrow,
             mountEl: __tmMountEl,
         });
-        const comboBoardMode = renderMode === 'comboBoard';
         const whiteboardLayoutMenuOptions = __tmBuildWhiteboardLayoutMenuOptions(whiteboardAllTabsLayoutMode);
         // A desktop Dock can use the compact/mobile-shaped layout when narrow,
         // but it is still a desktop host and should keep desktop-only controls.

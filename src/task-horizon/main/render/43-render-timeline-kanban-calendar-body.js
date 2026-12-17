@@ -1447,7 +1447,10 @@
                     }
                     if (statusChip) metaParts.push(statusChip);
                 }
-                if (kanbanCardFields.has('startDate')) metaParts.push(__tmRenderTaskCardStartDateHtml(task, 'kanban'));
+                if (kanbanCardFields.has('startDate')) {
+                    const startDate = __tmRenderTaskCardStartDateHtml(task, 'kanban');
+                    if (startDate) metaParts.push(startDate);
+                }
                 const timeTxt = kanbanCardFields.has('date') ? __tmGetTaskCardDateValue(task, 'kanban') : '';
                 if (kanbanCardFields.has('date') && __tmShouldRenderTaskCardDate(task, 'kanban', timeTxt)) {
                     const dateTxt = timeTxt ? __tmFormatTaskCardDateValue(task, 'kanban', timeTxt) : '';

@@ -6,6 +6,21 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.8
+
+**Board sets**
+
+- Opening the homepage from the board sets view now keeps the board-set selector in the top-left corner, so you can switch board sets without leaving the homepage. The document-group, rule, and grouping selectors no longer replace it.
+- The narrow-screen homepage top bar now uses the same layout as the board sets view.
+
+**Kanban and whiteboard**
+
+- Improved the alignment of card and subtask titles with checkboxes and action buttons across font sizes, rounded checkboxes, and compact mode. Compact cards no longer add extra space below a trailing remark.
+- Cards no longer show an empty metadata line when the start date field is enabled but has no date.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.7
 
 **Recurring tasks**
@@ -20,9 +35,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Calendar**
 
 - Dragging a task onto the calendar now preserves its document link. With **Schedules follow document colors** enabled, both the drag preview and the new event show the document color immediately.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.6
 

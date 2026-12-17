@@ -132,6 +132,7 @@
   ],
   "browser": [
     "custom-board-cache-render-browser.test.js",
+    "custom-board-homepage-topbar-browser.test.js",
     "mobile-kanban-loading-browser.test.js",
     "custom-board-group-create-browser.test.js",
     "custom-board-document-search-browser.test.js",
