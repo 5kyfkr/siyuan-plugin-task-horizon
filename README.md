@@ -6,6 +6,26 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.7.9
+
+**Task summary**
+
+- Redesigned the task summary window with a filter sidebar, a formatted reading view, and a Markdown tab. You can maximize or restore it, narrow screens move the filters into a drawer, and the footer shows the task count, generation time, or edited state.
+- Date ranges now use the shared calendar picker: choose a preset, drag to select a range, or filter custom date fields the same way, with an option to include unset values.
+- Added a **Work report** grouping with Completion, Planned, and Overdue sections. It works with any date range, including this month, last month, and custom periods.
+- Summary filters now sync with your plugin settings, and existing local filters migrate automatically. Regenerating after editing Markdown asks for confirmation; edited content can still be copied or exported.
+
+**Board sets**
+
+- Fixed the frozen board page losing its vertical-lane background color when switching between the Dock and a tab.
+
+**Calendar**
+
+- The floating mini calendar shown while dragging a task now follows the current Dock or tab host, keeping the correct desktop or mobile layout and size.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.8
 
 **Board sets**
@@ -17,9 +37,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 - Improved the alignment of card and subtask titles with checkboxes and action buttons across font sizes, rounded checkboxes, and compact mode. Compact cards no longer add extra space below a trailing remark.
 - Cards no longer show an empty metadata line when the start date field is enabled but has no date.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.7
 

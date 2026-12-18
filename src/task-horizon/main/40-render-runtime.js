@@ -6226,6 +6226,9 @@
             session.observed.forEach(node => { if (!observed.has(node)) session.resize?.unobserve(node); });
             observed.forEach(node => { if (!session.observed.has(node)) session.resize?.observe(node); });
             session.observed = observed;
+            // A Dock/tab handoff can hide the outgoing board before it is cloned.
+            // Keep its last painted width and pixels; resize will retry once visible.
+            if (!boardRect.width || !boardRect.height) return;
             layer.style.width = `${Math.ceil(Math.max(board.clientWidth, ...measurements.map(item => item.left + item.width)))}px`;
             __tmPaintKanbanLaneBackground(session, measurements);
             __tmWarmKanbanLaneProjectProgress(session);

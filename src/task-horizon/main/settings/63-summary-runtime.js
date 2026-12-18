@@ -500,14 +500,13 @@
         return rows;
     }
 
-    function __tmSummaryGenerateMarkdown(tasks, filter, ctx) {
+    function __tmSummaryGenerateMarkdown(tasks, filter, ctx, view = null) {
         const lines = [];
         const now = __tmSummaryFormatChinaDateTime(new Date());
         const statusMap = ctx.statusMap || new Map();
         const preset = String(filter.preset || 'all').trim();
-        const isDailyReport = preset === 'today_report';
-        const isWeeklyReport = preset === 'this_week_report' || preset === 'last_week_report';
-        const isReport = isDailyReport || isWeeklyReport;
+        const isReport = filter.groupBy === 'report' || ['today_report', 'this_week_report', 'last_week_report'].includes(preset);
+        const period = preset.replace(/_report$/, '');
         const selectedGroupIds = __tmSummaryGetGroupIds(filter);
         const groupName = __tmSummaryGroupLabel(selectedGroupIds, ctx.groupNameMap, { compact: false });
         const docName = filter.docId === '__all__'
@@ -526,7 +525,7 @@
             ? __tmT("settings.allPriorities")
             : selectedPriorityIds.map(__tmSummaryPriorityText).join('、');
         const groupBy = String(filter.groupBy || 'status').trim() || 'status';
-        const groupByName = groupBy === 'h2'
+        const groupByName = isReport ? __tmT('summary.report') : groupBy === 'h2'
             ? __tmT("settings.byHeading")
             : (groupBy === 'date' ? __tmT("settings.byCompletionDate") : (groupBy === 'priority' ? __tmT("settings.byPriority") : (groupBy === 'doc' ? __tmT("task.byDocument") : __tmT("settings.byStatus"))));
         const fields = (filter.fields && typeof filter.fields === 'object') ? filter.fields : {};
@@ -578,7 +577,9 @@
             });
             return details;
         };
-        const renderSection = (arr, limit) => {
+        const renderSection = (title, arr, limit) => {
+            const section = { title, count: arr.length, rows: [] };
+            view?.sections.push(section);
             for (const { task: t, level } of __tmSummarySectionRows(arr).slice(0, limit)) {
                 const indent = '  '.repeat(level);
                 const checkbox = isReport ? `[${__tmResolveTaskMarker(t)}]` : (t.done ? '[x]' : '[ ]');
@@ -598,15 +599,28 @@
                 if (t.recurringLabel) ext.push(t.recurringLabel);
                 if (showFocusDuration && t.focusDuration) ext.push(__tmT("settings.focusTime", { focusDuration: t.focusDuration }));
                 lines.push(`${indent}- ${checkbox} ${body}${dates ? ` ${dates}` : ''}${ext.length ? `（${ext.join('｜')}）` : ''}`);
-                renderTaskDetails(t, indent).forEach(detail => lines.push(detail));
+                const details = renderTaskDetails(t, indent);
+                details.forEach(detail => lines.push(detail));
+                if (view) section.rows.push({ level, done: t.done, body, dates, ext, details });
             }
         };
 
-        lines.push(isDailyReport ? __tmT("settings.todaySReport") : (preset === 'this_week_report' ? __tmT("settings.thisWeekSReport") : (preset === 'last_week_report' ? __tmT("settings.lastWeekSReport") : __tmT("settings.taskSummary"))));
+        let title = __tmT('settings.taskSummary');
+        if (isReport) {
+            title = period === 'today' ? __tmT('settings.todaySReport')
+                : period === 'this_week' ? __tmT('settings.thisWeekSReport')
+                : period === 'last_week' ? __tmT('settings.lastWeekSReport')
+                : '# ' + __tmT('summary.report');
+            if (period === 'this_month' || period === 'last_month') {
+                title = '# ' + __tmT('summary.monthReport', { period: period === 'this_month' ? __tmT('task.thisMonth') : __tmT('calendar.lastMonth') });
+            }
+        }
+        lines.push(title);
         lines.push('');
         lines.push(__tmT("settings.generatedAt", { now: now }));
         lines.push(__tmT("settings.filters", { rangeLabel: rangeLabel, groupName: groupName, docName: docName, statusName: statusName, priorityName: priorityName, groupByName: groupByName }));
         const selectedCustomFilters = (filter.customFieldFilters && typeof filter.customFieldFilters === 'object') ? filter.customFieldFilters : {};
+        const customMeta = [];
         const customFilterLabels = Object.entries(selectedCustomFilters).map(([fieldId, selection]) => {
             const field = customFieldDefs.find((item) => String(item?.id || '').trim() === fieldId);
             if (!field) return '';
@@ -614,7 +628,9 @@
                 const range = selection.from || selection.to
                     ? `${selection.from || __tmT("settings.earliest")} ~ ${selection.to || __tmT("settings.latest")}` : '';
                 const labels = [range, selection.includeEmpty ? __tmT("common.notSet") : ''].filter(Boolean);
-                return labels.length ? `${field.name}: ${labels.join(' / ')}` : '';
+                const label = labels.length ? `${field.name}: ${labels.join(' / ')}` : '';
+                if (view && label) customMeta.push({ name: field.name, ...selection });
+                return label;
             }
             const runtime = typeof __tmGetCustomFieldOptionRuntime === 'function' ? __tmGetCustomFieldOptionRuntime(field) : null;
             const names = (Array.isArray(selection?.optionIds) ? selection.optionIds : []).map((id) => {
@@ -623,12 +639,25 @@
                 return String(runtime?.pathById?.get?.(optionId) || option?.name || optionId).trim();
             }).filter(Boolean);
             if (selection?.includeEmpty === true) names.push(__tmT("common.notSet"));
-            return names.length ? `${field.name}: ${names.join('、')}` : '';
+            const label = names.length ? `${field.name}: ${names.join('、')}` : '';
+            if (view && label) customMeta.push({ label });
+            return label;
         }).filter(Boolean);
         if (customFilterLabels.length) lines.push(__tmT("settings.summaryCustomFieldFilters", { value1: customFilterLabels.join('；') }));
         lines.push('');
 
-        if (!tasks.length && !isDailyReport && !isWeeklyReport) {
+        if (view) {
+            // Both views use the same section order, nesting, fields and report limits.
+            Object.assign(view, {
+                now, title: title.replace(/^# /, ''), sections: [], count: tasks.length, rangeLabel,
+                group: selectedGroupIds.includes('__all__') ? '' : groupName,
+                doc: filter.docId === '__all__' ? '' : docName,
+                status: selectedStatusIds.includes('__all__') ? '' : statusName,
+                priority: selectedPriorityIds.includes('__all__') ? '' : priorityName,
+                customMeta, isReport,
+            });
+        }
+        if (!tasks.length && !isReport) {
             lines.push(__tmT("settings.noTasksMatched"));
             return lines.join('\n');
         }
@@ -641,8 +670,8 @@
             const renderReportGroup = (title, arr, limit) => {
                 lines.push(`${__tmT(title)}（${arr.length}）`);
                 lines.push('');
-                if (arr.length) renderSection(arr, limit);
-                else lines.push(__tmT("settings.none"));
+                renderSection(__tmT(title).replace(/^## /, ''), arr, limit);
+                if (!arr.length) lines.push(__tmT("settings.none"));
                 lines.push('');
             };
             renderReportGroup("settings.completion", doneTasks);
@@ -677,7 +706,7 @@
             const arr = sectionMap.get(name) || [];
             lines.push(`## ${name}（${arr.length}）`);
             lines.push('');
-            renderSection(arr);
+            renderSection(name, arr);
             lines.push('');
         });
 
@@ -767,7 +796,7 @@
         }
         return __tmSummarySyncMultiPicker(root, key, ids, {
             allOptionId,
-            allLabel: allOption?.dataset?.tmSummaryOptionLabel || '',
+            allLabel: key === 'priority' ? __tmT('summary.any') : allOption?.dataset?.tmSummaryOptionLabel || '',
         });
     }
 
@@ -809,7 +838,7 @@
         }).join('');
         const defaultLabel = allLabel || String(options.triggerLabel || items[0]?.name || '');
         return `<details class="tm-summary-group-picker tm-summary-multi-picker" data-tm-summary-multi-picker ${pickerAttribute}>
-            <summary class="tm-rule-select tm-summary-group-trigger" aria-label="${esc(ariaLabel)}">
+            <summary class="tm-summary-group-trigger" aria-label="${esc(ariaLabel)}">
                 <span data-tm-summary-picker-label data-tm-summary-picker-placeholder="${esc(defaultLabel)}">${esc(defaultLabel)}</span><span class="tm-summary-group-trigger__icon" aria-hidden="true">${__tmLucideIconSvg('caret-down', { size: 14, className: 'tm-inline-icon__svg' })}</span>
             </summary>
             <div class="tm-summary-group-menu" role="group" aria-label="${esc(ariaLabel)}">${markup}</div>
@@ -864,7 +893,7 @@
         const source = (value && typeof value === 'object' && !Array.isArray(value)) ? value : null;
         if (!source) return null;
         const allowedPreset = new Set(['all', 'today_report', 'this_week_report', 'last_week_report', 'today', 'this_week', 'last_week', 'this_month', 'last_month', 'custom']);
-        const allowedGroupBy = new Set(['status', 'date', 'priority', 'doc', 'h2']);
+        const allowedGroupBy = new Set(['status', 'date', 'priority', 'doc', 'h2', 'report']);
         const fields = (source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields)) ? source.fields : {};
         const booleanOr = (key, fallback) => typeof fields[key] === 'boolean' ? fields[key] : fallback;
         const legacyDate = typeof fields.date === 'boolean' ? fields.date : false;
@@ -901,7 +930,7 @@
             });
         }
         const normalized = {
-            preset: allowedPreset.has(preset) ? preset : 'this_week',
+            preset: allowedPreset.has(preset) ? preset.replace(/_report$/, '') : 'this_week',
             start: __tmNormalizeDateOnly(source.start || ''),
             end: __tmNormalizeDateOnly(source.end || ''),
             groupId: groupIds.length === 1 ? groupIds[0] : '__all__',
@@ -909,7 +938,7 @@
             statusIds: statusIds.length ? statusIds : ['__all__'],
             priorityIds: priorityIds.length ? priorityIds : ['__all__'],
             customFieldFilters,
-            groupBy: allowedGroupBy.has(groupBy) ? groupBy : 'status',
+            groupBy: allowedPreset.has(preset) && preset.endsWith('_report') ? 'report' : (allowedGroupBy.has(groupBy) ? groupBy : 'status'),
             fields: {
                 taskName: booleanOr('taskName', true),
                 docName: booleanOr('docName', false),
@@ -931,12 +960,22 @@
     }
 
     function __tmSummaryLoadSavedFilter() {
-        return __tmSummaryNormalizeSavedFilter(Storage.get(__TM_SUMMARY_FILTER_STORAGE_KEY, null));
+        if (SettingsStore.data.summaryFilter) return SettingsStore.data.summaryFilter;
+        // Migrate the original cache before unavailable document/column options can trim it.
+        const cached = Storage.get(__TM_SUMMARY_FILTER_STORAGE_KEY, null);
+        if (!SettingsStore.loaded || SettingsStore.loadError) return __tmSummaryNormalizeSavedFilter(cached);
+        return __tmSummarySaveFilter(cached);
     }
 
     function __tmSummarySaveFilter(filter) {
         const normalized = __tmSummaryNormalizeSavedFilter(filter);
-        if (normalized) Storage.set(__TM_SUMMARY_FILTER_STORAGE_KEY, normalized);
+        if (!normalized) return null;
+        Storage.set(__TM_SUMMARY_FILTER_STORAGE_KEY, normalized);
+        if (SettingsStore.loaded && !SettingsStore.loadError && globalThis.__tmSuppressStorageWrites !== true) {
+            SettingsStore.data.summaryFilter = normalized;
+            void SettingsStore.save();
+        }
+        return normalized;
     }
 
     function __tmSummaryApplySavedFilter(root, filter, options = {}) {
@@ -961,7 +1000,7 @@
         });
         __tmSummarySyncMultiPicker(root, 'priority', filter.priorityIds || [filter.priority || '__all__'], {
             allOptionId: '__all__',
-            allLabel: __tmT("settings.allPriorities"),
+            allLabel: __tmT('summary.any'),
         });
         setValue('groupBy', filter.groupBy, 'status');
         const customFieldFilters = (filter.customFieldFilters && typeof filter.customFieldFilters === 'object') ? filter.customFieldFilters : {};
@@ -1052,9 +1091,7 @@
         const allGroups = groupIds.includes('__all__');
         const docTaskCount = (ctx.docTaskCount && typeof ctx.docTaskCount === 'object') ? ctx.docTaskCount : {};
         const groupDocIdsMap = (ctx.groupDocIdsMap && typeof ctx.groupDocIdsMap === 'object') ? ctx.groupDocIdsMap : {};
-        const allLabel = allGroups
-            ? __tmT("settings.allDocumentsInAllGroups")
-            : __tmT("settings.allDocumentsInTheSelectedGroups");
+        const allLabel = __tmT('task.allDocuments');
         const options = [{ id: '__all__', name: allLabel }];
         const ids = new Set();
         if (allGroups) {
@@ -1074,7 +1111,7 @@
         });
         docSel.innerHTML = options
             .filter((it, idx, arr) => arr.findIndex((x) => String(x.id) === String(it.id)) === idx)
-            .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
+            .sort((a, b) => a.id === '__all__' ? -1 : b.id === '__all__' ? 1 : String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
             .map((it) => `<option value="${esc(it.id)}">${esc(it.name)}</option>`)
             .join('');
         docSel.value = options.some(it => it.id === prevDoc) ? prevDoc : '__all__';
@@ -1173,6 +1210,8 @@
         const current = () => state.summaryModal === root && revision === ctx.previewRevision;
         const outputButtons = root.querySelectorAll('[data-tm-summary-action="copy"], [data-tm-summary-action="export"]');
         outputButtons.forEach(button => { button.disabled = true; });
+        const editor = root.querySelector('[data-tm-summary="preview"]');
+        editor.readOnly = true;
         let warning = '';
         try {
             await __tmSummaryEnsureTasksForFilter(ctx, filter);
@@ -1198,24 +1237,221 @@
                 }
             }
             if (!current()) return false;
-            const md = __tmSummaryGenerateMarkdown(tasks, filter, ctx);
-            root.querySelector('[data-tm-summary="preview"]').value = warning ? md + '\n\n> ' + warning : md;
+            const view = { warning };
+            const md = __tmSummaryGenerateMarkdown(tasks, filter, ctx, view);
+            ctx.generated = warning ? md + '\n\n> ' + warning : md;
+            editor.value = ctx.generated;
+            ctx.renderPreview?.(view, filter);
             if (warning) hint(warning, 'warning');
             return !warning;
         } finally {
-            if (current()) outputButtons.forEach(button => { button.disabled = false; });
+            if (current()) {
+                editor.readOnly = false;
+                outputButtons.forEach(button => { button.disabled = false; });
+            }
         }
+    }
+
+    const __tmSummaryIcon = (name, size = 16) => __tmLucideIconSvg(name, { size, className: 'tm-summary-icon' });
+
+    function __tmSummaryRenderReading(view, filter, presets) {
+        const { date } = globalThis.__taskHorizonHostBridge.i18n;
+        const period = presets[filter.preset];
+        const title = !view.isReport && period && filter.preset !== 'all' ? __tmT('summary.periodTitle', { period }) : view.title;
+        const formatDay = (value, year) => date(new Date(`${value}T12:00:00`), { year, month: 'short', day: 'numeric' });
+        const formatRange = (from, to) => {
+            if (!from && !to) return '';
+            if (!from) return __tmT('summary.until', { date: formatDay(to, 'numeric') });
+            if (!to) return __tmT('summary.since', { date: formatDay(from, 'numeric') });
+            if (from === to) return formatDay(from, 'numeric');
+            return `${formatDay(from, 'numeric')} – ${formatDay(to, from.slice(0, 4) === to.slice(0, 4) ? undefined : 'numeric')}`;
+        };
+        const customMeta = view.customMeta.map(field => {
+            if (field.label) return ['funnel', field.label];
+            const range = formatRange(field.from, field.to);
+            const value = range && field.includeEmpty ? __tmT('summary.orEmpty', { range }) : range || __tmT('common.notSet');
+            return ['calendar-blank', `${field.name}: ${value}`];
+        });
+        const meta = [
+            ['calendar-blank', formatRange(filter.start, filter.end) || view.rangeLabel], ['stack-simple', view.group],
+            ['file-text', view.doc], ['check-circle-2', view.status], ['flag', view.priority], ...customMeta,
+        ].filter(([, text]) => text).map(([icon, text]) => `<span>${__tmSummaryIcon(icon, 14)}${esc(text)}</span>`).join('');
+        const showAll = view.isReport && view.status
+            ? `<button class="tm-summary-btn" data-tm-summary-action="all-statuses">${__tmT('summary.allStatuses')}</button>` : '';
+        const sections = view.sections.map(section => {
+            let heading = esc(section.title);
+            if (filter.groupBy === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(section.title)) {
+                const day = new Date(`${section.title}T12:00:00`);
+                heading = `${esc(date(day, { month: 'short', day: 'numeric' }))} <small>${esc(date(day, { weekday: 'short' }))}</small>`;
+            }
+            const rows = section.rows.map(row => {
+                const extra = [row.dates, ...row.ext].filter(Boolean).join(' · ');
+                const details = row.details.map(line => `<div>${esc(line.trim().replace(/^- /, ''))}</div>`).join('');
+                return `<div class="tm-summary-task" style="--level:${row.level}">
+                    <i class="tm-summary-tick${row.done ? ' is-done' : ''}" aria-label="${esc(row.done ? __tmT('ai.completed') : __tmT('ai.notDone'))}"></i>
+                    <div>${esc(row.body)}${extra ? ` <small>${esc(extra)}</small>` : ''}${details}</div>
+                </div>`;
+            }).join('');
+            return `<section><div class="tm-summary-heading"><strong>${heading}</strong><span>${__tmT('summary.items', { count: section.count })}</span></div>
+                ${rows || `<small>${esc(__tmT('common.none'))}</small>`}</section>`;
+        }).join('');
+        return `<div class="tm-summary-title">${esc(title)}</div><div class="tm-summary-meta">${meta}${showAll}</div>
+            ${view.warning ? `<p>${esc(view.warning)}</p>` : ''}
+            ${sections || `<div class="tm-summary-empty">${__tmT('summary.empty')}<button class="tm-summary-btn" data-tm-summary-action="reset">${__tmT('summary.reset')}</button></div>`}`;
+    }
+
+    function __tmSummaryRenderEdited(text) {
+        // User edits are untrusted text, including raw HTML and task names.
+        return text.split('\n').map(line => {
+            if (line.startsWith('# ')) return `<div class="tm-summary-title">${esc(line.slice(2))}</div>`;
+            if (line.startsWith('## ')) return `<div class="tm-summary-heading"><strong>${esc(line.slice(3))}</strong></div>`;
+            const task = line.match(/^( *)- \[([xX ])\] (.*)$/);
+            if (task) return `<div class="tm-summary-task" style="--level:${task[1].length / 2}"><i class="tm-summary-tick${task[2] !== ' ' ? ' is-done' : ''}"></i><div>${esc(task[3])}</div></div>`;
+            return `<div class="tm-summary-line">${esc(line) || '<br>'}</div>`;
+        }).join('');
+    }
+
+    function __tmSummaryPositionMenu(anchor, panel, dates = false) {
+        const rect = anchor.getBoundingClientRect();
+        const { width, height } = panel.getBoundingClientRect();
+        const area = anchor.closest('.tm-summary-modal').getBoundingClientRect();
+        let left = anchor.closest('.tm-summary-tools') ? rect.right - width : rect.left;
+        let top = rect.bottom + 5;
+        if (dates && window.innerWidth <= 800) {
+            left = (window.innerWidth - width) / 2;
+            top = area.top + (area.height - height) / 2;
+        } else if (dates && rect.right + width + 24 <= window.innerWidth) {
+            left = rect.right + 12;
+            const box = anchor.closest('.tm-summary-box').getBoundingClientRect();
+            top = Math.max(box.top + 8, Math.min(rect.top - 10, box.bottom - height - 8));
+        } else if (top + height > area.bottom - 8 && rect.top - area.top > height + 14) {
+            top = rect.top - height - 5;
+        }
+        panel.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
+        panel.style.top = `${Math.max(area.top + 8, Math.min(top, area.bottom - height - 8))}px`;
+    }
+
+    function __tmSummaryRangeLabel(from, to) {
+        const short = value => value.slice(5).replace('-', '/');
+        if (!from) return to ? __tmT('summary.until', { date: short(to) }) : '';
+        if (!to) return __tmT('summary.since', { date: short(from) });
+        if (from === to) return short(from);
+        return `${short(from)}–${short(to)}`;
+    }
+
+    function __tmSummaryBindDates(root, presets, commit) {
+        const panel = root.querySelector('.tm-summary-dates');
+        const presetInput = root.querySelector('[data-tm-summary="preset"]');
+        let active = null;
+        const close = (focus = false) => {
+            if (!active) return;
+            const { anchor } = active;
+            active = null;
+            if (__tmStandaloneTaskTimeHub?.trigger === anchor) __tmCloseStandaloneTaskTimeHub('summary', { immediate: true });
+            panel.hidden = true;
+            panel.replaceChildren();
+            anchor.setAttribute('aria-expanded', 'false');
+            if (focus) anchor.focus({ preventScroll: true });
+        };
+        function sync() {
+            const { from, to, preset, anchor } = active;
+            const label = panel.querySelector('[data-empty-label]');
+            if (label) label.textContent = from || to ? __tmT('summary.includeEmpty') : __tmT('summary.showEmpty');
+            panel.querySelectorAll('[data-preset]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.preset === preset)));
+            const invalid = !!(from && to && from > to);
+            panel.querySelector('[data-apply]').disabled = invalid;
+            panel.querySelector('[role="alert"]').hidden = !invalid;
+            __tmSummaryPositionMenu(anchor, panel, true);
+        }
+        async function mount() {
+            const draft = active;
+            const { anchor, from, to } = draft;
+            // Presets remount the shared hub to focus the selected month. Never persist to a task.
+            if (__tmStandaloneTaskTimeHub?.trigger === anchor) __tmCloseStandaloneTaskTimeHub('summary-preset', { immediate: true });
+            const hub = await window.tmOpenTaskTimeHub('', anchor, {
+                task: { startDate: from, completionTime: to }, draft: true, groupRange: true,
+                hideReminder: true, hideSchedule: true, hideRepeat: true,
+                activeField: from && !to ? 'completionTime' : 'startDate',
+                isAnchorInteraction: event => panel.contains(event.target),
+                onChange: ({ patch }) => {
+                    if (active !== draft) return;
+                    if ('startDate' in patch) draft.from = patch.startDate || '';
+                    if ('completionTime' in patch) draft.to = patch.completionTime || '';
+                    draft.preset = 'custom';
+                    sync();
+                },
+                onClose: ({ reason }) => {
+                    if (active === draft && reason !== 'summary-preset') close(reason.startsWith('escape'));
+                },
+            });
+            if (active !== draft || !hub) {
+                if (hub && __tmStandaloneTaskTimeHub?.popover === hub) __tmCloseStandaloneTaskTimeHub('summary', { immediate: true });
+                if (active === draft) close();
+                return;
+            }
+            hub.removeAttribute('role');
+            hub.removeAttribute('aria-label');
+            panel.querySelector('.tm-summary-hub').replaceChildren(hub);
+            anchor.setAttribute('aria-expanded', 'true');
+            sync();
+        }
+        function open(anchor) {
+            const toggle = active?.anchor === anchor;
+            close();
+            if (toggle) return;
+            const field = anchor.closest('[data-tm-summary-date-filter]');
+            const start = field ? field.querySelector('[data-tm-date-from]') : root.querySelector('[data-tm-summary="start"]');
+            const end = field ? field.querySelector('[data-tm-date-to]') : root.querySelector('[data-tm-summary="end"]');
+            const empty = field?.querySelector('[data-tm-date-empty]');
+            active = { anchor, start, end, empty, from: start.value, to: end.value, preset: field ? '' : presetInput.value };
+            const title = anchor.getAttribute('aria-label');
+            panel.setAttribute('aria-label', title);
+            panel.innerHTML = `<div class="tm-summary-panel-head"><strong>${esc(title)}</strong><button class="tm-summary-btn" data-clear>${__tmT('common.clear')}</button></div>
+                ${field ? '' : `<div class="tm-summary-presets">${Object.entries(presets).map(([key, text]) => `<button class="tm-summary-btn" data-preset="${key}">${esc(text)}</button>`).join('')}</div>`}
+                <div class="tm-summary-hub"></div><div role="alert" hidden>${__tmT('summary.invalidRange')}</div>
+                <div class="tm-summary-date-foot">${field ? `<label><input type="checkbox" data-empty ${empty.checked ? 'checked' : ''}><span data-empty-label></span></label>` : `<span>${__tmT('summary.drag')}</span>`}
+                    <button class="tm-summary-btn tm-summary-primary" data-apply>${__tmT('common.apply')}</button></div>`;
+            panel.hidden = false;
+            panel.querySelector('[data-clear]').focus({ preventScroll: true });
+            sync();
+            void mount();
+        }
+        panel.addEventListener('keydown', event => {
+            if (event.key !== 'Tab') return;
+            const buttons = [...panel.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')]
+                .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+            if (event.target === (event.shiftKey ? buttons[0] : buttons.at(-1))) {
+                event.preventDefault();
+                (event.shiftKey ? buttons.at(-1) : buttons[0]).focus();
+            }
+        });
+        panel.addEventListener('click', event => {
+            const button = event.target.closest('[data-preset], [data-clear], [data-apply]');
+            if (!button || !active) return;
+            if (button.hasAttribute('data-apply')) {
+                const { start, end, from, to, empty, preset } = active;
+                start.value = from;
+                end.value = to;
+                if (empty) empty.checked = panel.querySelector('[data-empty]').checked;
+                else presetInput.value = from || to ? preset : 'all';
+                close(true);
+                commit();
+            } else {
+                const preset = button.dataset.preset || 'all';
+                const range = __tmSummaryRangeFromPreset(preset);
+                Object.assign(active, { preset, from: range.start, to: range.end });
+                if (active.empty) panel.querySelector('[data-empty]').checked = false;
+                void mount();
+            }
+        });
+        return { open, close, reposition: () => { if (active) sync(); } };
     }
 
     function __tmCloseSummaryModal() {
         state.__summaryUnstack?.();
         state.__summaryUnstack = null;
         if (!state.summaryModal) return;
-        const outsideCloseHandler = state.summaryModal.__tmSummaryOutsideCloseHandler;
-        if (outsideCloseHandler) {
-            try { document.removeEventListener('pointerdown', outsideCloseHandler, true); } catch (e) {}
-            state.summaryModal.__tmSummaryOutsideCloseHandler = null;
-        }
+        state.summaryModal.__tmSummaryDispose?.();
         try { state.summaryModal.remove(); } catch (e) {}
         state.summaryModal = null;
     }
@@ -1223,6 +1459,7 @@
     window.tmShowSummaryModal = async function() {
         try { __tmHideMobileMenu(); } catch (e) {}
         try { tmCloseDesktopMenu(); } catch (e) {}
+        if (!SettingsStore.loaded) await SettingsStore.load();
         __tmCloseSummaryModal();
 
         const docNameMap = {};
@@ -1256,7 +1493,7 @@
         });
 
         const groupOptions = [
-            { id: '__all__', name: '全部分组' },
+            { id: '__all__', name: __tmT('settings.allGroups') },
             ...groups.map((g) => ({ id: String(g?.id || '').trim(), name: __tmResolveDocGroupName(g) })).filter(g => g.id)
         ];
         const statusSelectOptions = [
@@ -1284,20 +1521,29 @@
                 { id: 'none', name: __tmT("common.none") },
             ],
             allOptionId: '__all__',
-            allLabel: __tmT("settings.allPriorities"),
+            allLabel: __tmT('summary.any'),
             ariaLabel: __tmT("kernel.importance"),
         });
+        const icon = __tmSummaryIcon;
+        const presets = {
+            all: __tmT('settings.allTime'), today: __tmT('common.today'), this_week: __tmT('task.thisWeek'),
+            last_week: __tmT('settings.lastWeek'), this_month: __tmT('task.thisMonth'), last_month: __tmT('calendar.lastMonth'),
+        };
+        const grouping = {
+            status: __tmT('settings.groupByStatus'), date: __tmT('settings.groupByCompletionDate'),
+            priority: __tmT('settings.groupByPriority'), doc: __tmT('calendar.groupByDocument'),
+            h2: __tmT('settings.groupByHeading'), report: __tmT('summary.report'),
+        };
+        const row = (name, control) => `<div class="tm-summary-row"><span title="${esc(name)}">${esc(name)}</span>${control}</div>`;
+        const rangeButton = name => `<button class="tm-summary-btn tm-summary-range" data-tm-summary-action="dates" aria-label="${esc(name)}" aria-haspopup="dialog" aria-expanded="false"><span></span>${icon('calendar-blank', 15)}</button>`;
         const customFieldFilterMarkup = customFieldDefs.map((field) => {
             const fieldId = String(field?.id || '').trim();
             if (!fieldId) return '';
+            const name = String(field.name || fieldId);
             if (field.type === 'date') {
-                return `<div data-tm-summary-date-filter="${esc(fieldId)}" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-                    <span>${esc(field.name || fieldId)}</span>
-                    <input type="date" class="b3-text-field" data-tm-summary="customDate" data-tm-date-from aria-label="${esc(field.name)} ${esc(__tmT('customDate.from'))}">
-                    <span>~</span>
-                    <input type="date" class="b3-text-field" data-tm-summary="customDate" data-tm-date-to aria-label="${esc(field.name)} ${esc(__tmT('customDate.to'))}">
-                    <label><input type="checkbox" data-tm-summary="customDate" data-tm-date-empty> ${__tmT("common.notSet")}</label>
-                </div>`;
+                return row(name, `<div data-tm-summary-date-filter="${esc(fieldId)}">
+                    <input type="hidden" data-tm-date-from><input type="hidden" data-tm-date-to>
+                    <input type="checkbox" hidden data-tm-date-empty>${rangeButton(name)}</div>`);
             }
             const runtime = typeof __tmGetCustomFieldOptionRuntime === 'function' ? __tmGetCustomFieldOptionRuntime(field) : null;
             const items = (Array.isArray(runtime?.options) ? runtime.options : (Array.isArray(field.options) ? field.options : []))
@@ -1306,184 +1552,339 @@
                     if (!id) return null;
                     return { id, value: `option:${id}`, name: runtime?.pathById?.get?.(id) || String(option?.name || id) };
                 }).filter(Boolean);
-            items.push({ id: '__empty__', value: '__empty__', name: __tmT("common.notSet") });
-            return __tmSummaryRenderMultiPicker({
-                key: `custom:${fieldId}`,
-                items,
-                triggerLabel: String(field.name || fieldId),
-                ariaLabel: String(field.name || fieldId),
+            items.push({ id: '__empty__', value: '__empty__', name: __tmT('common.notSet') });
+            return row(name, __tmSummaryRenderMultiPicker({
+                key: `custom:${fieldId}`, items, triggerLabel: __tmT('summary.any'), ariaLabel: name,
                 pickerAttribute: `data-tm-summary-custom-filter="${esc(fieldId)}"`,
-            });
+            }));
         }).join('');
         const customFieldDisplayMarkup = customFieldDefs.map((field) => {
             const fieldId = String(field?.id || '').trim();
             if (!fieldId) return '';
-            return `<label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="customFieldDisplay" data-tm-summary-custom-field-display value="${esc(fieldId)}">${esc(field.name || fieldId)}</label>`;
+            return `<label><input type="checkbox" data-tm-summary="customFieldDisplay" data-tm-summary-custom-field-display value="${esc(fieldId)}">${esc(field.name || fieldId)}</label>`;
         }).join('');
-
-        const isMobileSummary = __tmIsMobileDevice();
+        const groupsMarkup = `<details class="tm-summary-group-picker" data-tm-summary-group-picker>
+            <summary class="tm-summary-group-trigger" data-tm-summary-group-trigger aria-label="${esc(__tmT('settings.chooseDocumentGroupsForTheSummary'))}">
+                <span data-tm-summary-group-label>${__tmT('settings.allGroups')}</span>${icon('caret-down', 14)}
+            </summary>
+            <div class="tm-summary-group-menu" data-tm-summary-group-menu role="group" aria-label="${esc(__tmT('settings.summarydocumentGroupsscope'))}">
+                ${groupOptions.map(g => `<label><input type="checkbox" data-tm-summary-group-option value="${esc(g.id)}"${g.id === '__all__' ? ' checked' : ''}><span>${esc(g.name)}</span></label>`).join('')}
+            </div>
+        </details>`;
+        // A desktop Dock can use mobile controls, but the summary opens in the full workspace.
+        const isMobileSummary = __tmIsRuntimeMobileClient();
         state.summaryModal = document.createElement('div');
         state.summaryModal.className = `tm-modal tm-summary-modal${isMobileSummary ? ' tm-modal--mobile' : ''}`;
-        state.summaryModal.style.cssText = 'z-index: 200001;';
+        state.summaryModal.style.zIndex = '200001';
         const box = document.createElement('div');
         box.className = 'tm-box tm-summary-box';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-label', __tmT('summary.title'));
+        box.lang = globalThis.__taskHorizonHostBridge.i18n.locale;
         box.innerHTML = `
-            <div class="tm-header" style="padding:12px 16px;border-bottom:1px solid var(--tm-border-color);">
-                <div style="font-size:16px;font-weight:600;">${__tmT("settings.taskSummary2")}</div>
-                <button class="tm-btn tm-btn-gray" data-tm-summary-action="close" style="padding:4px 8px;font-size:12px;">✕</button>
+            <div class="tm-summary-header">
+                <strong>${icon('file-text', 18)}${__tmT('summary.title')}</strong>
+                <button class="tm-summary-btn" data-tm-summary-action="drawer" aria-expanded="false">${icon('funnel')}${__tmT('summary.filter')}</button>
+                <button class="tm-summary-btn" data-tm-summary-action="maximize" aria-label="${esc(__tmT('summary.maximize'))}">${icon('corners-out')}</button>
+                <button class="tm-summary-btn" data-tm-summary-action="close" aria-label="${esc(__tmT('common.close'))}">${icon('x')}</button>
             </div>
-            <div class="tm-body tm-summary-body" style="padding:12px 16px;display:flex;flex-direction:column;gap:10px;overflow:auto;">
-                <div class="tm-summary-toolbar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <select class="tm-rule-select" data-tm-summary="preset" style="min-width:110px;">
-                        <option value="all">${__tmT("settings.allTime")}</option>
-                        <option value="today_report">${__tmT("settings.todaySReport2")}</option>
-                        <option value="this_week_report">${__tmT("settings.thisWeekSReport2")}</option>
-                        <option value="last_week_report">${__tmT("settings.lastWeekSReport2")}</option>
-                        <option value="today">${__tmT("common.today")}</option>
-                        <option value="this_week" selected>${__tmT("task.thisWeek")}</option>
-                        <option value="last_week">${__tmT("settings.lastWeek")}</option>
-                        <option value="this_month">${__tmT("task.thisMonth")}</option>
-                        <option value="last_month">${__tmT("calendar.lastMonth")}</option>
-                        <option value="custom">${__tmT("settings.custom")}</option>
-                    </select>
-                    <input class="tm-input" type="date" data-tm-summary="start" style="width:140px;">
-                    <span style="color:var(--tm-secondary-text);">~</span>
-                    <input class="tm-input" type="date" data-tm-summary="end" style="width:140px;">
-                    <details class="tm-summary-group-picker" data-tm-summary-group-picker>
-                        <summary class="tm-rule-select tm-summary-group-trigger" data-tm-summary-group-trigger aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("settings.chooseDocumentGroupsForTheSummary")}">
-                            <span data-tm-summary-group-label>${__tmT("settings.allGroups")}</span><span class="tm-summary-group-trigger__icon" aria-hidden="true">${__tmLucideIconSvg('caret-down', { size: 14, className: 'tm-inline-icon__svg' })}</span>
-                        </summary>
-                        <div class="tm-summary-group-menu" data-tm-summary-group-menu role="listbox" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("settings.summarydocumentGroupsscope")}" aria-multiselectable="true">
-                            ${groupOptions.map((g) => `<label class="tm-summary-group-option"><input type="checkbox" data-tm-summary-group-option value="${esc(g.id)}"${g.id === '__all__' ? ' checked' : ''}><span>${esc(g.name)}</span></label>`).join('')}
-                        </div>
-                    </details>
+            <div class="tm-summary-body">
+                <div class="tm-summary-scrim" data-tm-summary-action="drawer"></div>
+                <aside class="tm-summary-toolbar">
+                    <div class="tm-summary-panel-head"><strong>${__tmT('task.filterConditions2')}</strong>
+                        <button class="tm-summary-btn" data-tm-summary-action="reset">${icon('arrow-counter-clockwise', 14)}${__tmT('homepage.reset')}</button>
+                        <button class="tm-summary-btn" data-tm-summary-action="drawer" aria-label="${esc(__tmT('common.close'))}">${icon('x')}</button>
+                    </div>
+                    <input type="hidden" data-tm-summary="preset" value="this_week">
+                    <input type="hidden" data-tm-summary="start"><input type="hidden" data-tm-summary="end">
                     <input type="hidden" data-tm-summary="group" value="__all__">
-                    <select class="tm-rule-select" data-tm-summary="doc" style="min-width:160px;"></select>
-                    ${statusPickerMarkup}
-                    ${priorityPickerMarkup}
-                    <select class="tm-rule-select" data-tm-summary="groupBy" style="min-width:130px;">
-                        <option value="status">${__tmT("settings.groupByStatus")}</option>
-                        <option value="date">${__tmT("settings.groupByCompletionDate")}</option>
-                        <option value="priority">${__tmT("settings.groupByPriority")}</option>
-                        <option value="doc">${__tmT("calendar.groupByDocument")}</option>
-                        <option value="h2">${__tmT("settings.groupByHeading")}</option>
-                    </select>
-                    ${customFieldFilterMarkup}
+                    ${row(__tmT('summary.range'), rangeButton(__tmT('summary.range')))}
+                    ${row(__tmT('summary.groups'), groupsMarkup)}
+                    ${row(__tmT('kernel.documents'), `<div class="tm-summary-doc"><select data-tm-summary="doc" aria-label="${esc(__tmT('kernel.documents'))}"></select>${icon('caret-down', 14)}</div>`)}
+                    ${row(__tmT('homepage.taskStatus'), statusPickerMarkup)}
+                    ${row(__tmT('kernel.importance'), priorityPickerMarkup)}
+                    ${customFieldFilterMarkup ? `<details class="tm-summary-custom" open>
+                        <summary><strong>${__tmT('task.customColumn')}</strong><span data-custom-count></span>${icon('caret-down', 14)}</summary>
+                        ${customFieldFilterMarkup}
+                    </details>` : ''}
+                </aside>
+                <div class="tm-summary-main">
+                    <div class="tm-summary-tools">
+                        <div class="tm-summary-tabs" role="tablist">
+                            <button class="tm-summary-btn" data-tm-summary-action="read" role="tab" aria-selected="true">${icon('eye')}${__tmT('task.preview')}</button>
+                            <button class="tm-summary-btn" data-tm-summary-action="edit" role="tab" aria-selected="false" tabindex="-1">${icon('square-pen')}Markdown</button>
+                        </div>
+                        <input type="hidden" data-tm-summary="groupBy" value="status">
+                        <details class="tm-summary-group-picker tm-summary-grouping">
+                            <summary class="tm-summary-btn">${icon('stack-simple')}<span data-group-label></span>${icon('caret-down', 12)}</summary>
+                            <div class="tm-summary-group-menu">${Object.entries(grouping).map(([key, label]) => `<button class="tm-summary-btn" data-tm-summary-action="group" value="${key}"><span>${esc(label)}${key === 'report' ? `<small>${__tmT('summary.reportHint')}</small>` : ''}</span></button>`).join('')}</div>
+                        </details>
+                        <details class="tm-summary-group-picker tm-summary-fields">
+                            <summary class="tm-summary-btn" aria-label="${esc(__tmT('summary.fields'))}">${icon('columns-3')}<span class="tm-summary-wide">${__tmT('summary.fields')}</span><span class="tm-summary-narrow">${__tmT('summary.shortFields')}</span><span data-field-count></span>${icon('caret-down', 12)}</summary>
+                            <div class="tm-summary-group-menu">
+                                <label><input type="checkbox" data-tm-summary="fieldTaskName" checked>${__tmT("task.taskName")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldDocName">${__tmT("task.documentName")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldPriority">${__tmT("kernel.importance")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldStatus">${__tmT("kernel.status")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldStartDate">${__tmT("kernel.startDate")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldDueDate">${__tmT("kernel.dueDate")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldCompletionDate">${__tmT("calendar.completionDate")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldFocusDuration">${__tmT("settings.focusTime2")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldRemark">${__tmT("kernel.note")}</label>
+                                <label><input type="checkbox" data-tm-summary="fieldSchedules" checked>${__tmT("kernel.schedule")}</label>
+                                ${customFieldDisplayMarkup}
+                            </div>
+                        </details>
+                    </div>
+                    <div class="tm-summary-reading" tabindex="0">${__tmT('settings.loadingSummaryData')}</div>
+                    <textarea class="tm-summary-preview" data-tm-summary="preview" aria-label="Markdown" hidden></textarea>
                 </div>
-                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;color:var(--tm-secondary-text);font-size:12px;">
-                    <span>${__tmT("settings.fields")}</span>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldTaskName" checked>${__tmT("task.taskName")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldDocName">${__tmT("task.documentName")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldPriority">${__tmT("kernel.importance")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldStatus">${__tmT("kernel.status")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldStartDate">${__tmT("kernel.startDate")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldDueDate">${__tmT("kernel.dueDate")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldCompletionDate">${__tmT("calendar.completionDate")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldFocusDuration">${__tmT("settings.focusTime2")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldRemark">${__tmT("kernel.note")}</label>
-                    <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-tm-summary="fieldSchedules" checked>${__tmT("kernel.schedule")}</label>
-                    ${customFieldDisplayMarkup}
-                </div>
-                <textarea class="tm-summary-preview" data-tm-summary="preview" style="width:100%;height:100%;box-sizing:border-box;padding:12px;font-size:0.875rem;line-height:1.55;background:var(--tm-input-bg);color:var(--tm-text-color);border:1px solid var(--tm-input-border);border-radius:8px;resize:vertical;"></textarea>
             </div>
-            <div class="tm-header tm-summary-footer" style="padding:12px 16px;border-top:1px solid var(--tm-border-color);justify-content:flex-end;gap:10px;">
-                <button class="tm-btn tm-btn-secondary" data-tm-summary-action="refresh" style="padding:8px 16px;">${__tmT("settings.generate")}</button>
-                <button class="tm-btn tm-btn-primary" data-tm-summary-action="copy" style="padding:8px 16px;">${__tmT("task.copy")}</button>
-                <button class="tm-btn tm-btn-primary" data-tm-summary-action="export" style="padding:8px 16px;">${__tmT("settings.export")}</button>
+            <div class="tm-summary-footer">
+                <div class="tm-summary-stats" role="status"><span class="tm-summary-wide"></span><span class="tm-summary-narrow"></span><span></span></div>
+                <button class="tm-summary-btn" data-tm-summary-action="refresh" aria-label="${esc(__tmT('summary.regenerate'))}">${icon('refresh-cw')}<span>${__tmT('summary.regenerate')}</span></button>
+                <button class="tm-summary-btn tm-summary-outline" data-tm-summary-action="export" aria-label="${esc(__tmT('settings.export'))}">${icon('tray-arrow-down')}<span>${__tmT('settings.export')}</span></button>
+                <button class="tm-summary-btn tm-summary-primary" data-tm-summary-action="copy">${icon('clipboard-list')}<span class="tm-summary-wide">${__tmT('summary.copy')}</span><span class="tm-summary-narrow">${__tmT('task.copy')}</span></button>
             </div>
-        `;
+            <div class="tm-summary-dates" role="dialog" hidden></div>
+            <dialog class="tm-summary-confirm">
+                <form method="dialog">${__tmT('summary.overwrite')}
+                    <div><button class="tm-summary-btn" value="cancel">${__tmT('common.cancel')}</button>
+                    <button class="tm-summary-btn tm-summary-primary" value="apply">${__tmT('summary.regenerate')}</button></div>
+                </form>
+            </dialog>`;
         state.summaryModal.appendChild(box);
         document.body.appendChild(state.summaryModal);
         if (isMobileSummary) {
             try { __tmApplyMobileBrowserViewportMetrics(state.summaryModal); } catch (e) {}
         }
-        state.__summaryUnstack = __tmModalStackBind(() => __tmCloseSummaryModal());
-
         const root = state.summaryModal;
         root.__tmSummaryGroupNameMap = groupNameMap;
-        const closeOtherPickers = (event) => {
-            const target = event?.target;
-            const activePicker = target instanceof Element
-                ? target.closest('[data-tm-summary-group-picker], [data-tm-summary-multi-picker]')
-                : null;
-            if (!(target instanceof Node) || !root.contains(target)) {
-                root.querySelectorAll('[data-tm-summary-group-picker][open], [data-tm-summary-multi-picker][open]')
-                    .forEach((picker) => { picker.open = false; });
-                return;
-            }
-            root.querySelectorAll('[data-tm-summary-group-picker][open], [data-tm-summary-multi-picker][open]')
-                .forEach((picker) => { if (picker !== activePicker) picker.open = false; });
-        };
-        root.__tmSummaryOutsideCloseHandler = closeOtherPickers;
-        document.addEventListener('pointerdown', closeOtherPickers, true);
-        const savedFilter = __tmSummaryLoadSavedFilter();
+        const q = selector => root.querySelector(selector);
+        const editor = q('.tm-summary-preview');
+        const reading = q('.tm-summary-reading');
+        const stats = q('.tm-summary-stats');
+        const dialog = q('.tm-summary-confirm');
+        const initialSummaryFilter = SettingsStore.data.summaryFilter;
+        const savedFilter = __tmSummaryLoadSavedFilter() || __tmSummaryNormalizeSavedFilter({});
         const ctx = {
-            docNameMap,
-            docTaskCount: {},
-            groupDocIdsMap: {},
-            docGroupIdsMap: {},
-            allDocIds: [],
-            statusMap,
-            groupNameMap,
-            customFieldDefs,
-            summaryTasks: [],
-            previewRevision: 0,
-            summaryH2ResolvedIds: new Set(),
-            loading: true,
+            docNameMap, docTaskCount: {}, groupDocIdsMap: {}, docGroupIdsMap: {}, allDocIds: [],
+            statusMap, groupNameMap, customFieldDefs, summaryTasks: [], previewRevision: 0,
+            summaryH2ResolvedIds: new Set(), loading: true, generated: '',
+        };
+        const dirty = () => editor.value !== ctx.generated;
+        const updateStats = () => {
+            stats.lastElementChild.textContent = dirty() ? __tmT('summary.edited') : __tmT('summary.generated', { time: ctx.generatedTime });
+        };
+        ctx.renderPreview = (view, filter) => {
+            ctx.generatedTime = view.now.slice(-8);
+            ctx.reading = __tmSummaryRenderReading(view, filter, presets);
+            reading.innerHTML = ctx.reading;
+            editor.scrollTop = reading.scrollTop = 0;
+            stats.firstElementChild.textContent = __tmT('summary.count', { count: view.count });
+            stats.children[1].textContent = __tmT('summary.shortCount', { count: view.count });
+            updateStats();
+        };
+        const switchView = edit => {
+            editor.hidden = !edit;
+            reading.hidden = edit;
+            root.querySelectorAll('[role="tab"]').forEach(tab => {
+                const selected = edit === (tab.dataset.tmSummaryAction === 'edit');
+                tab.setAttribute('aria-selected', String(selected));
+                tab.tabIndex = selected ? 0 : -1;
+            });
+            if (!edit) reading.innerHTML = dirty() ? __tmSummaryRenderEdited(editor.value) : ctx.reading;
+        };
+        editor.addEventListener('input', updateStats);
+        q('.tm-summary-tabs').addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+            event.preventDefault();
+            switchView(editor.hidden);
+            q('[role="tab"][aria-selected="true"]').focus();
+        });
+        const syncControls = filter => {
+            q('[data-group-label]').textContent = grouping[filter.groupBy];
+            q('.tm-summary-grouping summary').setAttribute('aria-label', grouping[filter.groupBy]);
+            root.querySelectorAll('[data-tm-summary-action="group"]').forEach(button => button.setAttribute('aria-pressed', String(button.value === filter.groupBy)));
+            q('[data-field-count]').textContent = root.querySelectorAll('.tm-summary-fields input:checked').length;
+            const count = Object.keys(filter.customFieldFilters).length;
+            if (q('[data-custom-count]')) q('[data-custom-count]').textContent = count || '';
+            root.querySelectorAll('.tm-summary-range').forEach(button => {
+                const field = button.closest('[data-tm-summary-date-filter]');
+                const { from, to, includeEmpty } = field ? filter.customFieldFilters[field.dataset.tmSummaryDateFilter] || {} : { from: filter.start, to: filter.end };
+                const range = __tmSummaryRangeLabel(from, to);
+                const label = field ? '' : presets[filter.preset];
+                const empty = includeEmpty ? (range ? __tmT('summary.shortEmpty') : __tmT('summary.showEmpty')) : '';
+                const primary = label || range || empty || __tmT('summary.anyDate');
+                const secondary = label ? range : (range ? empty : '');
+                button.firstElementChild.innerHTML = esc(primary) + (secondary ? `<small>${esc(secondary)}</small>` : '');
+                button.classList.toggle('is-muted', !range && !empty);
+                button.title = [label, from, to, empty].filter(Boolean).join(' · ');
+            });
+            root.querySelectorAll('.tm-summary-group-trigger').forEach(trigger => {
+                const selected = trigger.parentElement.querySelector('input:checked');
+                trigger.classList.toggle('is-muted', !selected || selected.value === '__all__');
+                trigger.title = trigger.firstElementChild.textContent;
+            });
+            q('[data-tm-summary="doc"]').classList.toggle('is-muted', filter.docId === '__all__');
+        };
+        const restore = filter => {
+            __tmSummarySyncGroupPicker(root, __tmSummaryGetGroupIds(filter));
+            __tmSummaryRefreshDocOptions(root, ctx);
+            __tmSummaryApplySavedFilter(root, filter, { includeDoc: true });
+            syncControls(__tmSummaryReadFilter(root));
+        };
+        const commit = async (refresh = false) => {
+            if (dirty()) {
+                dialog.returnValue = 'cancel';
+                dialog.showModal();
+                await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+                if (state.summaryModal !== root) return;
+                if (dialog.returnValue !== 'apply') {
+                    if (ctx.filter) restore(ctx.filter);
+                    return;
+                }
+            }
+            const filter = __tmSummaryReadFilter(root);
+            // Save confirmed changes before the async preview can be superseded or closed.
+            // Opening or refreshing may see temporarily unavailable options and must not overwrite preferences.
+            const changed = !ctx.loading && !refresh;
+            if (changed) __tmSummarySaveFilter(filter);
+            syncControls(filter);
+            const update = __tmSummaryUpdatePreview(root, ctx, filter);
+            const revision = ctx.previewRevision;
+            try {
+                const success = await update;
+                if (state.summaryModal !== root || ctx.previewRevision !== revision) return;
+                ctx.filter = filter;
+                if (success && refresh) hint(__tmT('settings.summaryGenerated'), 'success');
+            } catch (error) {
+                if (state.summaryModal !== root || ctx.previewRevision !== revision) return;
+                console.error('[Task Horizon] Summary generation failed', error);
+                if (ctx.filter) {
+                    restore(ctx.filter);
+                    if (changed) __tmSummarySaveFilter(ctx.filter);
+                } else reading.textContent = __tmT('summary.error');
+                hint(__tmT('summary.error'), 'error');
+            }
+        };
+        const dates = __tmSummaryBindDates(root, presets, commit);
+        const closeOtherPickers = event => {
+            const activePicker = event?.target?.closest?.('.tm-summary-group-picker');
+            root.querySelectorAll('.tm-summary-group-picker[open]').forEach(picker => {
+                if (picker !== activePicker) picker.open = false;
+            });
+        };
+        const placePicker = picker => __tmSummaryPositionMenu(picker.firstElementChild, picker.lastElementChild);
+        root.addEventListener('toggle', event => {
+            const picker = event.target;
+            if (picker.open && picker.matches('.tm-summary-group-picker')) {
+                closeOtherPickers(event);
+                placePicker(picker);
+            }
+        }, true);
+        const reposition = () => {
+            if (box.classList.contains('is-filtering') && window.innerWidth > 800) drawer(false);
+            root.querySelectorAll('.tm-summary-group-picker[open]').forEach(placePicker);
+            dates.reposition();
+        };
+        const drawer = open => {
+            box.classList.toggle('is-filtering', open);
+            q('.tm-summary-main').inert = open;
+            if (!open) dates.close();
+            const trigger = q('.tm-summary-header [data-tm-summary-action="drawer"]');
+            trigger.setAttribute('aria-expanded', String(open));
+            (open ? q('.tm-summary-toolbar [data-tm-summary-action="drawer"]') : trigger).focus();
+        };
+        state.__summaryUnstack = __tmModalStackBind(() => {
+            if (dialog.open) { dialog.close('cancel'); return false; }
+            const picker = q('.tm-summary-group-picker[open]');
+            if (picker) { picker.open = false; picker.firstElementChild.focus(); return false; }
+            if (box.classList.contains('is-filtering')) { drawer(false); return false; }
+            __tmCloseSummaryModal();
+        });
+        let toolbarObserver;
+        if (!isMobileSummary) {
+            const bars = [...document.querySelectorAll('#toolbar, #windowControls, .toolbar__window, .toolbar--settings')];
+            const measureToolbar = () => {
+                const bottom = Math.max(0, ...bars.map(bar => bar.getBoundingClientRect().bottom));
+                root.style.setProperty('--tm-summary-measured-top', `${Math.ceil(bottom)}px`);
+                reposition();
+            };
+            measureToolbar();
+            if (typeof ResizeObserver === 'function') {
+                toolbarObserver = new ResizeObserver(measureToolbar);
+                bars.forEach(bar => toolbarObserver.observe(bar));
+            }
+        }
+        document.addEventListener('pointerdown', closeOtherPickers, true);
+        window.addEventListener('resize', reposition);
+        q('.tm-summary-toolbar').addEventListener('scroll', reposition);
+        root.__tmSummaryDispose = () => {
+            if (SettingsStore.saveDirty && SettingsStore.data.summaryFilter !== initialSummaryFilter) void SettingsStore.saveNow();
+            document.removeEventListener('pointerdown', closeOtherPickers, true);
+            window.removeEventListener('resize', reposition);
+            toolbarObserver?.disconnect();
+            dates.close();
+            if (dialog.open) dialog.close('cancel');
         };
         __tmSummaryApplySavedFilter(root, savedFilter);
-        const setLoading = (loading) => {
+        syncControls(__tmSummaryReadFilter(root));
+        const setLoading = loading => {
             ctx.loading = loading;
-            root.toggleAttribute('aria-busy', loading);
-            root.querySelectorAll('[data-tm-summary]:not([data-tm-summary="preview"]), [data-tm-summary-action]:not([data-tm-summary-action="close"])').forEach((control) => {
-                control.disabled = loading;
-            });
-            root.querySelectorAll('[data-tm-summary-group-option]').forEach((control) => {
-                control.disabled = loading;
-            });
-            root.querySelectorAll('[data-tm-summary-multi-option]').forEach((control) => {
-                control.disabled = loading;
-            });
-            const groupTrigger = root.querySelector('[data-tm-summary-group-trigger]');
-            if (groupTrigger) groupTrigger.setAttribute('aria-disabled', loading ? 'true' : 'false');
-            const preview = root.querySelector('[data-tm-summary="preview"]');
-            if (preview) preview.placeholder = loading ? __tmT("settings.loadingSummaryData") : '';
+            root.setAttribute('aria-busy', String(loading));
+            q('.tm-summary-body').inert = loading;
+            root.querySelectorAll('.tm-summary-footer button').forEach(control => { control.disabled = loading; });
         };
         setLoading(true);
-
-        root.addEventListener('change', async (e) => {
-            if (ctx.loading) return;
-            const target = e.target;
-            if (!(target instanceof Element)) return;
+        root.addEventListener('change', event => {
+            const target = event.target;
+            if (ctx.loading || !(target instanceof Element)) return;
             if (target.matches('[data-tm-summary-group-option]')) {
                 __tmSummaryHandleGroupOptionChange(root, target);
                 __tmSummaryRefreshDocOptions(root, ctx);
             } else if (target.matches('[data-tm-summary-multi-option]')) {
                 __tmSummaryHandleMultiOptionChange(root, target);
-            } else if (!target.hasAttribute('data-tm-summary') || target.matches('[data-tm-summary="preview"]')) {
-                return;
-            }
-            const filter = __tmSummaryReadFilter(root);
-            __tmSummarySaveFilter(filter);
-            await __tmSummaryUpdatePreview(root, ctx, filter);
+            } else if (!target.hasAttribute('data-tm-summary') || target === editor) return;
+            void commit();
         });
-
-        root.addEventListener('click', async (e) => {
-            closeOtherPickers(e);
-            const target = e.target?.closest?.('[data-tm-summary-action]');
+        root.addEventListener('click', async event => {
+            const target = event.target.closest?.('[data-tm-summary-action]');
             if (!target) return;
-            const action = String(target.getAttribute('data-tm-summary-action') || '').trim();
-            if (action === 'close') {
-                __tmCloseSummaryModal();
+            const action = target.dataset.tmSummaryAction;
+            if (action === 'close') return __tmCloseSummaryModal();
+            if (action === 'maximize') {
+                const full = box.classList.toggle('is-maximized');
+                target.innerHTML = icon(full ? 'corners-in' : 'corners-out');
+                target.setAttribute('aria-label', full ? __tmT('summary.restore') : __tmT('summary.maximize'));
+                reposition();
                 return;
             }
-            if (ctx.loading) return;
-            if (action === 'refresh') {
-                if (await __tmSummaryUpdatePreview(root, ctx, __tmSummaryReadFilter(root))) hint(__tmT("settings.summaryGenerated"), 'success');
-                return;
+            if (ctx.loading || (ctx.loadFailed && action !== 'refresh')) return;
+            if (action === 'dates') return dates.open(target);
+            if (action === 'drawer') return drawer(!box.classList.contains('is-filtering'));
+            if (action === 'read' || action === 'edit') return switchView(action === 'edit');
+            if (action === 'group') {
+                target.closest('details').open = false;
+                q('.tm-summary-grouping summary').focus();
+                const groupBy = q('[data-tm-summary="groupBy"]');
+                if (target.value === groupBy.value) return;
+                groupBy.value = target.value;
+                return commit();
             }
+            if (action === 'all-statuses') {
+                __tmSummarySyncMultiPicker(root, 'status', ['__all__'], { allOptionId: '__all__' });
+                return commit();
+            }
+            if (action === 'reset') {
+                const { fields, groupBy } = __tmSummaryReadFilter(root);
+                restore(__tmSummaryNormalizeSavedFilter({ fields, groupBy }));
+                return commit();
+            }
+            if (action === 'refresh') return ctx.loadFailed ? window.tmShowSummaryModal() : commit(true);
             if (action === 'copy') {
-                const text = String(root.querySelector('[data-tm-summary="preview"]')?.value || '');
+                const text = editor.value;
                 if (!text.trim()) {
                     hint(__tmT("settings.nothingToCopy"), 'warning');
                     return;
@@ -1497,29 +1898,32 @@
                 } catch (e2) {}
                 if (!ok) {
                     try {
-                        const ta = root.querySelector('[data-tm-summary="preview"]');
-                        ta?.focus?.();
-                        ta?.select?.();
-                        ok = document.execCommand('copy');
+                        const hidden = editor.hidden;
+                        try {
+                            editor.hidden = false;
+                            editor.focus();
+                            editor.select();
+                            ok = document.execCommand('copy');
+                        } finally {
+                            editor.hidden = hidden;
+                            target.focus();
+                        }
                     } catch (e2) {}
                 }
                 hint(ok ? __tmT("settings.summaryMarkdownCopied") : __tmT("ai.copyFailed"), ok ? 'success' : 'error');
                 return;
             }
             if (action === 'export') {
-                const text = String(root.querySelector('[data-tm-summary="preview"]')?.value || '');
+                const text = editor.value;
                 if (!text.trim()) {
                     hint(__tmT("settings.nothingToExport"), 'warning');
                     return;
                 }
                 const filter = __tmSummaryReadFilter(root);
-                const preset = String(filter.preset || 'summary').trim();
-                const map = {
-                    today_report: 'today-report',
-                    this_week_report: 'this-week-report',
-                    last_week_report: 'last-week-report',
-                };
-                const name = `${map[preset] || 'task-summary'}-${__tmSummaryDateFmt(new Date())}.md`;
+                const prefix = filter.groupBy === 'report'
+                    ? ({ today: 'today-report', this_week: 'this-week-report', last_week: 'last-week-report' }[filter.preset] || 'work-report')
+                    : 'task-summary';
+                const name = `${prefix}-${__tmSummaryDateFmt(new Date())}.md`;
                 const a = document.createElement('a');
                 a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
                 a.download = name;
@@ -1535,36 +1939,43 @@
 
         await new Promise((resolve) => requestAnimationFrame(resolve));
         if (state.summaryModal !== root) return;
-        const docNamesPromise = __tmSummaryBuildDocNameMapByGroups(docNameMap);
-        const customFieldScopePromise = typeof __tmRefreshCustomFieldScopeMembership === 'function'
-            ? __tmRefreshCustomFieldScopeMembership()
-            : Promise.resolve();
-        const [groupScope] = await Promise.all([
-            __tmSummaryBuildGroupScope(),
-            customFieldScopePromise,
-        ]);
-        const summaryTasksPromise = __tmSummaryLoadTasksByDocs(groupScope.allDocIds);
-        const [resolvedDocNameMap, summaryTasks] = await Promise.all([docNamesPromise, summaryTasksPromise]);
-        if (state.summaryModal !== root) return;
-
-        Object.assign(docNameMap, resolvedDocNameMap);
-        ctx.groupDocIdsMap = groupScope.groupDocIdsMap;
-        ctx.docGroupIdsMap = groupScope.docGroupIdsMap;
-        ctx.allDocIds = groupScope.allDocIds;
-        ctx.summaryTasks = summaryTasks;
-        summaryTasks.forEach((task) => {
-            const docId = String(task?.docId || task?.root_id || '').trim();
-            if (!docId) return;
-            ctx.docTaskCount[docId] = Number(ctx.docTaskCount[docId] || 0) + 1;
-            if (!docNameMap[docId]) docNameMap[docId] = String(task?.docName || '').trim() || docId;
-        });
-        __tmSummaryRefreshDocOptions(root, ctx);
-        __tmSummaryApplySavedFilter(root, savedFilter, { includeDoc: true });
-        const initialFilter = __tmSummaryReadFilter(root);
-        __tmSummarySaveFilter(initialFilter);
         try {
-            await __tmSummaryUpdatePreview(root, ctx, initialFilter);
+            const docNamesPromise = __tmSummaryBuildDocNameMapByGroups(docNameMap);
+            const scopePromise = Promise.all([
+                __tmSummaryBuildGroupScope(),
+                typeof __tmRefreshCustomFieldScopeMembership === 'function' ? __tmRefreshCustomFieldScopeMembership() : null,
+            ]);
+            const summaryTasksPromise = scopePromise.then(([scope]) => __tmSummaryLoadTasksByDocs(scope.allDocIds));
+            const [resolvedDocNameMap, [groupScope], summaryTasks] = await Promise.all([docNamesPromise, scopePromise, summaryTasksPromise]);
+            if (state.summaryModal !== root) return;
+
+            Object.assign(docNameMap, resolvedDocNameMap);
+            ctx.groupDocIdsMap = groupScope.groupDocIdsMap;
+            ctx.docGroupIdsMap = groupScope.docGroupIdsMap;
+            ctx.allDocIds = groupScope.allDocIds;
+            ctx.summaryTasks = summaryTasks;
+            summaryTasks.forEach((task) => {
+                const docId = String(task?.docId || task?.root_id || '').trim();
+                if (!docId) return;
+                ctx.docTaskCount[docId] = Number(ctx.docTaskCount[docId] || 0) + 1;
+                if (!docNameMap[docId]) docNameMap[docId] = String(task?.docName || '').trim() || docId;
+            });
+            __tmSummaryRefreshDocOptions(root, ctx);
+            __tmSummaryApplySavedFilter(root, savedFilter, { includeDoc: true });
+            await commit();
+        } catch (error) {
+            if (state.summaryModal !== root) return;
+            console.error('[Task Horizon] Summary data unavailable', error);
+            ctx.loadFailed = true;
+            reading.textContent = __tmT('summary.error');
         } finally {
-            if (state.summaryModal === root) setLoading(false);
+            if (state.summaryModal === root) {
+                setLoading(false);
+                if (ctx.loadFailed) {
+                    q('.tm-summary-body').inert = true;
+                    q('[data-tm-summary-action="copy"]').disabled = true;
+                    q('[data-tm-summary-action="export"]').disabled = true;
+                }
+            }
         }
     };

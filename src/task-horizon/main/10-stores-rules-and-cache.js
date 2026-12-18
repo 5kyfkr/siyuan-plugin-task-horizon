@@ -9433,6 +9433,7 @@
             taskParentLookupDepth: TM_TASK_PARENT_LOOKUP_DEPTH_DEFAULT,
             groupByDocName: true,
             groupByTime: false,
+            summaryFilter: null,
             defaultViewMode: 'checklist',
             defaultViewModeMobile: 'checklist',
             mobileAutoOpenOnStartup: false,
@@ -10191,6 +10192,7 @@
                                 if (typeof cloudData.taskParentLookupDepth === 'number') this.data.taskParentLookupDepth = __tmNormalizeTaskParentLookupDepth(cloudData.taskParentLookupDepth);
                                 if (typeof cloudData.groupByDocName === 'boolean') this.data.groupByDocName = cloudData.groupByDocName;
                                 if (typeof cloudData.groupByTime === 'boolean') this.data.groupByTime = cloudData.groupByTime;
+                                if (cloudData.summaryFilter) this.data.summaryFilter = __tmSummaryNormalizeSavedFilter(cloudData.summaryFilter);
                                 if (typeof cloudData.defaultViewMode === 'string') this.data.defaultViewMode = cloudData.defaultViewMode;
                                 if (typeof cloudData.defaultViewModeMobile === 'string') this.data.defaultViewModeMobile = cloudData.defaultViewModeMobile;
                                 if (typeof cloudData.mobileAutoOpenOnStartup === 'boolean') this.data.mobileAutoOpenOnStartup = cloudData.mobileAutoOpenOnStartup;
@@ -10772,6 +10774,9 @@
             this.data.taskParentLookupDepth = __tmNormalizeTaskParentLookupDepth(Storage.get('tm_task_parent_lookup_depth', this.data.taskParentLookupDepth));
             this.data.groupByDocName = Storage.get('tm_group_by_docname', true);
             this.data.groupByTime = Storage.get('tm_group_by_time', false);
+            if (typeof __tmSummaryNormalizeSavedFilter === 'function') {
+                this.data.summaryFilter = __tmSummaryNormalizeSavedFilter(Storage.get(__TM_SUMMARY_FILTER_STORAGE_KEY, null));
+            }
             this.data.defaultViewMode = Storage.get('tm_default_view_mode', this.data.defaultViewMode);
             this.data.defaultViewModeMobile = Storage.get('tm_default_view_mode_mobile', this.data.defaultViewModeMobile || this.data.defaultViewMode);
             this.data.mobileAutoOpenOnStartup = Storage.get('tm_mobile_auto_open_on_startup', this.data.mobileAutoOpenOnStartup) === true;
@@ -11410,6 +11415,8 @@
             Storage.set('tm_task_parent_lookup_depth', this.data.taskParentLookupDepth);
             Storage.set('tm_group_by_docname', this.data.groupByDocName);
             Storage.set('tm_group_by_time', this.data.groupByTime);
+            // An older settings file must not erase the local filter before its first migration.
+            if (this.data.summaryFilter) Storage.set(__TM_SUMMARY_FILTER_STORAGE_KEY, this.data.summaryFilter);
             this.data.enabledViews = __tmNormalizeEnabledViews(this.data.enabledViews);
             this.data.customBoardGroupMode = __tmNormalizeCustomBoardGroupMode(this.data.customBoardGroupMode);
             this.data.customBoardSets = typeof __tmNormalizeCustomBoardSets === 'function' ? __tmNormalizeCustomBoardSets(this.data.customBoardSets) : (Array.isArray(this.data.customBoardSets) ? this.data.customBoardSets : []);

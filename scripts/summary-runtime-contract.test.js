@@ -43,7 +43,7 @@ assert.ok(
 );
 assert.match(source, /completedAtTs,[\s\S]*out\.sort\(__tmSummaryCompareTasksByCompletion\)/, 'summary rows must retain and sort by the full completion timestamp');
 
-assert.match(source, /<option value="date">按日期分组<\/option>/, 'summary grouping must offer the task date used for filtering');
+assert.match(source, /date: '按日期分组'/, 'summary grouping must offer the task date used for filtering');
 assert.match(source, /groupBy === 'date'[\s\S]*未设置日期/, 'date grouping must retain tasks without a matching date');
 assert.match(source, /const missingDate = '未设置日期'[\s\S]*localeCompare/, 'date sections must sort from missing and early dates to later dates');
 assert.match(source, /data-tm-summary="fieldStartDate">开始日期<\/label>/, 'summary fields must expose start date independently');
@@ -52,7 +52,7 @@ assert.match(source, /data-tm-summary="fieldCompletionDate">完成日期<\/label
 assert.match(source, /renderTaskDates[\s\S]*task\.startDate[\s\S]*task\.dueDate[\s\S]*task\.completionDate/, 'summary rows must expose start, due and completion dates separately');
 assert.match(source, /data-tm-summary="fieldRemark">备注<\/label>/, 'summary fields must expose task remarks independently');
 assert.doesNotMatch(source, /日期口径：已完成按完成日期，未完成按截止日期。/, 'summary filters must not display a redundant date-rule explanation');
-assert.match(source, /data-tm-summary="preview"[^>]*font-size:0\.875rem/, 'summary preview text must use the requested 14px-equivalent size');
+assert.match(cssSource, /\.tm-summary-reading, \.tm-summary-preview \{[^}]*font-size: 14px/, 'both summary views use the same readable type size');
 assert.match(source, /function __tmSummaryExpandRecurringTasks[\s\S]*__tmNormalizeTaskRepeatHistory[\s\S]*__tmBuildRecurringInstanceTask/, 'summary loading must expand recurring task history through the shared virtual-instance builder');
 assert.match(source, /currentCompletedAt[\s\S]*historyItem\?\.completedAt[\s\S]*return;/, 'a currently completed recurring task must not duplicate the matching history instance');
 assert.match(source, /function __tmSummaryRecurringLabel[\s\S]*循环任务 · 第 [\s\S]* 次/, 'recurring task rows must expose their occurrence label');
@@ -92,13 +92,10 @@ assert.match(source, /statusIds: __tmSummaryReadStatusIds[\s\S]*customFieldFilte
 assert.match(source, /const priorityPickerMarkup = __tmSummaryRenderMultiPicker\(/, 'importance filtering must use the shared multi-select picker');
 assert.match(source, /key: 'priority'/, 'importance picker must use the independent priority-selection state');
 assert.match(source, /priorityIds: __tmSummaryReadMultiPicker\(root, 'priority'\)/, 'multiple importance selections must be persisted');
-const toolbarStart = source.indexOf('<div class="tm-summary-toolbar"');
-const toolbarEnd = source.indexOf('<div style="display:flex;gap:10px;', toolbarStart);
-const summaryToolbarMarkup = source.slice(toolbarStart, toolbarEnd);
-const groupByControlAt = summaryToolbarMarkup.indexOf('data-tm-summary="groupBy"');
-const customFilterControlAt = summaryToolbarMarkup.indexOf('${customFieldFilterMarkup}');
-assert.ok(groupByControlAt >= 0 && customFilterControlAt > groupByControlAt, 'custom-field filters must appear immediately after the summary grouping-mode selector');
-assert.match(source, /data-tm-summary-picker-placeholder="\$\{esc\(defaultLabel\)\}"/, 'an empty custom-field filter trigger must keep its field-name placeholder');
+const filters = segment('<aside class="tm-summary-toolbar"', '</aside>');
+assert.ok(filters.includes('${customFieldFilterMarkup}') && filters.includes('tm-summary-custom'), 'custom fields belong in a collapsible part of the filter rail');
+assert.match(source, /class="tm-summary-tools"[\s\S]*data-tm-summary="groupBy"[\s\S]*tm-summary-fields/, 'grouping and display fields are preview options');
+assert.match(source, /data-tm-summary-picker-placeholder="\$\{esc\(defaultLabel\)\}"/, 'an empty custom-field filter trigger must keep its unfiltered placeholder');
 assert.match(source, /document\.addEventListener\('pointerdown', closeOtherPickers, true\)/, 'pointering outside the summary modal must close all open pickers');
 assert.match(source, /picker !== activePicker\) picker\.open = false/, 'opening or interacting with one picker must close every other picker');
 assert.ok(source.includes('showFocusDuration && t.focusDuration') && source.includes('`专注时长:${t.focusDuration}`'), 'summary markdown must render enabled focus duration values');
@@ -148,19 +145,18 @@ assert.equal(
 assert.match(source, /refreshedSourceIds[\s\S]*recurringSourceTaskId[\s\S]*merged\.delete/, 'refreshing a recurring source task must replace stale virtual instances in the summary cache');
 assert.match(source, /const previousById = new Map\(\);[\s\S]*previousById\.get\(id\)/, 'summary refresh must preserve previously resolved display metadata without retaining stale recurring instances');
 assert.match(source, /class="tm-summary-toolbar"/, 'summary filters must expose a scoped toolbar for plugin appearance');
-assert.match(source, /const isMobileSummary = __tmIsMobileDevice\(\)/, 'summary mobile mode must use the same runtime device decision as the AI workbench host');
+assert.match(source, /const isMobileSummary = __tmIsRuntimeMobileClient\(\)/, 'desktop Dock mobile controls must not force a full-screen summary');
 assert.match(source, /tm-summary-modal\$\{isMobileSummary \? ' tm-modal--mobile' : ''\}/, 'mobile summaries must opt into the shared full-screen modal state');
 assert.match(source, /className = 'tm-box tm-summary-box'/, 'summary sizing must be scoped instead of relying on fixed inline dimensions');
 assert.doesNotMatch(source, /width:min\(960px,95vw\);height:min\(88vh,860px\)/, 'inline desktop dimensions must not prevent the mobile modal from filling its host');
 assert.match(source, /__tmApplyMobileBrowserViewportMetrics\(state\.summaryModal\)/, 'mobile browser summaries must use the shared visible viewport metrics');
-assert.match(cssSource, /\.tm-box\.tm-summary-box \{[\s\S]*width: min\(960px, 95vw\);[\s\S]*height: min\(88vh, 860px\);/, 'desktop summaries must retain their existing bounded dimensions with precedence over the shared modal box');
+assert.match(cssSource, /\.tm-summary-modal:not\(\.tm-modal--mobile\) \.tm-summary-box \{[^}]*width: min\(1024px, 100% - 24px\);[^}]*height: min\(636px, 100% - 24px\);/, 'desktop summaries have a compact bounded initial size');
 assert.match(cssSource, /\.tm-summary-modal\.tm-modal--mobile \.tm-summary-box \{[\s\S]*width: 100%;[\s\S]*height: 100%;[\s\S]*border-radius: 0;/, 'mobile summary boxes must fill the available viewport without inset corners');
-assert.match(cssSource, /\.tm-summary-modal\.tm-modal--mobile \.tm-summary-preview \{[\s\S]*min-height: 0;[\s\S]*resize: none/, 'mobile summary previews must shrink with the full-height layout');
+assert.match(cssSource, /@media \(max-width: 800px\)[\s\S]*\.is-filtering \.tm-summary-toolbar/, 'narrow summaries switch to a filter drawer');
 assert.match(cssSource, /\.tm-summary-modal\.tm-modal--mobile \.tm-summary-footer \{[\s\S]*safe-area-inset-bottom/, 'mobile summary actions must respect the bottom safe area');
-assert.equal((source.match(/class="tm-input" type="date"/g) || []).length, 2, 'both summary date inputs must retain the original native date control markup');
-assert.match(cssSource, /\.tm-summary-toolbar \.tm-input\[type="date"\] \{[\s\S]*appearance: auto;[\s\S]*var\(--tm-input-bg\)[\s\S]*var\(--tm-text-color\)/, 'native summary date inputs must use plugin theme tokens without replacing the picker');
-assert.match(cssSource, /\.tm-summary-toolbar \.tm-input\[type="date"\]:focus[\s\S]*var\(--tm-primary-color\)/, 'native summary date inputs must expose the plugin focus state');
-assert.doesNotMatch(cssSource, /tm-summary[^\n]*calendar-picker-indicator/, 'summary styling must not replace the native date picker indicator');
+assert.doesNotMatch(source, /type="date"/, 'all summary date ranges must use the existing time hub');
+assert.match(source, /window\.tmOpenTaskTimeHub\('', anchor, \{[\s\S]*draft: true, groupRange: true/, 'date filtering must never save task changes');
+assert.doesNotMatch(filters, /_report/, 'reports should not duplicate the time presets');
 
 const bulkLoader = segment('async function __tmSummaryLoadTasksByDocs', 'async function __tmSummaryLoadTasksByDocFallback');
 const fallbackLoader = segment('async function __tmSummaryLoadTasksByDocFallback', 'async function __tmSummaryEnsureH2Contexts');
@@ -172,9 +168,9 @@ assert.match(source, /Promise\.all\(groups\.map[\s\S]*Promise\.all\(entries\.map
 assert.match(source, /const __TM_SUMMARY_FILTER_STORAGE_KEY = 'tm_summary_filter'/, 'summary filters must use a dedicated Task Horizon local storage key');
 assert.match(source, /function __tmSummaryLoadSavedFilter[\s\S]*Storage\.get\(__TM_SUMMARY_FILTER_STORAGE_KEY/, 'opening the summary must load the previous filter');
 assert.match(source, /function __tmSummarySaveFilter[\s\S]*Storage\.set\(__TM_SUMMARY_FILTER_STORAGE_KEY/, 'summary filter changes must persist locally');
-assert.match(source, /const savedFilter = __tmSummaryLoadSavedFilter\(\);[\s\S]*__tmSummaryApplySavedFilter\(root, savedFilter\)/, 'available summary controls must restore before data loading');
+assert.match(source, /const savedFilter = __tmSummaryLoadSavedFilter\(\)[\s\S]*__tmSummaryApplySavedFilter\(root, savedFilter\)/, 'available summary controls must restore before data loading');
 assert.match(source, /__tmSummaryRefreshDocOptions\(root, ctx\);[\s\S]*__tmSummaryApplySavedFilter\(root, savedFilter, \{ includeDoc: true \}\)/, 'the saved document must restore after its option list is available');
-assert.match(source, /root\.addEventListener\('change'[\s\S]*__tmSummarySaveFilter\(filter\)/, 'every summary filter change must save the latest state');
+assert.match(source, /const commit = async[\s\S]*__tmSummarySaveFilter\(filter\)[\s\S]*root\.addEventListener\('change'[\s\S]*void commit\(\)/, 'every summary filter change must save the latest state');
 assert.match(source, /control\.tagName === 'SELECT'[\s\S]*control\.value = exists \? next : fallback/, 'deleted groups, documents, or options must fall back to a valid filter value');
 const dateSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/10-stores-rules-and-cache.js'), 'utf8');
 const dateValidator = dateSource.slice(dateSource.indexOf('function __tmIsCustomDateValue('), dateSource.indexOf('function __tmNormalizeCustomFieldDef('));
@@ -219,6 +215,13 @@ assert.equal(legacyDateFilter.fields.dueDate, true, 'legacy date-field selection
 assert.equal(legacyDateFilter.fields.completionDate, true, 'legacy date-field selections must enable completion date display');
 assert.equal(legacyDateFilter.fields.startDate, false, 'legacy date-field selections must not implicitly enable start date display');
 assert.equal(legacyDateFilter.fields.remark, false, 'legacy summary filters must leave the optional remark field disabled');
+for (const preset of ['today', 'this_week', 'last_week']) {
+    const migrated = savedFilterContext.normalizeSavedFilter({ preset: `${preset}_report`, statusIds: ['doing'] });
+    assert.equal(migrated.preset, preset);
+    assert.equal(migrated.groupBy, 'report');
+    assert.equal(migrated.statusIds[0], 'doing');
+    assert.equal(savedFilterContext.normalizeSavedFilter(migrated).groupBy, 'report');
+}
 const repairedFilter = savedFilterContext.normalizeSavedFilter({ preset: 'broken', priority: 'urgent', groupBy: 'broken', start: 'not-a-date' });
 assert.equal(repairedFilter.preset, 'this_week', 'an invalid saved preset must fall back to the original weekly default');
 assert.deepEqual(Array.from(repairedFilter.priorityIds), ['__all__'], 'an invalid saved priority must fall back to all priorities');
@@ -652,6 +655,12 @@ const reportMarkdown = markdownContext.generateMarkdown(reportTasks, {
     groupNameMap: { '__all__': '全部分组' },
     docNameMap: { doc: '文档' },
 });
+const view = {};
+const newReport = markdownContext.generateMarkdown(reportTasks, { ...markdownFilter, preset: 'this_week', groupBy: 'report' }, {}, view);
+assert.match(newReport, /^# 本周周报/);
+assert.deepEqual(Array.from(view.sections, s => s.count), [1, 2, 1]);
+assert.equal(view.count, 3, 'repeated overdue items do not inflate the task count');
+assert.match(markdownContext.generateMarkdown([], { ...markdownFilter, preset: 'custom', groupBy: 'report' }, {}), /^# 工作汇报[\s\S]*## 计划项（0）/);
 assert.match(reportMarkdown, /## 完成情况（1）/, 'weekly reports must include the completed task count in the group heading');
 assert.match(reportMarkdown, /## 计划项（2）/, 'weekly reports must include the planned task count in the group heading');
 assert.match(reportMarkdown, /## 逾期项（1）/, 'weekly reports must include the overdue task count in the group heading');

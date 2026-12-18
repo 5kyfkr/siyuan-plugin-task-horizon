@@ -12320,7 +12320,8 @@
     }
 
     function resolveFloatingMiniMode(mode) {
-        const raw = String(mode || '').trim();
+        // A parked main calendar still describes its previous host, not the current drag.
+        const raw = String(mode || globalThis.__tmRuntimeHost?.getFloatingMiniDragMode?.() || '').trim();
         if (raw === 'mobile') return 'mobile';
         if (raw === 'desktop') return 'desktop';
         return (state.isMobileDevice || isLikelyMobileRuntime()) ? 'mobile' : 'desktop';
@@ -12916,7 +12917,9 @@
         state.floatingMini.sourceDateKey = selectedDateKey;
         state.floatingMini.hoverDateKey = '';
         state.floatingMini.priorityHoverKey = '';
-        state.floatingMini.containerRect = normalizeFloatingMiniContainerRect(options.containerRect);
+        const liveDock = state.floatingMini.mode === 'mobile' && globalThis.__tmRuntimeHost?.isDesktopDockHost?.()
+            ? globalThis.__tmRuntimeState?.getModal?.() : null;
+        state.floatingMini.containerRect = normalizeFloatingMiniContainerRect(options.containerRect || liveDock?.getBoundingClientRect?.());
         state.floatingMini.monthKey = String(options.monthKey || '').trim() || miniMonthKeyFromDate(fallbackDate);
         state.floatingMini.pointerClientX = Number(options.clientX);
         state.floatingMini.pointerClientY = Number(options.clientY);

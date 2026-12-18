@@ -350,6 +350,40 @@ runtime = runtime.slice(0, startup) + `
         assert.equal(first.total, 180);
         assert.ok(first.cards > 0 && first.cards <= 40, 'initial render must bound cards rather than create all repeated occurrences: ' + JSON.stringify(first));
         console.log('combination-board initial paint:', first);
+        const laneSnapshots = await page.evaluate(async () => {
+            const tab = document.getElementById('host');
+            tab.classList.add('tm-tab-root');
+            tab.dataset.tmHostMode = 'tab';
+            const dock = document.createElement('div');
+            Object.assign(dock.dataset, { taskHorizonDockRoot: '1', tmHostMode: 'dock', tmUiMode: 'mobile' });
+            dock.style.cssText = 'width:380px;height:800px;position:relative;display:flex;flex-direction:column';
+            document.body.append(dock);
+            const results = [];
+            for (const [from, to] of [[tab, dock], [dock, tab]]) {
+                const selector = '.tm-body--custom-board .tm-kanban-lane-background > canvas';
+                const canvas = from.querySelector(selector);
+                const [red, green, , alpha] = canvas.getContext('2d').getImageData(60, 12, 1, 1).data;
+                const pixels = canvas.toDataURL();
+                // The old host can lose layout a frame before the new host mounts.
+                const display = from.style.display;
+                from.style.display = 'none';
+                comboTest.state.__tmKanbanLaneAppearance.schedule();
+                await new Promise(requestAnimationFrame);
+                comboTest.setMount(to);
+                comboTest.render();
+                from.style.display = display;
+                const snapshot = from.querySelector('[data-task-horizon-dock-snapshot]');
+                const frozen = snapshot.querySelector(selector);
+                results.push({ kind: snapshot.dataset.taskHorizonSnapshotKind, tinted: red > green && alpha > 0,
+                    preserved: frozen.clientWidth > 0 && frozen.toDataURL() === pixels });
+            }
+            dock.remove();
+            tab.classList.remove('tm-tab-root');
+            delete tab.dataset.tmHostMode;
+            return results;
+        });
+        assert.deepEqual(laneSnapshots, ['tab', 'dock'].map(kind => ({ kind, tinted: true, preserved: true })),
+            'a temporarily hidden combination board must freeze its last visible lane colors in either host');
         const classicBoardTint = await page.evaluate(() => {
             const store = comboTest.SettingsStore;
             const previousAppearance = store.data.kanbanAppearance;

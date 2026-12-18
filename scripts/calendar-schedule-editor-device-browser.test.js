@@ -104,6 +104,29 @@ async function checkHost(browser, scenario) {
             `${scenario.name}: ordinary creation entry retains its popover`);
         assert.equal(await page.evaluate(() => __tmCalendar.navigateToDate('2031-03-20')), true);
         assert.equal(await dateIsVisible('2031-03-20'), true, `${scenario.name}: a mounted calendar displays the search date`);
+        if (scenario.name === 'desktop Dock') {
+            const panels = await page.evaluate(() => {
+                __tmCalendar.unmount({ preserveInstance: true });
+                const modal = document.createElement('div');
+                modal.style.cssText = 'position:fixed;right:0;top:0;width:360px;height:100vh';
+                document.body.append(modal);
+                window.__tmRuntimeState = { getModal: () => modal };
+                return ['tab', 'dock', 'tab'].map(host => {
+                    window.__tmRuntimeHost = {
+                        getFloatingMiniDragMode: () => host === 'dock' ? 'mobile' : 'desktop',
+                        isDesktopDockHost: () => host === 'dock',
+                    };
+                    __tmCalendar.showFloatingMiniCalendar({ taskId: 'drag-test', clientX: 100, clientY: 120 });
+                    const overlay = document.querySelector('[data-tm-floating-mini-mode]');
+                    const panel = overlay.querySelector('.tm-floating-mini-cal__panel');
+                    const result = [overlay.dataset.tmFloatingMiniMode, panel.offsetWidth];
+                    __tmCalendar.hideFloatingMiniCalendar();
+                    return result;
+                });
+            });
+            assert.deepEqual(panels, [['desktop', 320], ['mobile', 332], ['desktop', 320]],
+                'the drag calendar follows the live host, not the parked Dock calendar');
+        }
         assert.deepEqual(errors, [], `${scenario.name}: ${errors.join('\n')}`);
         console.log(`${scenario.name}: ${scenario.fullscreen ? 'fullscreen' : 'popover'} passed`);
     } finally {

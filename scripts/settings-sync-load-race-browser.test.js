@@ -59,6 +59,7 @@ async function withPage({ holdInitialRead = false, includeSettingsFile = true, c
     try {
         await page.goto(origin);
         await page.evaluate(({ cache, includeSettingsFile, holdInitialRead, settingsPath, templatePath, fileSettings, settingsResponse }) => {
+            if (cache.summaryFilter) localStorage.setItem('tm_summary_filter', JSON.stringify(cache.summaryFilter));
             localStorage.setItem('tm_settings_updated_at', JSON.stringify(cache.settingsUpdatedAt));
             localStorage.setItem('tm_doc_group_settings_updated_at', JSON.stringify(cache.docGroupSettingsUpdatedAt));
             localStorage.setItem('tm_current_group_id', JSON.stringify(cache.currentGroupId));
@@ -126,6 +127,65 @@ test('a valid settings file replaces stale local cache even when the local clock
     assert.deepEqual(loaded.cachedGroups, ['File group', 'New group']);
 }));
 
+test('summary filters migrate to petal and survive a fresh client without local storage', async () => {
+    const file = { ...fileSettings, customFieldDefs: [{ id: 'milestone', name: 'Milestone', type: 'date' }] };
+    const legacy = {
+        preset: 'last_week_report', groupIds: ['daily'], statusIds: ['__done__'],
+        customFieldFilters: { milestone: { from: '2026-12-10', to: '', includeEmpty: false } },
+        fields: { schedules: false, customFieldIds: ['milestone'] },
+        markdown: 'must not be persisted',
+    };
+    let published;
+    await withPage({ file, cache: { ...localSettings, summaryFilter: legacy } }, async page => {
+        const migrated = await page.evaluate(async settingsPath => {
+            await groupProbe.SettingsStore.load();
+            await tmShowSummaryModal();
+            await groupProbe.SettingsStore.savePromise;
+            return groupProbe.files.get(settingsPath).summaryFilter;
+        }, settingsPath);
+        assert.equal(migrated?.preset, 'last_week');
+        assert.equal(migrated.groupBy, 'report');
+        assert.deepEqual(migrated.customFieldFilters, legacy.customFieldFilters);
+        assert.equal(Object.hasOwn(migrated, 'markdown'), false);
+
+        const result = await page.evaluate(async settingsPath => {
+            document.querySelector('[data-tm-summary="fieldRemark"]').click();
+            document.querySelector('[data-tm-summary-action="group"][value="priority"]').click();
+            document.querySelector('[data-tm-summary-action="close"]').click();
+            const dirty = groupProbe.SettingsStore.saveDirty;
+            await groupProbe.SettingsStore.savePromise;
+            return { dirty, file: groupProbe.files.get(settingsPath) };
+        }, settingsPath);
+        assert.equal(result.dirty, false, 'closing should start writing before the debounce expires');
+        published = result.file;
+        assert.equal(published.kanbanAppearance, file.kanbanAppearance);
+        assert.equal(published.summaryFilter.groupBy, 'priority');
+        assert.equal(published.summaryFilter.fields.remark, true);
+        assert.deepEqual(published.summaryFilter.groupIds, legacy.groupIds);
+        assert.deepEqual(published.summaryFilter.customFieldFilters, legacy.customFieldFilters);
+    });
+    for (const stale of [null, { preset: 'today', groupBy: 'status' }]) {
+        await withPage({ file: published, holdInitialRead: true }, async page => {
+            await page.waitForFunction(() => groupProbe.held);
+            const restored = await page.evaluate(async stale => {
+                localStorage.clear();
+                if (stale) localStorage.setItem('tm_summary_filter', JSON.stringify(stale));
+                const opening = tmShowSummaryModal();
+                groupProbe.release();
+                await opening;
+                const field = key => document.querySelector(`[data-tm-summary="${key}"]`);
+                return {
+                    preset: field('preset').value, groupBy: field('groupBy').value,
+                    remark: field('fieldRemark').checked,
+                    milestone: document.querySelector('[data-tm-summary-date-filter="milestone"] [data-tm-date-from]').value,
+                    displayed: document.querySelector('[data-tm-summary-custom-field-display][value="milestone"]').checked,
+                };
+            }, stale);
+            assert.deepEqual(restored, { preset: 'last_week', groupBy: 'priority', remark: true, milestone: '2026-12-10', displayed: true });
+        });
+    }
+});
+
 test('sync reload cannot join a pre-sync settings read and keep stale state', () => withPage({ holdInitialRead: true }, async page => {
     await page.evaluate(() => { groupProbe.initialLoad = groupProbe.SettingsStore.load(); });
     await page.waitForFunction(() => groupProbe.held === true);
@@ -141,7 +201,9 @@ test('sync reload cannot join a pre-sync settings read and keep stale state', ()
     assert.ok(await page.evaluate(() => groupProbe.reads >= 2));
 }));
 
-test('the local cache is only used to seed a missing settings file', () => withPage({ includeSettingsFile: false }, async page => {
+test('the local cache is only used to seed a missing settings file', () => withPage({
+    includeSettingsFile: false, cache: { ...localSettings, summaryFilter: { preset: 'today_report' } },
+}, async page => {
     await page.evaluate(() => groupProbe.SettingsStore.load());
     await page.waitForFunction(settingsPath => groupProbe.files.has(settingsPath), settingsPath);
     const result = await page.evaluate(settingsPath => ({
@@ -152,6 +214,8 @@ test('the local cache is only used to seed a missing settings file', () => withP
     assert.deepEqual(result.groups, ['Local stale group']);
     assert.ok(result.file, `the migrated settings file must be written: ${JSON.stringify(result)}`);
     assert.deepEqual(result.file.docGroups.map(group => group.name), ['Local stale group']);
+    assert.equal(result.file.summaryFilter.preset, 'today');
+    assert.equal(result.file.summaryFilter.groupBy, 'report');
     assert.equal(Object.hasOwn(result.file, 'settingsFieldUpdatedAt'), false);
 }));
 
