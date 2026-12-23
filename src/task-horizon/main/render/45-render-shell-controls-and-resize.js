@@ -1829,6 +1829,9 @@
     }
 
     window.tmClose = function(event) {
+        const desktopOverlayRequested = (() => {
+            try { return __tmIsOverlayHost() || (__tmIsTabHost() && SettingsStore?.data?.desktopOpenInOverlay === true); } catch (e) { return false; }
+        })();
         try { state.whiteboardToolDragCleanup?.(); } catch (e) {}
         if (state.whiteboardTraversal) window.tmWhiteboardExitTraversal?.();
         try { __tmCleanupKanbanLaneAppearance(); } catch (e) {}
@@ -1950,6 +1953,12 @@
         state.priorityModal = null;
         state.quickAddModal = null;
         state.exportModal = null;
+        if (desktopOverlayRequested) {
+            try { __tmSetMount(null); } catch (e) {}
+            try { __tmCloseDesktopTaskTabsSoon(); } catch (e) {}
+            try { __tmNotifyDesktopOverlayLifecycle('overlay-close'); } catch (e) {}
+        }
+        try { __tmRemoveDesktopOverlayHost(); } catch (e) {}
     };
 
     // 列宽调整功能

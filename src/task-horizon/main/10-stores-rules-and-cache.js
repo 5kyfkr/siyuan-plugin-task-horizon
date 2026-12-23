@@ -10321,6 +10321,7 @@
             mobileAutoOpenOnStartup: false,
             mobileSidebarEnabled: false,
             dockSidebarEnabled: true,
+            desktopOpenInOverlay: false,
             dockDefaultViewMode: 'follow-mobile',
             dockSidebarFollowCurrentDocument: false,
             taskTitleClickAction: 'jump',
@@ -11080,6 +11081,7 @@
                                 if (typeof cloudData.mobileAutoOpenOnStartup === 'boolean') this.data.mobileAutoOpenOnStartup = cloudData.mobileAutoOpenOnStartup;
                                 if (typeof cloudData.mobileSidebarEnabled === 'boolean') this.data.mobileSidebarEnabled = cloudData.mobileSidebarEnabled;
                                 if (typeof cloudData.dockSidebarEnabled === 'boolean') this.data.dockSidebarEnabled = cloudData.dockSidebarEnabled;
+                                if (typeof cloudData.desktopOpenInOverlay === 'boolean') this.data.desktopOpenInOverlay = cloudData.desktopOpenInOverlay;
                                 if (typeof cloudData.dockDefaultViewMode === 'string') this.data.dockDefaultViewMode = cloudData.dockDefaultViewMode;
                                 if (typeof cloudData.dockSidebarFollowCurrentDocument === 'boolean') this.data.dockSidebarFollowCurrentDocument = cloudData.dockSidebarFollowCurrentDocument;
                                 if (typeof cloudData.taskTitleClickAction === 'string') this.data.taskTitleClickAction = __tmNormalizeTaskTitleClickAction(cloudData.taskTitleClickAction);
@@ -11664,6 +11666,7 @@
             this.data.mobileAutoOpenOnStartup = Storage.get('tm_mobile_auto_open_on_startup', this.data.mobileAutoOpenOnStartup) === true;
             this.data.mobileSidebarEnabled = Storage.get('tm_mobile_sidebar_enabled', this.data.mobileSidebarEnabled) === true;
             this.data.dockSidebarEnabled = !!Storage.get('tm_dock_sidebar_enabled', this.data.dockSidebarEnabled);
+            this.data.desktopOpenInOverlay = Storage.get('tm_desktop_open_in_overlay', this.data.desktopOpenInOverlay) === true;
             this.data.dockDefaultViewMode = Storage.get('tm_dock_default_view_mode', this.data.dockDefaultViewMode || 'follow-mobile');
             this.data.dockSidebarFollowCurrentDocument = !!Storage.get('tm_dock_sidebar_follow_current_document', this.data.dockSidebarFollowCurrentDocument);
             this.data.taskTitleClickAction = __tmNormalizeTaskTitleClickAction(this.data.taskTitleClickAction);
@@ -12309,12 +12312,14 @@
             this.data.mobileAutoOpenOnStartup = this.data.mobileAutoOpenOnStartup === true;
             this.data.mobileSidebarEnabled = this.data.mobileSidebarEnabled === true;
             this.data.dockSidebarEnabled = this.data.dockSidebarEnabled !== false;
+            this.data.desktopOpenInOverlay = this.data.desktopOpenInOverlay === true;
             this.data.dockSidebarFollowCurrentDocument = !!this.data.dockSidebarFollowCurrentDocument;
             Storage.set('tm_default_view_mode', String(this.data.defaultViewMode || 'checklist').trim() || 'checklist');
             Storage.set('tm_default_view_mode_mobile', String(this.data.defaultViewModeMobile || this.data.defaultViewMode || 'checklist').trim() || 'checklist');
             Storage.set('tm_mobile_auto_open_on_startup', this.data.mobileAutoOpenOnStartup);
             Storage.set('tm_mobile_sidebar_enabled', this.data.mobileSidebarEnabled);
             Storage.set('tm_dock_sidebar_enabled', !!this.data.dockSidebarEnabled);
+            Storage.set('tm_desktop_open_in_overlay', this.data.desktopOpenInOverlay === true);
             Storage.set('tm_dock_default_view_mode', String(this.data.dockDefaultViewMode || 'follow-mobile').trim() || 'follow-mobile');
             Storage.set('tm_dock_sidebar_follow_current_document', this.data.dockSidebarFollowCurrentDocument);
             this.data.taskTitleClickAction = __tmNormalizeTaskTitleClickAction(this.data.taskTitleClickAction);
@@ -13052,6 +13057,7 @@
             this.data.docTopbarButtonLocateCurrentDocTab = !!this.data.docTopbarButtonLocateCurrentDocTab;
             this.data.windowTopbarIconDesktop = this.data.windowTopbarIconDesktop !== false;
             this.data.windowTopbarIconMobile = this.data.windowTopbarIconMobile !== false;
+            this.data.desktopOpenInOverlay = this.data.desktopOpenInOverlay === true;
             this.data.entryIconPreset = __tmNormalizeEntryIconPreset(this.data.entryIconPreset);
             this.data.topbarButtonVisibility = __tmNormalizeTopbarButtonVisibility(this.data.topbarButtonVisibility);
             this.data.semanticDateAutoPromptEnabled = !!this.data.semanticDateAutoPromptEnabled;

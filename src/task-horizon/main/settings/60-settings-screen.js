@@ -3591,6 +3591,11 @@
                             __tmT("settings.whenEnabledNotesThatBelongToATaskManager"),
                             `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.docTitleGroupFocusEnabled !== false ? 'checked' : ''} onchange="updateDocTitleGroupFocusEnabled(this.checked)">`
                         )}
+                        ${!__tmIsRuntimeMobileClient() ? renderSingleSwitchSetting(
+                            __tmT("settings.openTaskManagerInFloatingLayerOnDesktop"),
+                            __tmT("settings.openTaskManagerInFloatingLayerOnDesktopDesc"),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.desktopOpenInOverlay === true ? 'checked' : ''} onchange="updateDesktopOpenInOverlay(this.checked)">`
+                        ) : ''}
                         ${renderSingleSwitchSetting(
                             __tmT("settings.includeEmbeddedToDoFocusTime"),
                             __tmT("settings.whenEnabledToDosInTaskManagerScopeShown"),

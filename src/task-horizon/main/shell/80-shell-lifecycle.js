@@ -618,20 +618,36 @@ if (shouldMarkDirty) {
         };
         try { __tmListenPinnedChanged(); } catch (e) {}
         let reusedExistingModal = false;
-        const shouldEnsureDesktopTab = !!(options && options.forceOpenTab)
-            || !runtimeMobile;
-
+        let desktopOverlayActive = false;
+        const fromTaskHorizonMount = !!(options && options.fromTaskHorizonMount);
+        // 先按本地设置选宿主以保留默认页签的首屏速度，设置载入后再按最终值校正。
+        const desktopOverlayAllowed = () => !runtimeMobile
+            && !(fromTaskHorizonMount && __tmIsDockHost())
+            && typeof __tmIsDesktopOverlayEnabled === 'function'
+            && __tmIsDesktopOverlayEnabled();
+        const desktopOverlayPreferred = desktopOverlayAllowed();
+        const shouldEnsureDesktopTab = !!(options && options.forceOpenTab) || !runtimeMobile;
         if (shouldEnsureDesktopTab) {
             if (!options || !options.skipEnsureTabOpened) {
-                await __tmEnsureTabOpened();
+                if (desktopOverlayPreferred) {
+                    // Dock 打开主界面入口时先切到悬浮宿主，后续会话恢复才按桌面主界面而不是 Dock 取值。
+                    if (__tmIsDockHost()) {
+                        desktopOverlayActive = true;
+                        __tmActivateDesktopOverlayHost();
+                    }
+                } else {
+                    await __tmEnsureTabOpened();
+                }
             } else {
                 __tmEnsureMount();
             }
-            try {
-                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 0);
-                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 250);
-                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 900);
-            } catch (e) {}
+            if (!desktopOverlayPreferred) {
+                try {
+                    setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 0);
+                    setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 250);
+                    setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 900);
+                } catch (e) {}
+            }
         }
         const currentOpen = () => state.openToken === token && openGate.active;
         let restoredShortcut = false;
@@ -655,6 +671,23 @@ if (shouldMarkDirty) {
             if (!currentOpen()) settleOpenGate(false);
         }
         if (!currentOpen()) return false;
+        const desktopOverlayWanted = desktopOverlayAllowed();
+        if (desktopOverlayWanted) {
+            if (!desktopOverlayActive) __tmActivateDesktopOverlayHost();
+            desktopOverlayActive = true;
+        } else if (shouldEnsureDesktopTab && desktopOverlayPreferred && (!options || !options.skipEnsureTabOpened)) {
+            desktopOverlayActive = false;
+            await __tmEnsureTabOpened();
+            try {
+                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 0);
+                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 250);
+                setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 900);
+            } catch (e) {}
+        }
+        if (!currentOpen()) {
+            settleOpenGate(false);
+            return false;
+        }
         const existingModalBeforeOpen = state.modal instanceof HTMLElement ? state.modal : null;
         let forceRenderForHostHandoff = false;
         try {
@@ -742,6 +775,10 @@ if (shouldMarkDirty) {
             try { render(); } catch (e2) {
                 console.error('[OpenManager] Render failed:', e2);
             }
+        }
+        if (desktopOverlayActive) {
+            try { __tmCloseDesktopTaskTabsSoon(); } catch (e) {}
+            try { __tmNotifyDesktopOverlayLifecycle('overlay-rendered'); } catch (e) {}
         }
         const hasPendingLocalTaskWritesForOpen = () => {
             try {
@@ -2058,6 +2095,7 @@ if (shouldMarkDirty) {
 
         try { delete globalThis.__taskHorizonMount; } catch (e) {}
         try { delete globalThis.__taskHorizonOpenManagerFromTopbarEntry; } catch (e) {}
+        try { delete globalThis.__taskHorizonOpenManagerEntry; } catch (e) {}
         try {
             const keys = Array.isArray(__tmExplicitWindowExportKeys) ? __tmExplicitWindowExportKeys : [];
             keys.forEach((k) => {
@@ -2119,7 +2157,7 @@ if (shouldMarkDirty) {
             try { __tmScheduleCalendarDefaultViewForCurrentHost('task-horizon-mount-reattach', { preserveCurrentView: true }); } catch (e) {}
             return;
         }
-        openManager({ skipEnsureTabOpened: true, preserveViewMode: true }).catch((e) => {
+        openManager({ skipEnsureTabOpened: true, preserveViewMode: true, fromTaskHorizonMount: true }).catch((e) => {
             try { console.error('[task-horizon] openManager failed:', e); } catch (e2) {}
             try { hint(__tmT("task.failedToLoad", { value1: e?.message || String(e) }), 'error'); } catch (e3) {}
             try {

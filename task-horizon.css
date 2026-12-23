@@ -3746,6 +3746,11 @@ body.body--toolbar-hide .tm-summary-modal, body.body--window .tm-summary-modal {
     container-name: tm-modal;
 }
 
+/* 悬浮层宿主只标记宿主类型，不作为布局容器，面板仍固定在视口上。 */
+.tm-overlay-host {
+    display: contents;
+}
+
 .tm-modal.tm-modal--mobile {
     align-items: stretch;
     justify-content: stretch;

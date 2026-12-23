@@ -129,7 +129,8 @@
     "whiteboard-traversal-behavior.test.js",
     "custom-field-hierarchy-contract.test.js",
     "settings-runtime-wiring-contract.test.js",
-    "settings-excel-attachments-behavior.test.js"
+    "settings-excel-attachments-behavior.test.js",
+    "desktop-overlay-contract.test.js"
   ],
   "browser": [
     "custom-board-cache-render-browser.test.js",
@@ -173,6 +174,7 @@
     "calendar-schedule-editor-device-browser.test.js",
     "duration-picker-browser.test.js",
     "remark-undo-history-browser.test.js",
-    "task-history-detail-browser.test.js"
+    "task-history-detail-browser.test.js",
+    "desktop-overlay-browser.test.js"
   ]
 }

@@ -77,7 +77,7 @@
             else if (/update(?:TaskTitleClickAction|DockTaskTitleClickAction|MobileTaskTitleClickAction)/.test(handlers)) sub = 'v-float';
             else if (/updateChecklistCompactMetaFieldVisibility/.test(handlers)) sub = 'v-table';
             else if (/updateChecklistCompact(?:Mode|TreeGuides)/.test(handlers)) sub = 'v-table';
-            else if (/update(?:DefaultViewMode|MobileAutoOpen|DocTabsAutoHide|DocTabProcrastination|DockSidebar|DockDefaultView|EnabledView)/.test(handlers)) sub = 'v-start';
+            else if (/update(?:DefaultViewMode|MobileAutoOpen|DocTabsAutoHide|DocTabProcrastination|DockSidebar|DockDefaultView|EnabledView|DesktopOpenInOverlay)/.test(handlers)) sub = 'v-start';
             else sub = ({ display: 'l-density', 'new-task': 't-new', status: 't-status', layout: 'v-tl', search: 'v-fields', topbar: 'v-start', quickbar: 'v-float', tomato: 'c-focus' })[section] || 'v-start';
         } else if (tab === 'appearance') {
             if (/tmUpdateAppearanceMetric/.test(handlers)) sub = 'l-top';

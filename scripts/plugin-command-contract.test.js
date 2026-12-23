@@ -16,7 +16,7 @@ assert.notEqual(commandStart, -1, 'the task manager command must be registered')
 const commandSource = indexSource.slice(commandStart, commandEnd + 3);
 assert.match(commandSource, /langText: ['"]打开任务管理器['"]/, 'the command must have a visible SiYuan shortcut label');
 assert.match(commandSource, /hotkey: ""/, 'the command must leave its default shortcut unassigned');
-assert.match(commandSource, /this\.openTaskHorizonTab\(\)/, 'the command must reuse the existing tab opener');
+assert.match(commandSource, /this\.openTaskHorizonManager\(\)/, 'the command must use the mode-aware manager opener');
 
 const quickAddCommandStart = indexSource.indexOf('langKey: COMMAND_OPEN_QUICK_ADD_TASK_WINDOW');
 assert.notEqual(quickAddCommandStart, -1, 'the quick-add command must be registered');

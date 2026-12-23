@@ -2,7 +2,7 @@ function __tmT(key, params) {
     return globalThis.__taskHorizonHostBridge.i18n.t(key, params);
 }
 
-const { Plugin, Protyle, openTab, openMobileFileById, platformUtils, getFrontend, Dialog, openEmoji, Menu, confirm, openSetting } = require("siyuan");
+const { Plugin, Protyle, openTab, openMobileFileById, getAllTabs, platformUtils, getFrontend, Dialog, openEmoji, Menu, confirm, openSetting } = require("siyuan");
 
 const PLUGIN_ID = "siyuan-plugin-task-horizon";
 const TASK_SCRIPT_PATH = `/data/plugins/${PLUGIN_ID}/task.js`;
@@ -1700,7 +1700,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
             langText: __tmT("plugin.openTaskManager"),
             hotkey: "",
             callback: () => {
-                this.openTaskHorizonTab();
+                this.openTaskHorizonManager();
             },
         });
         if (this.isRuntimeMobileClient()) {
@@ -1791,7 +1791,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                 additionalProperties: false,
             }, { localWrite: true }, async (args = {}) => {
                 try {
-                    this.openTaskHorizonTab();
+                    await this.openTaskHorizonManager({ awaitInitialLoad: true });
                     const view = String(args.view || "").trim();
                     const taskID = String(args.taskID || args.taskId || "").trim();
                     const panel = String(args.panel || "").trim();
@@ -1815,7 +1815,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                 const taskID = String(args.taskID || args.taskId || "").trim();
                 if (!taskID) return { error: __tmT("plugin.missingTaskId") };
                 try {
-                    this.openTaskHorizonTab();
+                    await this.openTaskHorizonManager({ awaitInitialLoad: true });
                     if (typeof globalThis.tmJumpToTask === "function") await globalThis.tmJumpToTask(taskID);
                     else if (typeof globalThis.tmOpenTaskDetail === "function") await globalThis.tmOpenTaskDetail(taskID, null, { source: "agent-focus" });
                     return { result: JSON.stringify({ focused: true, taskID }) };
@@ -2331,6 +2331,39 @@ module.exports = class TaskHorizonPlugin extends Plugin {
         Promise.resolve().then(() => this.remountBestTaskHorizonTab()).catch(() => null);
     }
 
+    openTaskHorizonManager(options = {}) {
+        if (!this.isRuntimeMobileClient()) {
+            try {
+                const opener = globalThis.__taskHorizonOpenManagerEntry;
+                if (typeof opener === "function") {
+                    return Promise.resolve(opener(options)).catch((error) => {
+                        console.warn("[task-horizon] open task manager failed", error);
+                        return false;
+                    });
+                }
+            } catch (e) {}
+        }
+        return this.openTaskHorizonTab();
+    }
+
+    closeTaskHorizonTabs() {
+        let closed = 0;
+        try {
+            const tabs = typeof getAllTabs === "function" ? getAllTabs(CUSTOM_TAB_ID) : [];
+            (Array.isArray(tabs) ? tabs.slice() : []).forEach((tab) => {
+                try {
+                    if (!tab?.parent || typeof tab.parent.removeTab !== "function") return;
+                    tab.parent.removeTab(tab.id, false, false);
+                    closed += 1;
+                } catch (e) {}
+            });
+        } catch (e) {}
+        if (closed > 0) {
+            try { globalThis.__taskHorizonTabElement = null; } catch (e) {}
+        }
+        return closed;
+    }
+
     focusExistingTaskHorizonTab() {
         const clickElement = (el) => {
             if (!(el instanceof HTMLElement)) return false;
@@ -2378,7 +2411,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                 if (result !== false) return result;
             }
         } catch (e) {}
-        return this.openTaskHorizonTab();
+        return this.openTaskHorizonManager();
     }
 
     getWindowTopBarLookupSelector() {
@@ -2971,7 +3004,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
      */
     openTaskHorizonFullscreen(reason = "manual", attempt = 0) {
         if (!this.isRuntimeMobileClient()) {
-            this.openTaskHorizonTab();
+            this.openTaskHorizonManager();
             return true;
         }
         const opener = globalThis.__taskHorizonOpenManagerFromTopbarEntry;
@@ -3374,7 +3407,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                 [
                     {
                         label: __tmT("plugin.openTaskManager"),
-                        onClick: () => this.openTaskHorizonTab(),
+                        onClick: () => this.openTaskHorizonManager(),
                     },
                 ],
             );
@@ -3428,7 +3461,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                     },
                     {
                         label: __tmT("plugin.openTaskManager"),
-                        onClick: () => this.openTaskHorizonTab(),
+                        onClick: () => this.openTaskHorizonManager(),
                     },
                 ],
             );
@@ -3547,6 +3580,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
         try { delete globalThis.__taskHorizonReadLocalAttachmentFile; } catch (e) {}
         try { delete globalThis.__taskHorizonHostBridge; } catch (e) {}
         try { delete globalThis.__taskHorizonOpenTabView; } catch (e) {}
+        try { delete globalThis.__taskHorizonOpenManagerEntry; } catch (e) {}
         try { delete globalThis.__taskHorizonSyncWindowTopBar; } catch (e) {}
         try { delete globalThis.__taskHorizonSyncCalendarSubscriptionTopBar; } catch (e) {}
         try { delete globalThis.__taskHorizonEnsureCalendarS3Loaded; } catch (e) {}

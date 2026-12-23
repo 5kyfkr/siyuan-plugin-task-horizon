@@ -4257,6 +4257,8 @@
   "settings.addsALittleRandomnessToLongerIntervalsSoFewer": "为较长间隔加入少量随机扰动，减少大量任务集中在同一天。",
   "settings.defaultView": "默认视图",
   "settings.theViewOpenedByDefaultOnDesktopWhenThe": "桌面端首次打开任务管理器时默认进入的视图。",
+  "settings.openTaskManagerInFloatingLayerOnDesktop": "桌面端以悬浮层打开任务管理器",
+  "settings.openTaskManagerInFloatingLayerOnDesktopDesc": "开启后，从桌面端顶栏、文档顶栏、快捷键或命令打开任务管理器时，会以覆盖思源窗口的悬浮层显示，而不是打开页签。开启后关闭设置页会触发思源重载；不影响 Dock 和移动端。",
   "settings.mobileDefault": "移动端默认",
   "settings.theDefaultViewUsedOnFirstOpenOnMobile": "移动端首次打开时使用的默认视图。",
   "settings.openTheTaskManagerOnMobileStartup": "移动端启动时自动打开任务管理器",

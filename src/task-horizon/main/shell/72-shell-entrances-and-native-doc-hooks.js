@@ -392,16 +392,7 @@
                     try { e.preventDefault?.(); } catch (e2) {}
                     try { e.stopImmediatePropagation?.(); } catch (e2) {}
                     try { e.stopPropagation?.(); } catch (e2) {}
-                    const hostInfo = globalThis.__tmRuntimeHost?.getInfo?.() || null;
-                    const isDesktopTabHost = !(hostInfo?.runtimeMobileClient ?? __tmIsRuntimeMobileClient()) && !(hostInfo?.isDockHost ?? __tmIsDockHost());
-                    if (isDesktopTabHost) {
-                        Promise.resolve().then(async () => {
-                            try { await __tmEnsureTabOpened(1800); } catch (e2) {}
-                            try { await __tmOpenManagerFromTopbarEntry({ skipEnsureTabOpened: true }); } catch (e2) {}
-                        }).catch(() => null);
-                    } else {
-                        try { __tmOpenManagerFromTopbarEntry(); } catch (e2) {}
-                    }
+                    Promise.resolve().then(() => __tmOpenManagerFromTopbarEntry()).catch(() => null);
                 } finally {
                     setTimeout(() => { __tmTopBarClickInFlight = false; }, 0);
                 }

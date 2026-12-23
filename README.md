@@ -6,6 +6,13 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.1
+
+**Desktop floating layer**
+
+- Added **Open the task manager in a floating layer on desktop** under **Settings → View → SiYuan entry**. Off by default: when enabled, opening Task Horizon from the desktop top bar, document top bar, shortcut, or AI shows it in a floating layer over the SiYuan window instead of opening a tab. Dock and mobile are unchanged.
+- Closing the settings page after enabling the option reloads SiYuan. The floating layer also keeps its state in sync across view rerenders, Dock handoffs, and background refreshes, and no longer sits behind the document top bar.
+
 ## What's new in 3.8.0
 
 **Checklist, table, and Kanban**

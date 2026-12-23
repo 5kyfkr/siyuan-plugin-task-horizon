@@ -316,6 +316,7 @@
             && prevModalSnapshot
             && nextMountRoot instanceof HTMLElement
             && nextMountRoot !== document.body
+            && !__tmIsOverlayHost()
             // Keep the outgoing shell out of the Dock flex flow while the
             // replacement view is mounted. Runtime-mobile Dock hosts need
             // the same overlay treatment as desktop Dock hosts; full-screen
@@ -645,7 +646,8 @@
         state.modal = document.createElement('div');
         if (renderCleanup.softSwap) renderCleanup.softSwap.nextModal = state.modal;
         state.modal.className = 'tm-modal'
-            + (__tmMountEl ? ' tm-modal--tab' : '')
+            + (__tmMountEl && !__tmIsOverlayHost() ? ' tm-modal--tab' : '')
+            + (__tmIsOverlayHost() ? ' tm-modal--overlay' : '')
             + (isMobile ? ' tm-modal--mobile' : '')
             + (isRuntimeMobile ? ' tm-modal--runtime-mobile' : '')
             + (hostUsesMobileUI ? ' tm-modal--host-mobile-ui' : '')

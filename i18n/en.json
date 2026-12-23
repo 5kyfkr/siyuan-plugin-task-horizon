@@ -4257,6 +4257,8 @@
   "settings.addsALittleRandomnessToLongerIntervalsSoFewer": "Adds a little randomness to longer intervals so fewer tasks land on the same day.",
   "settings.defaultView": "Default view",
   "settings.theViewOpenedByDefaultOnDesktopWhenThe": "The view opened by default on desktop when the Task Manager is first opened.",
+  "settings.openTaskManagerInFloatingLayerOnDesktop": "Open the task manager in a floating layer on desktop",
+  "settings.openTaskManagerInFloatingLayerOnDesktopDesc": "When enabled, opening the task manager from the desktop top bar, document top bar, shortcut, or command shows it in a floating layer over the SiYuan window instead of opening a tab. After enabling it, closing the settings page reloads SiYuan. Dock and mobile are unchanged.",
   "settings.mobileDefault": "Mobile default",
   "settings.theDefaultViewUsedOnFirstOpenOnMobile": "The default view used on first open on mobile.",
   "settings.openTheTaskManagerOnMobileStartup": "Open the Task Manager on mobile startup",

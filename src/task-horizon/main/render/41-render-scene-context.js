@@ -133,7 +133,7 @@
         const showWhiteboardAllTabsModeToggle = renderMode === 'whiteboard' && __tmIsWhiteboardAggregateTab(whiteboardActiveDocId);
         const whiteboardAllTabsLayoutMode = __tmGetWhiteboardAllTabsLayoutMode();
         const showInlineDocGroupQuickSelect = isMobile || isDockHost;
-        const showAdaptiveTabDocGroupQuickSelect = !!(__tmMountEl && !isMobile && !isDockHost);
+        const showAdaptiveTabDocGroupQuickSelect = !!(__tmMountEl && !__tmIsOverlayHost() && !isMobile && !isDockHost);
         const showMobileTimelineFloatingToolbar = !!(isMobile && !isDockHost && !isLandscape && renderMode === 'timeline');
         const showDockTimelineFloatingToolbar = !!(isDockHost && renderMode === 'timeline');
         const showDesktopTimelineFloatingToolbar = !!(!isMobile && !isDockHost && renderMode === 'timeline');

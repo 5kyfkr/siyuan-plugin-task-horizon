@@ -2583,6 +2583,34 @@
         if (state.settingsModal) showSettings();
     };
 
+    let __tmDesktopOverlayReloadPending = false;
+    let __tmDesktopOverlayReloadScheduled = false;
+
+    function __tmScheduleSiyuanReloadAfterSettingsClose() {
+        if (!__tmDesktopOverlayReloadPending || __tmDesktopOverlayReloadScheduled) return;
+        __tmDesktopOverlayReloadScheduled = true;
+        __tmDesktopOverlayReloadPending = false;
+        try { SettingsStore.syncToLocal?.(); } catch (e) {}
+        const reload = () => {
+            try { window.location.reload(); } catch (e) {}
+        };
+        try { setTimeout(reload, 0); } catch (e) { reload(); }
+    }
+
+    window.updateDesktopOpenInOverlay = async function(enabled) {
+        const next = !!enabled;
+        const wasEnabled = SettingsStore.data.desktopOpenInOverlay === true;
+        if (!wasEnabled && next) {
+            __tmDesktopOverlayReloadPending = true;
+            __tmDesktopOverlayReloadScheduled = false;
+        } else if (!next) {
+            __tmDesktopOverlayReloadPending = false;
+        }
+        SettingsStore.data.desktopOpenInOverlay = next;
+        await SettingsStore.save();
+        if (state.settingsModal) showSettings();
+    };
+
     window.updateDockDefaultViewMode = async function(mode) {
         const next = String(mode || '').trim();
         SettingsStore.data.dockDefaultViewMode = (next === 'follow-mobile' || __TM_ALL_VIEWS.some(v => v.id === next))
@@ -3979,4 +4007,5 @@
             state.settingsModal = null;
         }
         state.settingsSectionJump = null;
+        __tmScheduleSiyuanReloadAfterSettingsClose();
     };

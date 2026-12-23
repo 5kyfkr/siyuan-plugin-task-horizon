@@ -14246,6 +14246,101 @@
     }
 
     let __tmMountEl = null;
+    // 桌面悬浮层是思源窗口内的宿主，不创建系统窗口，并与页签共用主界面会话状态。
+    const __TM_DESKTOP_OVERLAY_HOST_ID = 'tm-task-horizon-desktop-overlay-host';
+
+    function __tmIsOverlayRootElement(el) {
+        try {
+            return !!(el instanceof HTMLElement && String(el.getAttribute('data-tm-host-mode') || '').trim() === 'overlay');
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function __tmIsOverlayHost() {
+        return __tmGetMountHostMode() === 'overlay';
+    }
+
+    function __tmIsDesktopOverlayEnabled() {
+        try {
+            if (__tmIsRuntimeMobileClient()) return false;
+            if (SettingsStore?.data?.desktopOpenInOverlay === true) return true;
+            if (SettingsStore?.loaded === true) return false;
+            return typeof Storage !== 'undefined'
+                && Storage.get('tm_desktop_open_in_overlay', false) === true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function __tmEnsureDesktopOverlayHost() {
+        let host = document.getElementById(__TM_DESKTOP_OVERLAY_HOST_ID);
+        if (host instanceof HTMLElement) return host;
+        host = document.createElement('div');
+        host.id = __TM_DESKTOP_OVERLAY_HOST_ID;
+        host.className = 'tm-overlay-host';
+        host.setAttribute('data-tm-host-mode', 'overlay');
+        host.setAttribute('data-tm-ui-mode', 'desktop');
+        (document.body || document.documentElement).appendChild(host);
+        return host;
+    }
+
+    function __tmRemoveDesktopOverlayHost() {
+        try { document.getElementById(__TM_DESKTOP_OVERLAY_HOST_ID)?.remove(); } catch (e) {}
+    }
+
+    function __tmNotifyDesktopOverlayLifecycle(phase) {
+        try {
+            window.dispatchEvent(new CustomEvent('tm:task-horizon-host-lifecycle', {
+                detail: { phase: String(phase || '').trim() },
+            }));
+        } catch (e) {}
+    }
+
+    function __tmCloseDesktopTaskTabsNow() {
+        let closed = 0;
+        try {
+            const instance = globalThis.__taskHorizonPluginInstance;
+            if (instance && typeof instance.closeTaskHorizonTabs === 'function') {
+                closed = Number(instance.closeTaskHorizonTabs()) || 0;
+            }
+        } catch (e) {}
+        if (!closed) {
+            try {
+                const custom = __tmFindExistingTaskHorizonCustomModel?.();
+                const tab = custom?.tab || custom;
+                if (tab?.parent && typeof tab.parent.removeTab === 'function') {
+                    tab.parent.removeTab(tab.id, false, false);
+                    closed = 1;
+                }
+            } catch (e) {}
+        }
+        if (closed > 0) {
+            try { globalThis.__taskHorizonTabElement = null; } catch (e) {}
+        }
+        return closed;
+    }
+
+    function __tmCloseDesktopTaskTabsSoon() {
+        const run = () => {
+            try {
+                if (__tmIsDesktopOverlayEnabled()) __tmCloseDesktopTaskTabsNow();
+            } catch (e) {}
+        };
+        try {
+            if (typeof setTimeout === 'function') setTimeout(run, 0);
+            else run();
+        } catch (e) {
+            run();
+        }
+    }
+
+    function __tmActivateDesktopOverlayHost() {
+        const host = __tmEnsureDesktopOverlayHost();
+        __tmSetMount(host);
+        return host;
+    }
+
     let __tmWakeReloadBound = false;
     let __tmWasHiddenAt = 0;
     let __tmVisibleResumeSyncTimer = null;
@@ -14352,6 +14447,8 @@
                 globalThis.__taskHorizonTabElement = null;
             }
         } catch (e) {}
+        if (__tmIsOverlayHost()) return;
+        if (!__tmMountEl && __tmIsDesktopOverlayEnabled()) return;
         try {
             const best = __tmFindBestTabRoot();
             if (best && __tmIsTaskHorizonTabActiveNow()) {
@@ -14466,7 +14563,7 @@
 
     function __tmGetHostSessionKeyByEl(el) {
         if (__tmIsDockRootElement(el)) return 'dock';
-        if (__tmIsTabRootElement(el)) return 'tab';
+        if (__tmIsOverlayRootElement(el) || __tmIsTabRootElement(el)) return 'tab';
         return '';
     }
 
@@ -19255,6 +19352,16 @@ if (!state.homepageOpen) return;
     }
     try { globalThis.__taskHorizonOpenManagerFromTopbarEntry = __tmOpenManagerFromTopbarEntry; } catch (e) {}
 
+    async function __tmOpenManagerEntry(entryOptions = {}) {
+        const options = { preserveViewMode: entryOptions?.preserveViewMode !== false };
+        if (entryOptions?.skipEnsureTabOpened === true) options.skipEnsureTabOpened = true;
+        if (entryOptions?.awaitInitialLoad === true) options.awaitInitialLoad = true;
+        const source = String(entryOptions?.source || '').trim();
+        if (source) options.source = source;
+        return openManager(options);
+    }
+    try { globalThis.__taskHorizonOpenManagerEntry = __tmOpenManagerEntry; } catch (e) {}
+
     function __tmFindMobileTopBarTriggerFromEventTarget(target) {
         let el = target instanceof Element ? target : null;
         let depth = 0;
@@ -20137,6 +20244,10 @@ if (!state.homepageOpen) return;
                 }
                 if (__tmIsTaskHorizonTabActiveNow()) return true;
             }
+            if (__tmIsOverlayHost() && mountEl && mountEl !== document.body) {
+                return !!(state.modal && document.body.contains(state.modal)
+                    && (state.modal.parentElement === mountEl || state.modal.parentElement === document.body));
+            }
         } catch (e) {}
         try {
             const activeWindow = globalThis.__tmCompat?.findActiveWindow?.() || null;
@@ -20192,6 +20303,9 @@ if (!state.homepageOpen) return;
             if (typeof __tmIsTaskHorizonTabActiveNow === 'function' && __tmIsTaskHorizonTabActiveNow()) return true;
         } catch (e) {}
         try {
+            if (__tmIsOverlayHost() && __tmIsPluginVisibleNow()) return true;
+        } catch (e) {}
+        try {
             if ((__tmIsDockHost() || __tmIsTabHost()) && __tmIsPluginVisibleNow()) return true;
         } catch (e) {}
         return false;
@@ -20222,13 +20336,16 @@ if (!state.homepageOpen) return;
                     const hasPendingData = __tmHasAutoRefreshPendingSync();
                     const hasPendingWork = hasPendingData || !!state.viewRefreshPending;
                     const cheapActive = typeof __tmIsTaskHorizonTabActiveNow === 'function' && __tmIsTaskHorizonTabActiveNow();
+                    const overlayActive = (() => {
+                        try { return __tmIsOverlayHost() && __tmIsPluginVisibleNow(); } catch (e) { return false; }
+                    })();
                     __tmWakeSemanticDatePromptsOnPluginEnter();
                     const prev = __tmTaskHorizonTabWasActive === true;
-                    if (prev && !cheapActive) {
+                    if (prev && !cheapActive && !overlayActive) {
                         try { __tmHideGlobalTransientSurfacesOnTabLeave(); } catch (e) {}
                     }
-                    if (!hasPendingWork && !cheapActive && !prev) return;
-                    const active = cheapActive || (hasPendingWork && __tmIsTaskHorizonHostActiveForAutoRefresh());
+                    if (!hasPendingWork && !cheapActive && !overlayActive && !prev) return;
+                    const active = cheapActive || overlayActive || (hasPendingWork && __tmIsTaskHorizonHostActiveForAutoRefresh());
                     __tmTaskHorizonTabWasActive = active;
                     if (!active) return;
                     // A quick round trip can coalesce both tab changes into one
@@ -20315,7 +20432,7 @@ if (!state.homepageOpen) return;
         __tmTabActivationObserver.disconnect();
         const targets = new Set();
         try {
-            document.querySelectorAll('.tm-tab-root, [data-task-horizon-dock-root="1"], [data-type="::task-horizon-dock"]').forEach((el) => {
+            document.querySelectorAll('.tm-tab-root, [data-task-horizon-dock-root="1"], [data-type="::task-horizon-dock"], [data-tm-host-mode="overlay"]').forEach((el) => {
                 if (el instanceof Element) targets.add(el);
             });
             document.querySelectorAll('.layout-tab-bar__item').forEach((el) => {
@@ -22557,6 +22674,10 @@ if (!state.homepageOpen) return;
         __tmIsTabHost() && !__tmIsRuntimeMobileClient()
     );
 
+    const __tmIsDesktopOverlayHost = () => (
+        __tmIsOverlayHost() && !__tmIsRuntimeMobileClient()
+    );
+
     const __tmIsScopedMobileHost = () => (
         __tmIsMobileDevice() && !__tmIsDesktopDockHost()
     );
@@ -22600,6 +22721,8 @@ if (!state.homepageOpen) return;
         usesMobileInteractionUi: __tmUsesMobileInteractionUi(),
         isDockHost: __tmIsDockHost(),
         isTabHost: __tmIsTabHost(),
+        isOverlayHost: __tmIsOverlayHost(),
+        isDesktopOverlayHost: __tmIsDesktopOverlayHost(),
         isDesktopDockHost: __tmIsDesktopDockHost(),
         isDesktopTabHost: __tmIsDesktopTabHost(),
         isScopedMobileHost: __tmIsScopedMobileHost(),
@@ -22639,6 +22762,8 @@ if (!state.homepageOpen) return;
         usesMobileInteractionUi: __tmUsesMobileInteractionUi,
         isDockHost: __tmIsDockHost,
         isTabHost: __tmIsTabHost,
+        isOverlayHost: __tmIsOverlayHost,
+        isDesktopOverlayHost: __tmIsDesktopOverlayHost,
         isDesktopDockHost: __tmIsDesktopDockHost,
         isDesktopTabHost: __tmIsDesktopTabHost,
         isScopedMobileHost: __tmIsScopedMobileHost,
