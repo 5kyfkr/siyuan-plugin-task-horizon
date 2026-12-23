@@ -6,6 +6,19 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.2
+
+**Calendar**
+
+- When resizing a timed schedule card from its top or bottom edge in the main calendar or side calendar, the left time axis now shows the snapped target time in real time. The label clears when you release the card.
+
+**Shortcut sidebar**
+
+- On desktop, the shortcut sidebar now uses the same background as the plugin top bar, tying the two areas together.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.1
 
 **Desktop floating layer**
@@ -40,9 +53,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Task summary and AI**
 
 - Task summaries, scheduled reports, and cross-group AI queries can now reach beyond the current view to all configured documents, including archived tabs and completed tasks. Exclusions still apply.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.9
 

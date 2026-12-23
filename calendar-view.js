@@ -7227,6 +7227,47 @@
         drag.eventEl.style.setProperty('height', `${Math.round(height)}px`, 'important');
     }
 
+    function renderPrototypeTimedResizeFeedback(canvas, drag) {
+        const edge = String(drag?.resizeEdge || drag?.edge || '').trim();
+        if (!(canvas instanceof HTMLElement) || (edge !== 'start' && edge !== 'end')) return false;
+        const edgeDate = edge === 'start' ? drag.previewStart : drag.previewEnd;
+        if (!(edgeDate instanceof Date) || Number.isNaN(edgeDate.getTime())) return false;
+        const axis = canvas.querySelector('.tm-proto-time-axis');
+        if (!(axis instanceof HTMLElement)) return false;
+        const timeCol = drag.eventEl?.closest?.('.tm-proto-time-col');
+        const timeColDayKey = String(timeCol?.getAttribute?.('data-tm-proto-day') || '').trim();
+        const timeColDay = timeColDayKey ? new Date(`${timeColDayKey}T00:00:00`) : null;
+        const minute = timeColDay instanceof Date && !Number.isNaN(timeColDay.getTime())
+            ? (edgeDate.getTime() - timeColDay.getTime()) / 60000
+            : edgeDate.getHours() * 60 + edgeDate.getMinutes() + edgeDate.getSeconds() / 60;
+        const settings = getSettings();
+        const metrics = getPrototypeTimelineMetricsFromCanvas(canvas, settings);
+        const top = Math.max(0, Math.min(100, prototypeTimelineYForMinute(minute, metrics) / Math.max(1, metrics.canvasHeight) * 100));
+        const formatMinute = (value) => {
+            const rounded = Math.max(0, Math.min(1440, Math.round(Number(value) || 0)));
+            const hour = Math.floor(rounded / 60);
+            return `${pad2(hour === 24 ? 24 : hour % 24)}:${pad2(rounded % 60)}`;
+        };
+        let label = axis.querySelector('.tm-proto-resize-time-label');
+        if (!(label instanceof HTMLElement)) {
+            label = document.createElement('span');
+            label.className = 'tm-proto-resize-time-label';
+            label.setAttribute('aria-hidden', 'true');
+            axis.appendChild(label);
+        }
+        label.dataset.tmProtoMinute = String(minute);
+        label.textContent = formatMinute(minute);
+        label.style.top = `${top}%`;
+        return true;
+    }
+
+    function clearPrototypeTimedResizeFeedback(surface) {
+        try {
+            (surface instanceof HTMLElement ? surface : document).querySelectorAll('.tm-proto-resize-time-label')
+                .forEach((node) => node.remove());
+        } catch (e) {}
+    }
+
     function buildPrototypeTimedDragPreview(eventApi, drag) {
         const projected = Object.create(eventApi);
         const keepOrigin = eventApi.allDay === true;
@@ -22166,6 +22207,7 @@
                 const restoreSidePrototypeDragPreview = (drag) => {
                     if (!drag) return;
                     drag.touchScrollAbort?.abort();
+                    clearPrototypeTimedResizeFeedback(surface);
                     const visualEl = drag.visualEl instanceof HTMLElement ? drag.visualEl : drag.eventEl;
                     if (!(visualEl instanceof HTMLElement)) return;
                     try {
@@ -22208,6 +22250,7 @@
                     const activeCanvas = drag.eventEl.closest('.tm-proto-time-canvas');
                     const metrics = getPrototypeTimelineMetricsFromCanvas(activeCanvas, settings);
                     applyPrototypeTimedResizeGeometry(drag, drag.edge, drag.timeDayStart, metrics);
+                    renderPrototypeTimedResizeFeedback(surface.querySelector('.tm-proto-time-canvas'), drag);
                 };
                 bindPrototypeSurfacePointerHandler(surface, 'pointerdown', (event) => {
                     const target = event.target instanceof Element ? event.target : null;
@@ -33509,6 +33552,7 @@
             };
             const restorePrototypeDragPreview = (drag) => {
                 drag?.touchScrollAbort?.abort();
+                clearPrototypeTimedResizeFeedback(prototypeSurface);
                 const el = drag?.eventEl;
                 if (!(el instanceof HTMLElement)) return;
                 try {
@@ -34117,6 +34161,10 @@
                                              ? drag.timeDayStart
                                              : protoDayStart(previewStartBase));
                                      applyPrototypeTimedResizeGeometry(drag, drag.resizeEdge, dayStart, metrics);
+                                      renderPrototypeTimedResizeFeedback(
+                                          drag.eventEl?.closest?.('.tm-proto-time-canvas') || prototypeSurface.querySelector('.tm-proto-time-canvas'),
+                                          drag,
+                                      );
                                  } else {
                                     drag.eventEl.style.setProperty('transform', `translate(${Math.round(dayDelta * columnWidth)}px, ${Math.round(deltaPx)}px)`, 'important');
                                 }
@@ -34158,6 +34206,7 @@
                     const drag = prototypeEventDrag;
                     clearTimeout(drag.timer);
                     drag.touchScrollAbort?.abort();
+                    clearPrototypeTimedResizeFeedback(prototypeSurface);
                     // Let the native click event handle a simple press. If
                     // pointer capture retargets that click to the surface,
                     // open the same popover from the original event element.

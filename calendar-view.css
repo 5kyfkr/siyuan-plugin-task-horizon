@@ -9369,6 +9369,27 @@ button[data-tm-focus-task-clear]{appearance:none;border:0;box-shadow:none;backgr
 .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="purple"], .tm-proto-list-row > .tm-proto-list-task-card[data-tm-task-background="purple"]:hover { background: var(--tm-task-background-fill, var(--card, var(--tm-cal-panel))) !important; }
 .tm-proto-list-subtasks .tm-kanban-subtask-row[data-tm-task-background]:not([data-tm-task-background=""]):not(.tm-task-row--multi-selected):hover { background: var(--tm-task-background-fill, var(--card, var(--tm-cal-panel))) !important; }
 
+/* Show the snapped endpoint on the shared left axis while a timed event is resized. */
+.tm-proto-resize-time-label{
+    position:absolute;
+    left:50%;
+    z-index:8;
+    display:inline-flex;
+    align-items:center;
+    transform:translate(-50%,-50%);
+    padding:1px 3px;
+    border-radius:3px;
+    background:var(--tm-cal-primary);
+    color:var(--tm-cal-on-primary,var(--tm-cal-panel));
+    font-size:10.5px;
+    font-weight:750;
+    font-variant-numeric:tabular-nums;
+    line-height:14px;
+    white-space:nowrap;
+    pointer-events:none;
+    box-shadow:0 1px 3px color-mix(in srgb,var(--tm-cal-primary) 32%,transparent);
+}
+
 /* The external task drop preview follows the pointer. It must never become the
    native drag hit target: every target change makes the browser drop the
    accepted transfer state, which flickers the drop cursor between allowed and

@@ -175,6 +175,7 @@
     "duration-picker-browser.test.js",
     "remark-undo-history-browser.test.js",
     "task-history-detail-browser.test.js",
-    "desktop-overlay-browser.test.js"
+    "desktop-overlay-browser.test.js",
+    "shortcut-sidebar-topbar-tint-browser.test.js"
   ]
 }

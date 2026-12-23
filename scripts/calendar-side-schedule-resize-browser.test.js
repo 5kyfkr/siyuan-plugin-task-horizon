@@ -99,6 +99,15 @@ async function verifyResize(browser, { view, scale, visibleRange, edge, initial,
             assert.deepEqual(preview.range, expected, `${label} preview at minute ${minute}`);
             const expectedY = expected[startEdge ? 0 : 1] === minute ? y : await gridY(expected[startEdge ? 0 : 1]);
             assert.ok(Math.abs(preview.y - expectedY) < 2, `${label} preview edge follows the snapped target`);
+            const resizeFeedback = await canvas.locator('.tm-proto-resize-time-label').textContent();
+            const feedbackMinute = expected[startEdge ? 0 : 1];
+            assert.equal(resizeFeedback, `${String(Math.floor(feedbackMinute / 60)).padStart(2, '0')}:${String(feedbackMinute % 60).padStart(2, '0')}`, `${label} axis shows the resized minute`);
+            const feedbackGeometry = await canvas.locator('.tm-proto-resize-time-label').evaluate(node => {
+                const rect = node.getBoundingClientRect();
+                return { centerY: rect.top + rect.height / 2 };
+            });
+            assert.ok(Math.abs(feedbackGeometry.centerY - preview.y) < 2, `${label} axis minute aligns with the resized edge`);
+            assert.equal(await canvas.locator('.tm-proto-resize-time-line').count(), 0, `${label} keeps the time grid free of a resize guide`);
             assert.deepEqual(await page.evaluate(() => resizeSubmissions), [], `${label} saves only on release`);
             if (scrolledTop !== undefined) {
                 assert.equal(await scroller.evaluate(node => node.scrollTop), scrolledTop, `${label} preserves scrolling during preview`);
@@ -124,6 +133,7 @@ async function verifyResize(browser, { view, scale, visibleRange, edge, initial,
             await session.detach();
         }
         assert.deepEqual(await page.evaluate(() => resizeSubmissions), [rangeAt(targets.at(-1))], `${label} submits the last visible preview once`);
+        await page.waitForFunction(() => !document.querySelector('.tm-proto-resize-time-label'));
         assert.deepEqual(errors, [], `${label} runtime errors`);
         console.log(`${label} passed`);
     } finally {
