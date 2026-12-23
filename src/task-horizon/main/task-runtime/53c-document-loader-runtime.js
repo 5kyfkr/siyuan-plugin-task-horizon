@@ -2181,6 +2181,10 @@
                                 try { await __tmCleanupPlaceholderTasks(deferredDocIds); } catch (e) {}
                             }
                             try { await __tmWarmKanbanDocHeadings(deferredDocIds); } catch (e) {}
+                            if (isTokenCurrent() && typeof __tmShouldShowTasklessDocHeadingGroups === 'function'
+                                && __tmShouldShowTasklessDocHeadingGroups()) {
+                                try { __tmScheduleRender({ withFilters: false, reason: 'taskless-doc-headings-loaded' }); } catch (e) {}
+                            }
                         }).catch(() => null);
                     } catch (e) {}
                 }

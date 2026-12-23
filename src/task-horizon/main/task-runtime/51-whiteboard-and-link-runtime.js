@@ -11853,6 +11853,10 @@ return false;
                 settings.pinTasksWithinGroups === true ? 1 : 0,
                 settings.timelineForceSortByCompletionNearToday === true ? 1 : 0,
                 settings.alwaysShowTaskDocHeadingGroups === true ? 1 : 0,
+                settings.showTasklessDocHeadingGroups === true ? 1 : 0,
+                settings.showTasklessDocHeadingGroups === true
+                    ? `${Number(state.kanbanDocHeadingsLoadedAt) || 0}:${String(state.kanbanDocHeadingsLevel || '')}`
+                    : '',
                 settings.taskHeadingLevel || 'h2',
                 String(settings.timeGroupBaseColorLight || ''),
                 String(settings.timeGroupBaseColorDark || ''),

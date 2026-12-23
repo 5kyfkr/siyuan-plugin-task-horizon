@@ -159,5 +159,30 @@ assert.doesNotMatch(
     /\.tm-task-detail-(?:subtasks|subtask-row|subtask-main|subtask-title|subtask-trailing|subtask-footer|subtask-add-btn)\b/,
     'the redesign must not override the existing subtask layout or spacing',
 );
+assert.match(
+    styleSource,
+    /\.tm-task-detail-location > \.tm-checklist-meta-chip > \.tm-icon-label > span:last-child\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/,
+    'long task detail heading chips must truncate to one line instead of wrapping the pill',
+);
+assert.match(
+    detailBuilder,
+    /data-tm-detail="location-heading"[\s\S]*__tmBuildTaskDetailHeadingLocationTooltipLabel\(headingRawText \|\| headingName\)/,
+    'the heading location tooltip must retain the full heading text before the action hint',
+);
+assert.match(
+    detailSource,
+    /function __tmSyncTaskDetailLocationInPlace[\s\S]*data-tm-floating-tooltip-label[\s\S]*__tmBuildTaskDetailHeadingLocationTooltipLabel/,
+    'in-place location updates must refresh the heading tooltip text',
+);
+assert.match(
+    detailBuilder,
+    /class="tm-task-detail-location-docline"[\s\S]*\$\{docLocationHtml\}[\s\S]*\$\{jumpLocationHtml\}[\s\S]*\$\{headingLocationHtml\}/,
+    'the jump button belongs to the document-name line, separate from a wrapping heading',
+);
+assert.match(
+    styleSource,
+    /\.tm-task-detail-location-docline\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/,
+    'the document name and jump chip need their own wrapping line',
+);
 
 console.log('task detail plane layout contract tests passed');

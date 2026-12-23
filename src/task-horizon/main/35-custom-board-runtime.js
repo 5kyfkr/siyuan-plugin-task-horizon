@@ -666,6 +666,11 @@
                 docGroupSettingsUpdatedAt: Number(SettingsStore?.data?.docGroupSettingsUpdatedAt || 0) || 0,
                 docGroups,
                 tabGroups,
+                docTabsManualArchivedByGroup: SettingsStore?.data?.docTabsManualArchivedByGroup || {},
+                docTabsManualUnarchivedByGroup: SettingsStore?.data?.docTabsManualUnarchivedByGroup || {},
+                docTabsManualArchiveOnly: SettingsStore?.data?.docTabsManualArchiveOnly === true,
+                docTabsOnlyWithTasksByGroup: SettingsStore?.data?.docTabsOnlyWithTasksByGroup || {},
+                docTabsAlwaysVisibleByGroup: SettingsStore?.data?.docTabsAlwaysVisibleByGroup || {},
                 recursiveDocLimit: Number(SettingsStore?.data?.recursiveDocLimit || 0) || 0,
                 customFieldDefsVersion: Number(SettingsStore?.data?.customFieldDefsVersion || 0) || 0,
             });
@@ -1643,6 +1648,43 @@
         return resolved;
     }
 
+    // Document-group, tab-group and all-documents scopes follow the active
+    // document tabs: archived documents stay out of the board. The explicit
+    // "selected documents" scope keeps them, since those documents were picked
+    // by the user directly.
+    function __tmFilterCustomBoardActiveDocIds(board, docIds, sequenceScopes, docStateCache) {
+        const ids = __tmNormalizeDocScopeDocIds(docIds);
+        const scope = __tmNormalizeCustomBoardScope(board?.scope);
+        if (!ids.length || scope.mode === 'docs' || typeof __tmDocShouldShowInDocTabs !== 'function') return ids;
+        const cache = docStateCache instanceof Map ? docStateCache : new Map();
+        const isVisible = (docId, groupId) => {
+            const id = String(docId || '').trim();
+            if (!id) return false;
+            return !!__tmDocShouldShowInDocTabs({ id }, {
+                archiveMode: false,
+                groupId: String(groupId || 'all').trim() || 'all',
+                docStateCache: cache,
+            });
+        };
+        if (scope.mode === 'tabGroup') {
+            const groupId = String(scope.groupId || 'all').trim() || 'all';
+            return ids.filter((id) => isVisible(id, groupId));
+        }
+        if (scope.mode === 'all') return ids.filter((id) => isVisible(id, 'all'));
+        const docGroupScopes = (Array.isArray(sequenceScopes) ? sequenceScopes : [])
+            .filter((item) => String(item?.kind || '').trim() === 'docGroup' && Array.isArray(item?.docIds));
+        if (!docGroupScopes.length) return ids.filter((id) => isVisible(id, 'all'));
+        const visibleDocIds = new Set();
+        docGroupScopes.forEach((item) => {
+            const groupId = String(item?.boardKey || 'all').trim() || 'all';
+            (item.docIds || []).forEach((id) => {
+                const docId = String(id || '').trim();
+                if (docId && !visibleDocIds.has(docId) && isVisible(docId, groupId)) visibleDocIds.add(docId);
+            });
+        });
+        return ids.filter((id) => visibleDocIds.has(id));
+    }
+
     function __tmBuildCustomBoardProjection(options = {}) {
         try { __tmRefreshCustomBoardSetTopbarSelection(); } catch (e) {}
         const opts = options && typeof options === 'object' ? options : {};
@@ -1662,6 +1704,7 @@
         const dateFilter = globalThis.__tmDateFilter;
         const dateFilterActive = dateFilter?.active?.() === true;
         const parentById = new Map(allTasks.map((task) => [String(task?.id || '').trim(), task]));
+        const docStateCache = new Map();
         const isHiddenByVisibility = (task) => globalThis.__tmProjectVisibility?.isTaskHidden?.(task) === true;
         const hideDoneForRule = (rule) => {
             const conditions = Array.isArray(rule?.conditions) ? rule.conditions : [];
@@ -1732,7 +1775,13 @@
             return tree;
         };
         const columns = (Array.isArray(set?.boards) ? set.boards : []).map((board) => {
-            const docIds = new Set(Array.isArray(docIdsByBoard[board.id]) ? docIdsByBoard[board.id] : []);
+            const activeDocIds = __tmFilterCustomBoardActiveDocIds(
+                board,
+                docIdsByBoard[board.id],
+                sequenceScopesByBoard[board.id],
+                docStateCache,
+            );
+            const docIds = new Set(activeDocIds);
             const rule = rules.find((item) => String(item?.id || '').trim() === board.ruleId) || null;
             const ruleRuntime = {
                 fieldInfoCache: new Map(),

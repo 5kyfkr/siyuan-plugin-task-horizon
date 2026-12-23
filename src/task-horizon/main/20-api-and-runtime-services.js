@@ -22068,16 +22068,85 @@ if (!state.homepageOpen) return;
             && state.groupByDocName === true;
     }
 
-    function __tmGetAlwaysVisibleTaskDocHeadingTasks(docId = '') {
-        if (!__tmShouldAlwaysShowTaskDocHeadingGroups()) return [];
+    function __tmShouldShowTasklessDocHeadingGroups() {
+        return SettingsStore?.data?.showTasklessDocHeadingGroups === true
+            && SettingsStore?.data?.docH2SubgroupEnabled !== false
+            && state.groupByDocName === true;
+    }
+
+    function __tmGetTasklessDocHeadingPlaceholderTasks(docId = '') {
+        if (!__tmShouldShowTasklessDocHeadingGroups()) return [];
         const did = String(docId || '').trim();
-        return (Array.isArray(state.taskDocHeadingGroupTasks) ? state.taskDocHeadingGroupTasks : [])
-            .filter((task) => {
-                if (globalThis.__tmProjectVisibility?.isTaskHidden(task)) return false;
-                if (!__tmTaskHasResolvedHeading(task)) return false;
-                if (!did) return true;
-                return String(task?.root_id || task?.docId || '').trim() === did;
+        const headingsByDoc = state.kanbanDocHeadingsByDocId;
+        if (!headingsByDoc || typeof headingsByDoc !== 'object') return [];
+        let docIds;
+        if (did) {
+            docIds = [did];
+        } else {
+            const scopeIds = [];
+            (Array.isArray(state.__tmLoadedDocIdsForTasks) ? state.__tmLoadedDocIdsForTasks : [])
+                .forEach((id) => scopeIds.push(String(id || '').trim()));
+            (Array.isArray(state.taskTree) ? state.taskTree : [])
+                .forEach((doc) => scopeIds.push(String(doc?.id || '').trim()));
+            const scopeSet = new Set(scopeIds.filter(Boolean));
+            docIds = Object.keys(headingsByDoc).filter((id) => !scopeSet.size || scopeSet.has(id));
+        }
+        if (!docIds.length) return [];
+        // 只给完全没有任务的原始标题补占位分组；仍有关联任务（即使被筛选或
+        // 已完成开关隐藏）的标题交给“有任务的标题分组始终显示”控制。
+        const headingKeysWithTasksByDoc = new Map();
+        (Array.isArray(state.taskDocHeadingGroupTasks) ? state.taskDocHeadingGroupTasks : []).forEach((task) => {
+            if (!task || typeof task !== 'object' || !__tmTaskHasResolvedHeading(task)) return;
+            const taskDocId = String(task?.root_id || task?.docId || '').trim();
+            if (!taskDocId || (did && taskDocId !== did)) return;
+            const headingKey = String(__tmGetDocHeadingBucket(task, '').key || '').trim();
+            if (!headingKey) return;
+            let keys = headingKeysWithTasksByDoc.get(taskDocId);
+            if (!keys) {
+                keys = new Set();
+                headingKeysWithTasksByDoc.set(taskDocId, keys);
+            }
+            keys.add(headingKey);
+        });
+        const placeholders = [];
+        docIds.forEach((docIdRaw) => {
+            const docIdText = String(docIdRaw || '').trim();
+            const headings = Array.isArray(headingsByDoc[docIdText]) ? headingsByDoc[docIdText] : [];
+            if (!docIdText || !headings.length) return;
+            const headingKeysWithTasks = headingKeysWithTasksByDoc.get(docIdText);
+            headings.forEach((heading, index) => {
+                const hid = String(heading?.id || '').trim();
+                if (!hid) return;
+                if (headingKeysWithTasks?.has(`id:${hid}`)) return;
+                const rank = Number(heading?.rank);
+                placeholders.push({
+                    id: `__tm-doc-heading-placeholder__:${docIdText}:${hid}`,
+                    root_id: docIdText,
+                    docId: docIdText,
+                    h2Id: hid,
+                    h2: __tmNormalizeHeadingText(heading?.content),
+                    h2Rank: Number.isFinite(rank) ? rank : index,
+                    __tmDocHeadingPlaceholder: true,
+                });
             });
+        });
+        return placeholders;
+    }
+
+    function __tmGetAlwaysVisibleTaskDocHeadingTasks(docId = '') {
+        const did = String(docId || '').trim();
+        let visibleHeadingTasks = [];
+        if (__tmShouldAlwaysShowTaskDocHeadingGroups()) {
+            visibleHeadingTasks = (Array.isArray(state.taskDocHeadingGroupTasks) ? state.taskDocHeadingGroupTasks : [])
+                .filter((task) => {
+                    if (globalThis.__tmProjectVisibility?.isTaskHidden(task)) return false;
+                    if (!__tmTaskHasResolvedHeading(task)) return false;
+                    if (!did) return true;
+                    return String(task?.root_id || task?.docId || '').trim() === did;
+                });
+        }
+        const tasklessHeadingTasks = __tmGetTasklessDocHeadingPlaceholderTasks(did);
+        return tasklessHeadingTasks.length ? visibleHeadingTasks.concat(tasklessHeadingTasks) : visibleHeadingTasks;
     }
 
     function __tmCollectDocTasksForHeadingCheck(docId, extraTask = null) {
@@ -22239,6 +22308,24 @@ if (!state.homepageOpen) return;
         }
         feed(options.groupByDocName ? 1 : 0);
         feed(options.groupByHeadingName ? 1 : 0);
+        feed(SettingsStore.data.alwaysShowTaskDocHeadingGroups === true ? 1 : 0);
+        feed(SettingsStore.data.showTasklessDocHeadingGroups === true ? 1 : 0);
+        try {
+            const alwaysVisibleHeadingTasks = typeof __tmGetAlwaysVisibleTaskDocHeadingTasks === 'function'
+                ? __tmGetAlwaysVisibleTaskDocHeadingTasks()
+                : [];
+            feed(alwaysVisibleHeadingTasks.length);
+            alwaysVisibleHeadingTasks.forEach((task) => {
+                feed(task?.id);
+                feed(task?.root_id || task?.docId || '');
+                feed(task?.h2 || '');
+                feed(task?.h2Id || '');
+                feed(task?.h2Rank);
+                feed(task?.h2Path || '');
+                feed(task?.h2Sort);
+                feed(task?.h2Created || '');
+            });
+        } catch (e) {}
         feed(options.groupByTaskName ? 1 : 0);
         feed(options.groupByTime ? 1 : 0);
         feed(options.quadrantEnabled ? 1 : 0);

@@ -13759,14 +13759,47 @@ select.tm-btn-secondary {
 .tm-task-detail-location {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
     flex: 1 1 auto;
     min-width: 0;
 }
 
+.tm-task-detail-location-docline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
 .tm-task-detail-location-chip {
     border: none;
     cursor: pointer;
+}
+
+.tm-task-detail-location > .tm-checklist-meta-chip {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.tm-task-detail-location > .tm-checklist-meta-chip > .tm-icon-label {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tm-task-detail-location > .tm-checklist-meta-chip > .tm-icon-label > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tm-task-detail-location > .tm-checklist-meta-chip > .tm-icon-label > :first-child {
+    flex: 0 0 auto;
 }
 
 .tm-task-detail-title-input {

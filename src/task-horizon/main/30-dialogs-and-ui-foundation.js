@@ -11364,6 +11364,9 @@ return Number(state.contextInteractionQuietUntil || 0);
         const alwaysShowTaskDocHeadingGroups = SettingsStore.data.alwaysShowTaskDocHeadingGroups === true
             && SettingsStore.data.docH2SubgroupEnabled !== false
             && state.groupByDocName === true;
+        const showTasklessDocHeadingGroups = SettingsStore.data.showTasklessDocHeadingGroups === true
+            && SettingsStore.data.docH2SubgroupEnabled !== false
+            && state.groupByDocName === true;
         // Prune only this board's candidate lists, never the shared tree, store,
         // document scope, or completed history used by progress, search and calendars.
         const skipCompletedDoc = state.viewMode === 'kanban' && excludeCompleted && !alwaysShowTaskDocHeadingGroups
@@ -11438,7 +11441,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             timeSortMemo: new Map(),
         };
 
-        if (alwaysShowTaskDocHeadingGroups) {
+        if (alwaysShowTaskDocHeadingGroups || showTasklessDocHeadingGroups) {
             const headingScopeDocIds = taskScopeMatchesTabs ? allTaskDocIdsForTabs : scopedTaskDocIds;
             const headingTasks = [];
             const seenHeadingTaskIds = new Set();

@@ -3338,6 +3338,10 @@
             taskHeadingLevel: String(data.taskHeadingLevel || 'h2').trim() || 'h2',
             docH2SubgroupEnabled: data.docH2SubgroupEnabled ? 1 : 0,
             alwaysShowTaskDocHeadingGroups: data.alwaysShowTaskDocHeadingGroups ? 1 : 0,
+            showTasklessDocHeadingGroups: data.showTasklessDocHeadingGroups ? 1 : 0,
+            taskHeadingCacheStamp: data.showTasklessDocHeadingGroups
+                ? `${Number(state?.kanbanDocHeadingsLoadedAt) || 0}:${String(state?.kanbanDocHeadingsLevel || '')}`
+                : '',
             whiteboardSequenceMode: data.whiteboardSequenceMode ? 1 : 0,
             whiteboardSequenceScope: __tmNormalizeWhiteboardSequenceScope(data.whiteboardSequenceScope),
             whiteboardSequenceShowUnplacedTasks: data.whiteboardSequenceShowUnplacedTasks !== false ? 1 : 0,
@@ -10359,6 +10363,7 @@
             whiteboardStreamMobileTwoColumns: true,
             docH2SubgroupEnabled: true,
             alwaysShowTaskDocHeadingGroups: false,
+            showTasklessDocHeadingGroups: false,
             groupByTaskName: false,
             groupMode: 'doc',
             collapsedTaskIds: [],
@@ -11122,6 +11127,7 @@
                                 if (typeof cloudData.docH2SubgroupEnabled === 'boolean') this.data.docH2SubgroupEnabled = cloudData.docH2SubgroupEnabled;
                                 if (typeof cloudData.alwaysShowTaskDocHeadingGroups === 'boolean') this.data.alwaysShowTaskDocHeadingGroups = cloudData.alwaysShowTaskDocHeadingGroups;
                                 else if (typeof cloudData.keepCompletedDocHeadingGroupsVisible === 'boolean') this.data.alwaysShowTaskDocHeadingGroups = cloudData.keepCompletedDocHeadingGroupsVisible;
+                                if (typeof cloudData.showTasklessDocHeadingGroups === 'boolean') this.data.showTasklessDocHeadingGroups = cloudData.showTasklessDocHeadingGroups;
                                 if (typeof cloudData.groupByTaskName === 'boolean') this.data.groupByTaskName = cloudData.groupByTaskName;
                                 if (typeof cloudData.groupMode === 'string') this.data.groupMode = cloudData.groupMode;
                                 if (typeof cloudData.remainingTimeUseWorkdays === 'boolean') this.data.remainingTimeUseWorkdays = cloudData.remainingTimeUseWorkdays;
@@ -11716,6 +11722,7 @@
             this.data.alwaysShowTaskDocHeadingGroups = Storage.has('tm_always_show_task_doc_heading_groups')
                 ? !!Storage.get('tm_always_show_task_doc_heading_groups', this.data.alwaysShowTaskDocHeadingGroups)
                 : !!Storage.get('tm_keep_completed_doc_heading_groups_visible', this.data.alwaysShowTaskDocHeadingGroups);
+            this.data.showTasklessDocHeadingGroups = !!Storage.get('tm_show_taskless_doc_heading_groups', this.data.showTasklessDocHeadingGroups);
             this.data.groupByTaskName = !!Storage.get('tm_group_by_taskname', this.data.groupByTaskName);
             this.data.groupMode = Storage.get('tm_group_mode', this.data.groupMode);
             this.data.collapsedTaskIds = Storage.get('tm_collapsed_task_ids', []) || [];
@@ -12369,6 +12376,7 @@
             Storage.set('tm_whiteboard_stream_mobile_two_columns', !!this.data.whiteboardStreamMobileTwoColumns);
             Storage.set('tm_doc_h2_subgroup_enabled', !!this.data.docH2SubgroupEnabled);
             Storage.set('tm_always_show_task_doc_heading_groups', !!this.data.alwaysShowTaskDocHeadingGroups);
+            Storage.set('tm_show_taskless_doc_heading_groups', !!this.data.showTasklessDocHeadingGroups);
             Storage.set('tm_group_by_taskname', !!this.data.groupByTaskName);
             Storage.set('tm_group_mode', String(this.data.groupMode || '').trim() || 'none');
             Storage.set('tm_collapsed_task_ids', this.data.collapsedTaskIds);
@@ -12906,6 +12914,7 @@
             __tmMigrateLegacyTaskTitleClickSettings(this.data, this.data);
             this.data.docH2SubgroupEnabled = this.data.docH2SubgroupEnabled !== false;
             this.data.alwaysShowTaskDocHeadingGroups = !!this.data.alwaysShowTaskDocHeadingGroups;
+            this.data.showTasklessDocHeadingGroups = !!this.data.showTasklessDocHeadingGroups;
             this.data.taskAutoWrapEnabled = this.data.taskAutoWrapEnabled !== false;
             this.data.parentTaskNameBoldEnabled = this.data.parentTaskNameBoldEnabled !== false;
             this.data.taskCheckboxCircleStyleEnabled = !!this.data.taskCheckboxCircleStyleEnabled;

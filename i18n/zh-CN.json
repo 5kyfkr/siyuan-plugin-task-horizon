@@ -4373,6 +4373,8 @@
   "settings.subGroupsByTheTaskHeadingLevelSettingH1": "按照“任务标题级别”设置（H1-H6）对子分组，用于时间轴、表格、文档流和日历侧边栏。",
   "settings.alwaysShowHeadingGroupsThatContainTasks": "有任务的标题分组始终显示",
   "settings.whenEnabledAndGroupingByDocumentAHeadingGroup": "开启后，在按文档分组时，只要当前“任务标题级别”下的标题包含任务，就始终保留标题分组行，不受任务完成状态或“显示已完成任务”开关影响。",
+  "settings.showHeadingGroupsWithoutTasks": "显示没有任务的标题分组",
+  "settings.whenEnabledShowOriginalHeadingGroupsWithoutTasks": "开启后，在按文档分组时，也会显示当前“任务标题级别”下完全没有任务的原始标题分组；在标题看板中显示为空列，可在对应标题下新建或拖入任务。与“有任务的标题分组始终显示”相互独立。",
   "settings.addGroupByTaskNameToGroupingModes": "分组模式增加“按任务名分组”",
   "settings.whenEnabledAByTaskNameOptionAppearsIn": "开启后，顶部“分组”下拉里会出现“按任务名”选项，用于把相同任务内容分为一组。",
   "settings.keepPinnedTasksInsideGroups": "分组内置顶任务",

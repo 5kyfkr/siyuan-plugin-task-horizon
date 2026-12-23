@@ -6,6 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.3
+
+**Document heading groups**
+
+- Added **Show heading groups without tasks** right below **Always show heading groups that contain tasks**. When enabled while grouping by document, original headings with no tasks at the current task heading level are shown too. On the heading Kanban they appear as empty columns where tasks can be created or dropped. The two switches are independent.
+- Fixed the single-document heading Kanban creating columns for headings that have no tasks when grouping by document. It now shows only headings with tasks, or empty headings kept by the setting above.
+
+**Board sets**
+
+- Fixed sub-boards whose task scope is Document groups, Tab group, or All documents still including archived documents. These scopes now follow the current archive state; documents explicitly chosen under Selected documents remain included.
+
+**Task details**
+
+- Improved long secondary headings at the top of Task details: the heading stays on one line with an ellipsis and reveals its full text on hover. The **Go** button stays to the right of the document name instead of being pushed onto another line when the heading wraps.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.2
 
 **Calendar**
@@ -15,9 +33,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Shortcut sidebar**
 
 - On desktop, the shortcut sidebar now uses the same background as the plugin top bar, tying the two areas together.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.1
 

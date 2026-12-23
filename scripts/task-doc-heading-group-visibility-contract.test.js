@@ -31,4 +31,35 @@ assert.match(listRuntime, /state\.filteredTasks\.length === 0 && alwaysVisibleHe
 assert.match(listRuntime, /h2OrderSource = docTasks\.concat\(alwaysVisibleDocHeadingTasks\)/, 'table rendering must build heading rows from visible tasks and the full heading inventory');
 assert.match(whiteboard, /alwaysVisibleHeadingDocIds[\s\S]*alwaysVisibleHeadingBucketKeys/, 'document-stream cards must keep documents and persistent heading rows');
 
+assert.match(store, /showTasklessDocHeadingGroups: false/, 'the taskless-heading switch must default off');
+assert.match(store, /cloudData\.showTasklessDocHeadingGroups/, 'cloud settings must restore the taskless-heading switch');
+assert.match(store, /Storage\.get\('tm_show_taskless_doc_heading_groups'/, 'local settings must load the taskless-heading switch');
+assert.match(store, /Storage\.set\('tm_show_taskless_doc_heading_groups'/, 'local settings must persist the taskless-heading switch');
+assert.match(store, /showTasklessDocHeadingGroups: data\.showTasklessDocHeadingGroups \? 1 : 0/, 'view snapshots must include the taskless-heading switch');
+assert.match(
+    settings,
+    /有任务的标题分组始终显示[\s\S]*显示没有任务的标题分组[\s\S]*updateShowTasklessDocHeadingGroups/,
+    'the taskless-heading switch must sit directly below the persistent heading switch'
+);
+assert.match(
+    actions,
+    /updateShowTasklessDocHeadingGroups[\s\S]*SettingsStore\.save\(\)[\s\S]*__tmRecomputeTaskProjection\([\s\S]*__tmWarmKanbanDocHeadings/,
+    'the taskless-heading switch must persist, refresh the heading inventory and load raw headings'
+);
+assert.match(
+    services,
+    /function __tmShouldShowTasklessDocHeadingGroups\(\)[\s\S]*showTasklessDocHeadingGroups === true[\s\S]*state\.groupByDocName === true/,
+    'taskless heading groups must be limited to document grouping'
+);
+assert.match(
+    services,
+    /function __tmGetTasklessDocHeadingPlaceholderTasks[\s\S]*headingKeysWithTasksByDoc[\s\S]*__tmDocHeadingPlaceholder: true/,
+    'taskless heading placeholders must only be created when no task occupies that heading'
+);
+assert.match(
+    filters,
+    /const showTasklessDocHeadingGroups[\s\S]*alwaysShowTaskDocHeadingGroups \|\| showTasklessDocHeadingGroups[\s\S]*state\.taskDocHeadingGroupTasks = headingTasks/,
+    'the heading inventory must also be collected for the taskless-heading switch'
+);
+
 console.log('task document heading group visibility contract tests passed');

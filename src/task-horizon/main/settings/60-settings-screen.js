@@ -3489,6 +3489,12 @@
                             { style: `margin-bottom:10px;opacity:${SettingsStore.data.docH2SubgroupEnabled !== false ? 1 : 0.6};` }
                         )}
                         ${renderSingleSwitchSetting(
+                            __tmT("settings.showHeadingGroupsWithoutTasks"),
+                            __tmT("settings.whenEnabledShowOriginalHeadingGroupsWithoutTasks"),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.showTasklessDocHeadingGroups ? 'checked' : ''} ${SettingsStore.data.docH2SubgroupEnabled !== false ? '' : 'disabled'} onchange="updateShowTasklessDocHeadingGroups(this.checked)">`,
+                            { style: `margin-bottom:10px;opacity:${SettingsStore.data.docH2SubgroupEnabled !== false ? 1 : 0.6};` }
+                        )}
+                        ${renderSingleSwitchSetting(
                             __tmT("settings.addGroupByTaskNameToGroupingModes"),
                             __tmT("settings.whenEnabledAByTaskNameOptionAppearsIn"),
                             `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.groupByTaskName || SettingsStore.data.groupMode === 'task' ? 'checked' : ''} onchange="updateGroupByTaskName(this.checked)">`,

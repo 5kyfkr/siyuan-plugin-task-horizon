@@ -2987,6 +2987,19 @@
         }
     };
 
+    window.updateShowTasklessDocHeadingGroups = async function(enabled) {
+        SettingsStore.data.showTasklessDocHeadingGroups = !!enabled;
+        await SettingsStore.save();
+        try { __tmRecomputeTaskProjection({ reason: 'taskless-doc-heading-groups' }); } catch (e) {}
+        if (enabled) {
+            try { await __tmWarmKanbanDocHeadings(state.__tmLoadedDocIdsForTasks || []); } catch (e) {}
+        }
+        if (state.settingsModal) showSettings();
+        if (state.modal && document.body.contains(state.modal)) {
+            if (!__tmRerenderCurrentViewInPlace(state.modal)) render();
+        }
+    };
+
     window.updateGroupByTaskName = async function(enabled) {
         SettingsStore.data.groupByTaskName = !!enabled;
         if (enabled) {

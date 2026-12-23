@@ -1045,19 +1045,20 @@ async function firstCards(kind) {
             } else {
                 const first = await page.evaluate(paint, true);
                 const combo = mode === 'comboBoard';
-                assert.deepEqual(first.cards.map(id => Number(id.slice(-7))), combo ? [0, 30] : [0]);
+                assert.deepEqual(first.cards.map(id => Number(id.slice(-7))), [0],
+                    'archived documents must not contribute cards to standard document-group scopes');
                 await page.addScriptTag({ content: calendarFixture });
                 const r = await page.evaluate(verifyConsumers);
                 assert.deepEqual(r, {
                     ...(combo ? { restored: true, source: 3 } : { tabs: [0], archive: [1, 2], reopenedTabs: [0, 2] }),
-                    completed: combo ? [0, 1, 2] : [0, 2], homepage: [0, 1, 2],
+                    completed: combo ? [0] : [0, 2], homepage: [0, 1, 2],
                     search: [[1, true, false], [2, true, true]], calendar: [1, 2], openDates: [1], cache: [3, true],
-                    fromStore: true, fallbackCalendar: [1, 2], fallbackDocs: [3], reopened: combo ? [0, 1, 2] : [0, 2],
+                    fromStore: true, fallbackCalendar: [1, 2], fallbackDocs: [3], reopened: combo ? [0, 2] : [0, 2],
                     scheduleSearch: ['Archive 1-0', 'Archive 2-0'], schedules: ['Archive 1-0', 'Archive 2-0'],
                     afterReopen: [[1, false, false], [2, false, false]],
                 });
                 if (combo) assert.deepEqual(await page.evaluate(verifyHiddenDocumentRevisions), {
-                    fingerprinted: 20, unchanged: 0, stale: [19], visible: true, remaining: 0, identical: 0, columns: [4, 16],
+                    fingerprinted: 20, unchanged: 0, stale: [19], visible: true, remaining: 0, identical: 0, columns: [4, 0],
                 });
                 console.log(mobile ? 'mobile' : 'desktop', mode, 'archive and global scope passed');
             }

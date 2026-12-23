@@ -1327,7 +1327,12 @@
                     return String(bucket?.label || '').trim() === noHeadingLabel || String(bucket?.id || '').trim() === '__none__';
                 });
 
-                // 获取当前文档的原始标题列表（这个顺序是稳定的）
+                // 同清单/表格：标题列只由任务产生。开启“有任务的标题分组始终显示”时，
+                // 再保留任务索引中仍有、但被筛选或已完成显示开关暂时隐藏的标题分组。
+                // 文档里没有任何任务的原始标题不生成空列。
+                const alwaysVisibleDocHeadingTasks = __tmGetAlwaysVisibleTaskDocHeadingTasks(docId);
+
+                // 原始标题列表只用于给有任务的标题列排序，不再直接生成空列。
                 const headings = Array.isArray(state.kanbanDocHeadingsByDocId?.[docId]) ? state.kanbanDocHeadingsByDocId[docId] : [];
 
                 // 构建原始标题的顺序映射（用于稳定性，避免跳变）
@@ -1346,19 +1351,24 @@
                     if (!grouped.has(b.key)) grouped.set(b.key, { label: b.label, id: b.id, items: [] });
                     grouped.get(b.key).items.push(task);
                 });
+                alwaysVisibleDocHeadingTasks.forEach((task) => {
+                    const b = __tmGetDocHeadingBucket(task, noHeadingLabel);
+                    if (!b?.key || grouped.has(b.key)) return;
+                    grouped.set(b.key, { label: b.label, id: b.id, items: [] });
+                });
 
                 // 使用动态 buckets 获取正确的标题顺序（与表格视图一致）
-                const sortedDocTasks = docTasks.slice();
+                const sortedDocTasks = docTasks.concat(alwaysVisibleDocHeadingTasks);
                 const buckets = __tmBuildDocHeadingBuckets(sortedDocTasks, noHeadingLabel);
 
-                // 构建最终的列：有任务的按动态顺序，无任务的按原始标题顺序
+                // 构建最终的列：只保留有任务（或按设置始终显示）的标题分组
                 const cols0 = [];
                 const usedKeys = new Set();
 
-                // 第一批：有任务的标题（按动态 buckets 顺序）
+                // 第一批：有任务（或按设置保留）的标题（按动态 buckets 顺序）
                 buckets.forEach(b => {
                     const group = grouped.get(b.key);
-                    if (group?.items?.length > 0) {
+                    if (group) {
                         const bucketKey = String(b?.key || '').trim() || `label:${String(b?.label || '').trim() || noHeadingLabel}`;
                         cols0.push({
                             bucketKey,
@@ -1367,7 +1377,7 @@
                             color: pickDocColor(docId),
                             kind: 'heading',
                             docId,
-                            hasItems: true,
+                            hasItems: group.items.length > 0,
                             orderIdx: headingOrderMap.has(bucketKey) ? headingOrderMap.get(bucketKey) : (bucketKey === `label:${noHeadingLabel}` ? -1 : 9999),
                         });
                         usedKeys.add(b.key);
@@ -1390,26 +1400,7 @@
                     }
                 });
 
-                // 第三批：没有任务的原始标题（按原始文档顺序，显示但置灰）
-                headings.forEach(h => {
-                    const hid = String(h?.id || '').trim();
-                    if (!hid) return;
-                    const key = `id:${hid}`;
-                    if (!usedKeys.has(key) && !grouped.has(key)) {
-                        cols0.push({
-                            bucketKey: key,
-                            headingId: hid,
-                            name: String(h?.content || '').trim() || __tmT("homepage.untitledHeading"),
-                            color: pickDocColor(docId),
-                            kind: 'heading',
-                            docId,
-                            hasItems: false,
-                            orderIdx: headingOrderMap.get(key) ?? 999,
-                        });
-                    }
-                });
-
-                // 按文档中的标题顺序排序，空标题列也不改变已有标题的相对位置。
+                // 按文档中的标题顺序排序，被“始终显示”设置保留的标题列也按原始位置摆放。
                 cols0.sort((a, b) => {
                     const aIsNone = String(a?.name || '').trim() === noHeadingLabel;
                     const bIsNone = String(b?.name || '').trim() === noHeadingLabel;

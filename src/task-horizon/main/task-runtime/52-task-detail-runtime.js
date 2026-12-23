@@ -3454,12 +3454,24 @@
             const headingName = __tmNormalizeHeadingText(task?.h2 || task?.h2Name);
             const headingRawText = String(task?.h2 || task?.h2Name || '').trim();
             headingChip.innerHTML = __tmRenderHeadingLevelIconLabel(headingRawText || headingName || __tmT("common.none"), headingLevel, { size: 14 });
+            if (typeof headingChip.setAttribute === 'function'
+                && typeof headingChip.hasAttribute === 'function'
+                && headingChip.hasAttribute('data-tm-floating-tooltip-label')) {
+                headingChip.setAttribute('data-tm-floating-tooltip-label',
+                    __tmBuildTaskDetailHeadingLocationTooltipLabel(headingRawText || headingName));
+            }
         } else if (!showHeadingLocation && headingChip instanceof HTMLElement) {
             headingChip.remove();
         } else if (showHeadingLocation) {
             return false;
         }
         return true;
+    }
+
+    function __tmBuildTaskDetailHeadingLocationTooltipLabel(rawHeadingText) {
+        const headingText = String(rawHeadingText || '').trim();
+        const actionLabel = __tmT("calendar.clickToSwitchHeading");
+        return headingText ? `${headingText} · ${actionLabel}` : actionLabel;
     }
 
     function __tmApplyVisibleTaskDetailLocationOverride(taskId, location = {}) {
@@ -3691,24 +3703,29 @@
                 </section>
             `;
         }).join('');
-        const locationItems = [];
+        let docLocationHtml = '';
         if (docName) {
-            locationItems.push(isOtherBlock
+            docLocationHtml = isOtherBlock
                 ? `<span class="tm-checklist-meta-chip" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.sourceDocument")}">${__tmRenderLucideIcon('file-text')} ${esc(docName)}</span>`
-                : `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="location-doc"${detailTip(__tmT("task.clickToSwitchDocument"), { ariaLabel: false })}>${__tmRenderLucideIcon('file-text')} ${esc(docName)}</button>`);
+                : `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="location-doc"${detailTip(__tmT("task.clickToSwitchDocument"), { ariaLabel: false })}>${__tmRenderLucideIcon('file-text')} ${esc(docName)}</button>`;
         }
+        let headingLocationHtml = '';
         if (showHeadingLocation) {
             const headingLevel = String(task?.headingLevel || SettingsStore?.data?.taskHeadingLevel || 'h2').trim() || 'h2';
             const headingRawText = String(task?.h2 || task?.h2Name || '').trim();
             const headingLabelHtml = (text) => __tmRenderHeadingLevelIconLabel(text, headingLevel, { size: 14 });
-            locationItems.push(isOtherBlock
+            headingLocationHtml = isOtherBlock
                 ? `<span class="tm-checklist-meta-chip" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.sourceLocation")}">${headingLabelHtml(headingRawText || headingName || task?.otherBlockTypeLabel || __tmT("common.none"))}</span>`
-                : `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="location-heading"${detailTip(__tmT("calendar.clickToSwitchHeading"), { ariaLabel: false })}>${headingLabelHtml(headingRawText || headingName || __tmT("common.none"))}</button>`);
+                : `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="location-heading"${detailTip(__tmBuildTaskDetailHeadingLocationTooltipLabel(headingRawText || headingName), { ariaLabel: false })}>${headingLabelHtml(headingRawText || headingName || __tmT("common.none"))}</button>`;
         }
-        locationItems.push(`<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="jump"${detailTip(__tmT("task.goToTask"), { ariaLabel: false })}>${__tmT("task.go", { value1: __tmRenderLucideIcon('map-pin') })}</button>`);
+        const jumpLocationHtml = `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="jump"${detailTip(__tmT("task.goToTask"), { ariaLabel: false })}>${__tmT("task.go", { value1: __tmRenderLucideIcon('map-pin') })}</button>`;
         const locationHtml = `
                 <div class="tm-task-detail-location">
-                    ${locationItems.join('')}
+                    <div class="tm-task-detail-location-docline">
+                        ${docLocationHtml}
+                        ${jumpLocationHtml}
+                    </div>
+                    ${headingLocationHtml}
                 </div>
             `;
         const headerActionsHtml = `

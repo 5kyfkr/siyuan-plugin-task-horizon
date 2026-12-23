@@ -41,7 +41,7 @@ renderer = renderer.replace(decoration, `const renderCard = (task, sub, childRoo
 const code = [read('32-runtime-state-and-events.js'), read('33-task-boundary-facades.js'), read('34-task-projection-engine.js'), read('21-view-render-state.js'), read('render/40-render-list-context-helpers.js'),
     section(read('render/45-render-shell-controls-and-resize.js'), 'function __tmBuildGroupModeMenuOptions()', 'function __tmBuildKanbanModeMenuOptions()'),
     section(read('10-stores-rules-and-cache.js'), 'function __tmNormalizeCompletedTasksGroupBy(', 'function __tmGetTaskSnapshotRuleForView('),
-    section(runtime, 'function __tmGetDocHeadingBucket(', 'function __tmTaskHasResolvedHeading('),
+    section(runtime, 'function __tmGetDocHeadingBucket(', 'function __tmBuildDocHeadingBuckets('),
     section(runtime, 'function __tmBuildDocHeadingBuckets(', 'let __tmKanbanColsHtmlCache'),
     section(read('40-render-runtime.js'), 'function __tmBuildHeadingGroupContextMenuAttrs(', 'async function __tmReadHeadingGroupBlock('),
     section(read('10-stores-rules-and-cache.js'), 'function __tmIsLikelyBlockId(', 'function __tmExtractDocIdsFromTx('),
@@ -148,6 +148,7 @@ async function setup(page) {
             __tmRenderBadgeIcon: () => '',
             __tmRenderDocIcon: () => '',
             __tmRenderHeadingLevelIconLabel: () => '',
+            __tmRenderHeadingLevelInlineIcon: () => '',
             __tmIsOtherBlockTabId: () => false,
             __tmIsViewDomCommitBlocked: () => false,
             esc: (value) => String(value ?? ''),
@@ -217,6 +218,7 @@ async function setup(page) {
         'optimistic top-level removal retains its source column for counts and keyed refresh',
         'completed grouping stays independent of main grouping and preserves document headings',
         'last task leaving a dynamic column or group removes its shell without manual refresh',
+        'single-document heading kanban drops taskless headings and honors persistent task headings',
         'horizontal scroll loads a deferred column after a field write commits',
     ]);
     async function run(name, check, mobile = false) {
@@ -1057,6 +1059,59 @@ async function setup(page) {
             assert.deepEqual(result, { initial: { done: 'false', status: 'todo' },
                 completed: { done: 'true', status: 'done' }, restored: { done: 'false', status: 'todo' },
                 cacheInvalidated: true, sameFiltered: true, childCount: 1 });
+        });
+        await run('single-document heading kanban drops taskless headings and honors persistent task headings', async (page) => {
+            const result = await page.evaluate(() => {
+                boardMode = 'heading';
+                state.activeDocId = 'doc';
+                state.groupByDocName = true;
+                state.groupByTime = false;
+                state.groupByTaskName = false;
+                state.quadrantEnabled = false;
+                SettingsStore.data.docH2SubgroupEnabled = true;
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = false;
+                SettingsStore.data.showTasklessDocHeadingGroups = false;
+                state.kanbanDocHeadingsByDocId = {
+                    doc: [
+                        { id: 'h-active', content: '有任务', rank: 0 },
+                        { id: 'h-empty', content: '零任务标题', rank: 1 },
+                        { id: 'h-hidden', content: '仅隐藏任务', rank: 2 },
+                    ],
+                };
+                setModel([
+                    { id: 'active', h2Id: 'h-active', h2: '有任务', h2Rank: 0 },
+                    { id: 'hidden', done: true, h2Id: 'h-hidden', h2: '仅隐藏任务', h2Rank: 2 },
+                ]);
+                // Model “hide completed tasks” leaving a heading with no currently visible card.
+                state.filteredTasks = state.filteredTasks.filter((task) => !task.done);
+                state.taskDocHeadingGroupTasks = Object.values(state.flatTasks);
+                const columnKeys = () => Array.from(state.modal.querySelectorAll('.tm-kanban-col'), (el) => el.dataset.colKey);
+                mount();
+                const withoutSetting = columnKeys();
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = true;
+                mount();
+                const withSetting = columnKeys();
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = false;
+                SettingsStore.data.showTasklessDocHeadingGroups = true;
+                mount();
+                const withTasklessSetting = columnKeys();
+                const cards = Array.from(state.modal.querySelectorAll('.tm-kanban-card'), (el) => el.dataset.id);
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = true;
+                mount();
+                const withBothSettings = columnKeys();
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = false;
+                SettingsStore.data.showTasklessDocHeadingGroups = false;
+                return { withoutSetting, withSetting, withTasklessSetting, withBothSettings, cards };
+            });
+            assert.deepEqual(result.withoutSetting, ['heading:doc:h-active'],
+                'single-document heading kanban must not create columns for headings without tasks');
+            assert.deepEqual(result.withSetting, ['heading:doc:h-active', 'heading:doc:h-hidden'],
+                'the persistent heading setting keeps headings that still own hidden tasks, never taskless headings');
+            assert.deepEqual(result.withTasklessSetting, ['heading:doc:h-active', 'heading:doc:h-empty'],
+                'the new setting adds headings with no tasks without reviving headings whose tasks are only hidden');
+            assert.deepEqual(result.withBothSettings, ['heading:doc:h-active', 'heading:doc:h-empty', 'heading:doc:h-hidden'],
+                'both settings compose by heading document order');
+            assert.deepEqual(result.cards, ['active']);
         });
         for (const initialDone of [false, true]) {
             await run(`column refresh uses pending completion instead of the stale flat mirror (${initialDone})`, async (page) => {

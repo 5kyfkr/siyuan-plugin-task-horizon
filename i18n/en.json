@@ -4373,6 +4373,8 @@
   "settings.subGroupsByTheTaskHeadingLevelSettingH1": "Sub-groups by the “task heading level” setting (H1–H6); used in the Timeline, Table, document stream, and calendar sidebar.",
   "settings.alwaysShowHeadingGroupsThatContainTasks": "Always show heading groups that contain tasks",
   "settings.whenEnabledAndGroupingByDocumentAHeadingGroup": "When enabled and grouping by document, a heading group row is always kept whenever the heading at the current “task heading level” contains tasks, regardless of completion status or the “Show completed tasks” toggle.",
+  "settings.showHeadingGroupsWithoutTasks": "Show heading groups without tasks",
+  "settings.whenEnabledShowOriginalHeadingGroupsWithoutTasks": "When enabled and grouping by document, original headings at the current “task heading level” that contain no tasks are shown too. On a heading Kanban they appear as empty columns where tasks can be created or dropped. This is independent of “Always show heading groups that contain tasks”.",
   "settings.addGroupByTaskNameToGroupingModes": "Add “group by task name” to grouping modes",
   "settings.whenEnabledAByTaskNameOptionAppearsIn": "When enabled, a “By task name” option appears in the top “Group” dropdown, grouping identical task contents together.",
   "settings.keepPinnedTasksInsideGroups": "Keep pinned tasks inside groups",
