@@ -1460,38 +1460,6 @@ module.exports = class TaskHorizonPlugin extends Plugin {
         return detail;
     }
 
-    async reconcileSyncedRecurringTransitions() {
-        if (this._recurringSyncFlight) return this._recurringSyncFlight;
-        const reconcile = this.kernel?.rpc?.call?.taskHorizonReconcileRecurringTransitions;
-        if (typeof reconcile !== "function") return;
-        const flight = (async () => {
-            let lastError = null;
-            let previousDelayMs = 0;
-            for (const delayMs of [0, 700, 2200]) {
-                if (delayMs > previousDelayMs) {
-                    await new Promise(resolve => setTimeout(resolve, delayMs - previousDelayMs));
-                    previousDelayMs = delayMs;
-                }
-                try {
-                    const result = await reconcile();
-                    if (result?.ok === false) throw new Error(result.error?.message || "Recurring transition read failed");
-                    const taskIDs = Array.isArray(result?.data?.taskIDs) ? result.data.taskIDs : [];
-                    if (!taskIDs.length) continue;
-                    await this.requestSyncedDataReload("sync-merge-result", { suppressStorageWrites: true });
-                    for (const taskId of taskIDs) {
-                        await globalThis.__tomatoReminder?.taskContextChanged?.(taskId, { reason: "task-context-updated" });
-                    }
-                    return;
-                } catch (error) {
-                    lastError = error;
-                }
-            }
-            if (lastError) console.warn("[task-horizon] recurring sync reconciliation failed", lastError);
-        })().catch(error => console.warn("[task-horizon] recurring sync reconciliation failed", error));
-        this._recurringSyncFlight = flight;
-        try { await flight; } finally { this._recurringSyncFlight = null; }
-    }
-
     registerSiyuanSyncStatusListeners() {
         if (this._taskSiyuanSyncHandlers || !this.eventBus?.on) return;
         this.publishSiyuanSyncStatus("synced");
@@ -1501,9 +1469,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
             },
             "sync-end": () => {
                 this.publishSiyuanSyncStatus("synced");
-                // Completion also fires for upload-only/no-change syncs.
-                // Documents use syncMergeResult; plugin files use onDataChanged.
-                void this.reconcileSyncedRecurringTransitions();
+                void this.retryReminderDeletionsAfterSync(false);
             },
             "sync-fail": () => {
                 this.publishSiyuanSyncStatus("failed");
@@ -1512,6 +1478,15 @@ module.exports = class TaskHorizonPlugin extends Plugin {
         Object.entries(this._taskSiyuanSyncHandlers).forEach(([eventName, handler]) => {
             try { this.eventBus.on(eventName, handler); } catch (e) {}
         });
+    }
+
+    async retryReminderDeletionsAfterSync(storageChanged) {
+        try {
+            const result = await this.kernel?.rpc?.call?.taskHorizonRetryReminderDeletions?.({ storageChanged });
+            if (result?.ok === false) console.warn("[task-horizon] reminder deletion retry failed", result.error);
+        } catch (error) {
+            console.warn("[task-horizon] reminder deletion retry failed", error);
+        }
     }
 
     unregisterSiyuanSyncStatusListeners() {
@@ -1613,14 +1588,12 @@ module.exports = class TaskHorizonPlugin extends Plugin {
             });
         }
         if (normalizedReason === 'sync') {
+            void this.retryReminderDeletionsAfterSync(true);
             // Cloud plugin-storage sync needs the same read-only hydration as
             // overwrite and document sync; otherwise refresh persists caches again.
-            const refreshed = await this.requestSyncedDataReload('sync', {
+            return await this.requestSyncedDataReload('sync', {
                 delayMs: SYNCED_DATA_RELOAD_DEBOUNCE_MS,
             });
-            // Transition journals can arrive after the document sync-end event.
-            void this.reconcileSyncedRecurringTransitions();
-            return refreshed;
         }
         return await this.requestSyncedDataReload("siyuan-data-changed", {
             delayMs: SYNCED_DATA_RELOAD_DEBOUNCE_MS,
@@ -1853,7 +1826,7 @@ module.exports = class TaskHorizonPlugin extends Plugin {
             register("get_task_view_context", __tmT("plugin.readTaskViewContext"), __tmT("plugin.registerATaskScopeForTheActiveTabReturns"), {
                 type: "object",
                 properties: {
-                    scope: { type: "string", enum: ["current_view", "focused_document"] },
+                    scope: { type: "string", enum: ["current_view", "focused_document", "all_configured"] },
                     documentID: { type: "string" },
                 },
                 additionalProperties: false,
@@ -1867,33 +1840,37 @@ module.exports = class TaskHorizonPlugin extends Plugin {
                     const explicitDocumentID = String(args.documentID || args.documentId || "").trim();
                     const activeScope = this.resolveActiveAgentTaskScope();
                     const requestedScope = explicitScope || (explicitDocumentID ? "focused_document" : activeScope.scope);
-                    if (requestedScope === "focused_document") {
+                    if (requestedScope === "all_configured" && explicitDocumentID) throw new Error(__tmT("plugin.unableToDetermineTheCurrentSiyuanDocument"));
+                    if (requestedScope === "focused_document" || requestedScope === "all_configured") {
+                        const globalScope = requestedScope === "all_configured";
                         const documentID = explicitDocumentID || (activeScope.scope === "focused_document" ? activeScope.documentID : "");
-                        if (!/^[0-9]{14}-[A-Za-z0-9]+$/.test(documentID)) throw new Error(__tmT("plugin.unableToDetermineTheCurrentSiyuanDocument"));
+                        if (!globalScope && !/^[0-9]{14}-[A-Za-z0-9]+$/.test(documentID)) throw new Error(__tmT("plugin.unableToDetermineTheCurrentSiyuanDocument"));
                         if (typeof taskBridge?.getDocumentTaskReadScope !== "function") throw new Error(__tmT("plugin.documentTaskScopeServiceIsNotReady"));
-                        const documentScope = await taskBridge.getDocumentTaskReadScope([documentID]);
+                        const documentIDs = globalScope ? await taskBridge.getConfiguredDocIds({ completeScope: true }) : [documentID];
+                        if (!Array.isArray(documentIDs)) throw new Error(__tmT("plugin.documentTaskScopeServiceIsNotReady"));
+                        const documentScope = await taskBridge.getDocumentTaskReadScope(documentIDs, { forceFresh: true });
                         const registeredDocument = await registerScope({
-                            scopeID: String(documentScope?.scopeID || `documents:${documentID}`).trim(),
-                            scopeMode: "documents",
+                            scopeID: globalScope ? "all_configured" : `documents:${documentID}`,
+                            scopeMode: documentIDs.length ? "documents" : "tasks",
                             taskIDs: [],
-                            documentIDs: [documentID],
+                            documentIDs,
                             taskValues: Array.isArray(documentScope?.taskValues) ? documentScope.taskValues : [],
                             virtualTasks: Array.isArray(documentScope?.virtualTasks) ? documentScope.virtualTasks : [],
                         });
                         if (!registeredDocument || registeredDocument.ok !== true) throw new Error(String(registeredDocument?.error?.message || __tmT("plugin.failedToRegisterTheDocumentTaskScope")));
                         return { result: JSON.stringify({
-                            source: (explicitScope || explicitDocumentID) ? "focused_document" : activeScope.source,
+                            source: (explicitScope || explicitDocumentID) ? requestedScope : activeScope.source,
                             scopeToken: registeredDocument.data?.scopeToken,
                             viewScopeToken: registeredDocument.data?.scopeToken,
                             containerScopeToken: registeredDocument.data?.scopeToken,
                             scopeID: registeredDocument.data?.scopeID,
                             expiresAt: registeredDocument.data?.expiresAt,
-                            documentID,
+                            documentID: globalScope ? undefined : documentID,
                             visibleTaskCount: registeredDocument.data?.taskCount,
                             realTaskCount: registeredDocument.data?.realTaskCount,
                             virtualTaskCount: registeredDocument.data?.virtualTaskCount,
                             containerTaskCount: registeredDocument.data?.taskCount,
-                            documentCount: 1,
+                            documentCount: documentIDs.length,
                         }) };
                     }
                     if (requestedScope !== "current_view") throw new Error(__tmT("plugin.theActiveTabIsNotTheTaskManagerOr"));

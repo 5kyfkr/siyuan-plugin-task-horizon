@@ -88,6 +88,44 @@ context.globalThis = context;
 vm.createContext(context);
 vm.runInContext("function __tmBuildDocTabCustomGroupActiveId(id) { return `__tm_doc_tab_group__:${encodeURIComponent(String(id || ''))}`; } function __tmNormalizeWhiteboardSequenceScope(scope) { return String(scope || '').toLowerCase() === 'tabgroup' ? 'tabGroup' : (String(scope || '').toLowerCase() === 'global' ? 'global' : 'document'); }", context);
 vm.runInContext(runtimeSource, context, { filename: '35-custom-board-runtime.js' });
+
+{
+    const settings = context.SettingsStore.data;
+    const card = { docId: 'doc', parentTaskId: 'root', content: 'original' };
+    const group = { links: [], placedTaskIds: {}, detachedChildren: {} };
+    context.WhiteboardStore = { loaded: false, data: { cards: { child: card }, links: [] } };
+    const signature = () => vm.runInContext('__tmBuildCustomBoardProjectionCacheSignature({ boards: [] })', context);
+    const disabled = signature();
+    card.parentTaskId = 'other';
+    assert.ok(disabled && disabled === signature(), 'disabled sequences ignore whiteboard data');
+    Object.assign(settings, { whiteboardSequenceMode: true, whiteboardLinks: [], whiteboardPlacedTaskIds: {},
+        whiteboardDetachedChildren: {}, whiteboardGlobalBoardsByGroup: { group } });
+    let previous = disabled;
+    const changed = () => {
+        const next = signature();
+        assert.ok(next && next !== previous, 'each sequence input must invalidate the projection in place');
+        previous = next;
+    };
+    changed();
+    card.content = 'edited';
+    group.drawings = [{ points: [1, 2] }];
+    assert.equal(signature(), previous, 'drawing data and card titles are not sequence inputs');
+    card.parentTaskId = 'root'; changed();
+    card.docId = 'new-doc'; changed();
+    settings.whiteboardLinks.push({ from: 'root', to: 'child' }); changed();
+    context.WhiteboardStore.loaded = true; changed();
+    context.WhiteboardStore.data.links.push({ from: 'a', to: 'b' }); changed();
+    settings.whiteboardPlacedTaskIds.root = true; changed();
+    settings.whiteboardDetachedChildren.child = { detached: true }; changed();
+    settings.whiteboardSequenceScope = 'global'; changed();
+    group.links.push({ from: 'child', to: 'other' }); changed();
+    group.placedTaskIds.child = true; changed();
+    group.detachedChildren.child = { detached: true }; changed();
+    for (const key of ['whiteboardSequenceMode', 'whiteboardLinks', 'whiteboardPlacedTaskIds', 'whiteboardDetachedChildren',
+        'whiteboardGlobalBoardsByGroup', 'whiteboardSequenceScope']) delete settings[key];
+    delete context.WhiteboardStore;
+}
+
 const migrationStart = storeSource.indexOf('    function __tmNormalizeCustomBoardGroupMode(');
 const migrationEnd = storeSource.indexOf('    // 设置存储', migrationStart);
 assert.ok(migrationStart >= 0 && migrationEnd > migrationStart, 'missing custom-board settings migration');
@@ -393,12 +431,12 @@ context.SettingsStore.data.customBoardSets = [];
         'the upgrade prompt must appear only when a limited user clicks create');
     assert.match(runtimeSource, /function __tmGetAccessibleCustomBoardSets[\s\S]*sets\.slice\(0, 1\)/,
         'free and expired licenses must expose only the first board set');
-    assert.match(loaderSource, /const filterRulesPromise = __tmEnsureFilterRulesLoaded\(\)[\s\S]*const docTabOrderGroupIds = customBoardMode[\s\S]*const docTabOrderEntriesPromise = customBoardMode[\s\S]*__tmResolveCurrentGroupAllDocEntries[\s\S]*Promise\.all\(\[[\s\S]*filterRulesPromise,[\s\S]*docTabOrderEntriesPromise,[\s\S]*state\.__tmDocTabOrderByGroup = docTabOrderByGroup/,
+    assert.match(loaderSource, /const filterRulesPromise = __tmEnsureFilterRulesLoaded\(\)[\s\S]*const docTabOrderGroupIds = customBoardMode[\s\S]*const loadDocTabOrderEntries = \(\) => customBoardMode[\s\S]*__tmResolveCurrentGroupAllDocEntries[\s\S]*Promise\.all\(\[[\s\S]*filterRulesPromise,[\s\S]*loadDocTabOrderEntries\(\),[\s\S]*state\.__tmDocTabOrderByGroup = docTabOrderByGroup/,
         'custom-board loading must resolve filter rules and every relevant document-group tab order concurrently');
     assert.match(loaderSource, /const countMetaPromise = ensureTaskCountMapForCacheRestore\(\)[\s\S]*Promise\.all\(\[\s*countMetaPromise,[\s\S]*snapshotService\?\.load/,
         'snapshot loading must run concurrently with task-count retrieval');
-    assert.match(loaderSource, /taskCountMapPromise: countMetaPromise/,
-        'task-index restoration must run concurrently with task-count retrieval');
+    assert.match(loaderSource, /taskCountMapPromise: loadIndexOnDemand \? taskCountMapLoadPromise : ensureTaskCountMapForCacheRestore\(\)/,
+        'verified index reads reuse an earlier count or the freshness aggregate; ordinary restores must still request counts');
     assert.match(storeSource, /taskCountMapPromise[\s\S]*Promise\.all\(\[storePromise, countPromise\]\)/, 'task-index storage and count reads must be parallel');
     assert.match(runtimeSource, /function __tmBuildCustomBoardProjectionShell[\s\S]*tasks: \[\][\s\S]*__tmBuildCustomBoardProjectionShell/,
         'combination boards must render their column shell from saved board settings before tasks arrive');
@@ -470,8 +508,8 @@ context.SettingsStore.data.customBoardSets = [];
         'the feature comparison must list one board set for free and multiple for full feature access');
     assert.match(renderRuntimeSource, /tm-homepage-entry-btn[\s\S]*?__tmRenderCustomBoardSetTopbar\(\)/,
         'the combination-board set selector must sit immediately to the right of the homepage button');
-    assert.match(renderRuntimeSource, /\$\{!comboBoardMode \? `\s*<div class="tm-rule-selector">\s*<span class="tm-rule-label[^]*?task\.tasks2/,
-        'combination boards must omit document, rule and task-count controls while retaining grouping');
+    assert.match(renderRuntimeSource, /function __tmRenderRuleAndGroupSelectors[^]*?task\.tasks2[^]*?\$\{!comboBoardMode \? __tmRenderRuleAndGroupSelectors\(/,
+        'combination boards must omit the regular rule, task-count and grouping controls');
     assert.match(appearanceSource, /tm-settings-topbar-controls[\s\S]*?settings\.viewSwitcherStyle[\s\S]*?bc-tabs-list tm-settings-choice-group[\s\S]*?updateViewSwitcherStyle\('text'\)/,
         'view-switcher style must be exposed as a flat appearance topbar-control row');
     assert.doesNotMatch(appearanceSource, /settings\.topBarControlStyle/,
@@ -500,9 +538,9 @@ context.SettingsStore.data.customBoardSets = [];
         'each sub-board must apply its own grouping mode inside its lane');
     assert.match(kanbanRenderSource, /const visibleTabDocs = typeof __tmGetVisibleDocTabsForCurrentGroup === 'function'[\s\S]*?__tmGetVisibleDocTabsForCurrentGroup\(\)[\s\S]*?__tmSortDocEntriesForTabs\(state\.taskTree \|\| \[\], currentGroupId\)[\s\S]*?const docRank = new Map/,
         'document groups must derive their primary order from the final visible document-tab order');
-    assert.match(kanbanRenderSource, /const currentGroupDocTabOrder = state\.__tmDocTabOrderByGroup\?\.\[currentGroupId\][\s\S]*?const orderedVisibleFromGroup[\s\S]*?\.\.\.pinnedIds,[\s\S]*?\.\.\.orderedVisibleFromGroup,[\s\S]*?\.\.\.visibleTabDocIds/,
+    assert.match(kanbanRenderSource, /const currentGroupDocTabOrder = __tmGetKanbanDocTabOrderForGroup\(currentGroupId, currentGroupId\)[\s\S]*?const orderedVisibleFromGroup[\s\S]*?\.\.\.pinnedIds,[\s\S]*?\.\.\.orderedVisibleFromGroup,[\s\S]*?\.\.\.visibleTabDocIds/,
         'current-group tab order and visible pinned tabs must lead the remaining tab order');
-    assert.match(kanbanRenderSource, /getCustomBoardDocTabOrderIds = \(board\)[\s\S]*scope\.mode === 'groups'[\s\S]*createCustomBoardDocGroupComparator[\s\S]*compareBoardDocGroupOrder\(a\.key, b\.key\)/,
+    assert.match(kanbanRenderSource, /function __tmGetCustomBoardDocTabOrderIds\(board,[\s\S]*scope\.mode === 'groups'[\s\S]*__tmCreateCustomBoardDocGroupComparator[\s\S]*compareBoardDocGroupOrder\(a\.key, b\.key\)/,
         'each document-grouped sub-board must rank documents from its own scope group tab order');
     assert.match(kanbanRenderSource, /const compareDocGroupOrder[\s\S]*?docRank\.get\(aKey\)[\s\S]*?docOrderById\.get\(aKey\)/,
         'documents outside the current tab scope must fall back to the stable document-registry order');
@@ -726,6 +764,33 @@ context.SettingsStore.data.customBoardSets = [];
     assert.equal(scopeFilters, 3, 'different document order and later passes do not reuse the previous result');
     assert.equal(unrelatedCompletionChecks, 3, 'reordered scopes must each recheck completion');
 
+    // Two default columns share the order of both sibling lists. An explicit sort
+    // between them must not mutate that order, even if the sorter sorts in place.
+    const originalSort = context.RuleManager.applyRuleSort;
+    const originalPinnedSort = context.__tmSortPinnedTasksFirst;
+    const originalRules = context.state.filterRules;
+    const originalBoards = context.SettingsStore.data.customBoardSets[0].boards;
+    const originalScopes = context.state.__tmCustomBoardSourceDocIdsByBoard;
+    let defaultSorts = 0;
+    context.__tmSortPinnedTasksFirst = tasks => { defaultSorts++; return tasks; };
+    context.RuleManager.applyRuleSort = tasks => tasks.reverse();
+    context.state.filterRules = [{ id: 'reverse', conditions: [], sort: [{ field: 'content' }] }];
+    context.SettingsStore.data.customBoardSets[0].boards = ['left', 'middle', 'right'].map(id => ({
+        ...originalBoards[0], id, ruleId: id === 'middle' ? 'reverse' : '',
+    }));
+    context.state.__tmCustomBoardSourceDocIdsByBoard = { left: ['doc-a1'], middle: ['doc-a1'], right: ['doc-a1'] };
+    const ordered = vm.runInContext('__tmBuildCustomBoardProjection()', context);
+    const expected = ['root-task', 'matching-child', 'sibling-task', 'sibling-child', 'unrelated'];
+    assert.deepEqual(Array.from(ordered, col => Array.from(col.tasks, task => task.id)),
+        [expected, ['unrelated', 'root-task', 'sibling-task', 'sibling-child', 'matching-child'], expected]);
+    assert.notEqual(ordered[0].tasks, ordered[2].tasks);
+    assert.equal(defaultSorts, 2, 'sort each default sibling list once per scope');
+    context.RuleManager.applyRuleSort = originalSort;
+    context.__tmSortPinnedTasksFirst = originalPinnedSort;
+    context.state.filterRules = originalRules;
+    context.SettingsStore.data.customBoardSets[0].boards = originalBoards;
+    context.state.__tmCustomBoardSourceDocIdsByBoard = originalScopes;
+
     const currentBoards = context.SettingsStore.data.customBoardSets[0].boards;
     currentBoards.push({ ...currentBoards[0], id: 'done', ruleId: 'rule-done' });
     context.state.__tmCustomBoardSourceDocIdsByBoard.done = ['doc-a1', 'doc-b'];
@@ -866,8 +931,81 @@ context.SettingsStore.data.customBoardSets = [];
     assert.equal(vm.runInContext('__tmTryRestoreCachedCustomBoardProjection()', context), false,
         'rule edits must invalidate a cached board-set projection');
 
+    // Force one chunk per idle turn so writes and sync can race a single long document.
+    const frames = [], idle = [], batches = [];
+    let clock = 0, syncEpoch = 0, mirror = 0;
+    context.performance = { now: () => clock += 7 };
+    context.__tmScheduleAfterNextPaint = fn => frames.push(fn);
+    context.__tmScheduleIdleTask = fn => idle.push(fn);
+    context.__tmCaptureLoadSync = () => {
+        const start = syncEpoch;
+        return { overlapped: () => syncEpoch !== start };
+    };
+    context.__tmTaskStore.mirrorRevision = () => mirror;
+    context.__tmBuildTaskProjectionDataSignature = rows => {
+        batches.push(rows.length);
+        return JSON.stringify(rows.map(t => [t.id, t.content]));
+    };
+    const archive = Array.from({ length: 520 }, (_, i) => ({ id: 'row-' + i, root_id: 'doc-a1', content: 'old' }));
+    context.state.flatTasks = Object.fromEntries(archive.map(t => [t.id, t]));
+    context.state.taskTree = [{ id: 'doc-a1', tasks: archive }];
+    context.state.__tmLoadedDocIdsForTasks = ['doc-a1'];
+    const cache = vm.runInContext('__tmCustomBoardProjectionCache', context);
+    const cached = () => cache.get('set-projection');
+    const restore = () => vm.runInContext('__tmTryRestoreCachedCustomBoardProjection()', context);
+    const begin = () => {
+        cache.clear();
+        batches.length = 0;
+        assert.equal(remember(), 0);
+        assert.equal(batches.length, 0);
+        assert.equal(idle.length, 0);
+        frames.shift()();
+        assert.equal(batches.length, 0, 'paint callback only schedules idle work');
+    };
+    begin();
+    assert.equal(restore(), true, 'unchanged, loaded scope can reuse the live read token');
+    assert.equal(batches.length, 0, 'restoring a pending entry does not force a synchronous scan');
+    idle.shift()();
+    assert.equal(batches.length, 1);
+    assert.equal(cached().docFingerprints['doc-a1'], undefined, 'no partial hash is visible');
+    archive[0].content = 'edited';
+    taskStoreDocRevisions.set('doc-a1', ++taskStoreGlobalRevision);
+    assert.equal(restore(), false, 'a write invalidates the pending read');
+    idle.shift()();
+    assert.equal(cached(), undefined);
+    assert.equal(batches.length, 1);
+    begin();
+    syncEpoch++;
+    idle.shift()();
+    assert.equal(batches.length, 0, 'a sync spanning the paint cancels hashing');
+    assert.equal(cached(), undefined);
+    begin();
+    mirror++;
+    assert.equal(restore(), false, 'local-only mirror changes invalidate pending work');
+    idle.shift()();
+    assert.equal(cached(), undefined);
+    begin();
+    context.state.__tmLoadedDocIdsForTasks = ['other'];
+    assert.equal(restore(), false, 'a different loaded scope is not verified by this pending token');
+    context.state.__tmLoadedDocIdsForTasks = ['doc-a1'];
+    remember();
+    idle.shift()();
+    assert.equal(batches.length, 0, 'superseded work cannot write to a replacement cache entry');
+    frames.shift()();
+    while (idle.length) idle.shift()();
+    assert.ok(batches.length > 1 && Math.max(...batches) <= 32);
+    assert.ok(cached().docFingerprints['doc-a1']);
+    const changed = () => Array.from(context.__tmGetChangedCachedCustomBoardDocIds(cached()));
+    context.state.flatTasks = Object.fromEntries(archive.slice().reverse().map(t => [t.id, t]));
+    taskStoreDocRevisions.set('doc-a1', ++taskStoreGlobalRevision);
+    assert.deepEqual(changed(), [], 'chunked signatures are independent of flat-map enumeration order');
+    archive.at(-1).content = 'edited again';
+    assert.deepEqual(changed(), ['doc-a1']);
+
     const loaderScopes = loaderSource.slice(loaderSource.indexOf('let allDocIds = []'), loaderSource.indexOf('const editorOrderSnapshots'));
-    assert.match(loaderScopes, /if \(customBoardMode\)[\s\S]*?await customBoardScopesPromise[\s\S]*?state\.__tmCustomBoardSourceDocIdsByBoard = resolvedScopes\.boardDocIds/,
+    assert.match(loaderSource, /const commitBoardScope = \(scope\) => \{\s*state\.__tmCustomBoardSourceDocIdsByBoard = scope\.boardDocIds;\s*state\.__tmCustomBoardSequenceScopesByBoard = scope\.boardSequenceScopes;/,
+        'publish column membership and sequence maps together');
+    assert.match(loaderScopes, /if \(customBoardMode\)[\s\S]*?await customBoardScopesPromise[\s\S]*?commitBoardScope\(scopeResult\.result\);\s*allDocIds = scopeResult\.result\.docIds;/,
         'custom-board loads must consume the concurrently resolved selected-set scope before querying');
     const projectionContext = projectionSource.slice(
         projectionSource.indexOf('function __tmBuildTaskProjectionContext('),
@@ -888,24 +1026,28 @@ context.SettingsStore.data.customBoardSets = [];
         'a transient all-empty combination-board load must not cache an empty projection');
     assert.match(runtimeSource, /for \(let offset = 0; offset < refreshDocIds\.length; offset \+= 12\)/,
         'stale combination-board caches must refresh large change sets in bounded batches');
-    assert.match(viewSwitchSource, /normalProjectionRestored = __tmTryRestoreCustomBoardReturnScope\(\)/,
+    assert.match(viewSwitchSource, /restoreResult = __tmTryRestoreCustomBoardReturnScope\(\)[\s\S]*?if \(!restoreResult\.restored\)\s*\{[\s\S]*?__tmRegularViewSwitchLoad = \{ openToken, started: false, missingDocs: restoreResult\.missingDocs \}/,
         'leaving a combination board must reuse the captured normal-view document scope when valid');
     assert.match(kanbanRenderSource, /const kanbanRenderMode = isCustomBoard \? 'comboBoard' : 'kanban'[\s\S]*?__tmStartProgressiveViewRender\(kanbanRenderMode\)/,
         'combination boards must reuse the existing view-window scheduler for bounded first paint');
     assert.match(kanbanRenderSource, /const reusable = columnPatch\?\.reuseEnabled[\s\S]*?data-tm-kanban-reuse/,
         'combination-board partial refreshes must reuse unchanged live cards');
-    assert.match(viewSwitchSource, /state\.viewMode = next;[\s\S]*?customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection\(\) === true;[\s\S]*?if \(!customBoardProjectionRestored\)\s*\{[\s\S]*?__tmBuildCustomBoardProjectionShell\(\)/,
+    assert.match(viewSwitchSource, /state\.viewMode = next;[\s\S]*?customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection\(null\) === true;[\s\S]*?if \(!customBoardProjectionRestored\)\s*\{[\s\S]*?__tmBuildCustomBoardProjectionShell\(\)/,
         'combination-board projections must restore synchronously before the target view is rendered');
-    assert.match(viewSwitchSource, /const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'/,
+    assert.match(viewSwitchSource, /const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| \(regularLoad && !regularLoad\.started\)\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'/,
         're-entering a cached combination board must not call the general document loader');
     assert.match(runtimeSource,
-        /async function __tmReloadCustomBoardTasks\(\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-change'[\s\S]*?retryEmptyDocScope: true/,
+        /async function __tmReloadCustomBoardTasks\(\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-change'[\s\S]*?boardSnapshotFirstPaint: mobile[\s\S]*?retryEmptyDocScope: true/,
         'first opening an uncached board set must retry a transient empty document scope');
     assert.match(viewSwitchSource,
-        /const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{[\s\S]*?source: 'custom-board-view-switch'[\s\S]*?retryEmptyDocScope: loadCustomBoard/,
+        /source: 'custom-board-view-switch'[\s\S]*?retryEmptyDocScope: loadCustomBoard/,
         'entering a combination board must recover from a transient empty document scope');
-    assert.match(viewSwitchSource, /const loadRegularView = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored;[\s\S]*?if \(loadCustomBoard \|\| loadRegularView\)[\s\S]*?loadSelectedDocuments\(\{\s*source: 'custom-board-view-switch'/,
+    assert.match(viewSwitchSource, /const leavingCustomBoard = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE;[\s\S]*?const regularLoad = __tmRegularViewSwitchLoad;[\s\S]*?if \(regularLoad\) regularLoad\.started = true;[\s\S]*?loadSelectedDocuments\(\{\s*source: 'custom-board-view-switch'/,
         'leaving combination boards must load documents only when the existing memory scope cannot restore the regular view');
+    assert.match(viewSwitchSource, /const boardLoadPending = loadCustomBoard \|\| __tmRegularViewSwitchLoad;[\s\S]*?const retainBody = boardLoadPending && pendingModal;[\s\S]*?Keep the outgoing shell visible for the whole read/,
+        'board scope loads must keep the existing full-screen shell until snapshot/live data can replace it');
+    assert.doesNotMatch(viewSwitchSource, /render:headers-fallback|const headersTimer =/,
+        'slow board reads must not replace the outgoing view with an empty intermediate shell');
     assert.doesNotMatch(runtimeSource, /CUSTOM_BOARD_PROJECTION_CACHE_TTL/,
         'combination-board caches must not expire on a timer while their documents are unchanged');
     assert.match(runtimeSource, /__tmGetChangedCachedCustomBoardDocIds[\s\S]*?__tmRefreshAffectedDocsIncrementally\(\{[\s\S]*?commitView: false[\s\S]*?refreshView: false/,

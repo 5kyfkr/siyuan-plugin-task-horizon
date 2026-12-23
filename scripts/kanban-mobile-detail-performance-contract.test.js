@@ -81,13 +81,14 @@ const hydrateStart = detailRuntime.indexOf('function __tmScheduleTaskDetailField
 const hydrateEnd = detailRuntime.indexOf('function __tmShouldDismissTaskTimeHubEditor', hydrateStart);
 assert.ok(hydrateStart >= 0 && hydrateEnd > hydrateStart, 'detail field hydrator must exist');
 const hydrate = detailRuntime.slice(hydrateStart, hydrateEnd);
-assert.match(hydrate, /const fieldPatch = \{\}[\s\S]*fieldPatch\.customFieldValues = afterState\?\.customFieldValues \|\| \{\}[\s\S]*__tmRefreshVisibleTaskDetailForTask\(tid, \{[\s\S]*patch: repeatChanged \? null : fieldPatch/, 'background hydration must patch changed standard and custom fields through the shared detail projection');
+assert.match(hydrate, /const fieldPatch = \{\}[\s\S]*__tmEnsureTaskDetailFieldAttrs\(task, \{[^}]*fieldPatch[\s\S]*__tmRefreshVisibleTaskDetailForTask\(tid, \{[\s\S]*patch: repeatChanged \? null : fieldPatch/, 'background hydration must patch changed standard and custom fields through the shared detail projection');
 assert.doesNotMatch(hydrate, /__tmRefreshTaskDetailSheetInPlace\([\s\S]*forceRebuild: true/, 'ordinary hydrated fields must not rebuild the complete task sheet');
 
 const ensureAttrsStart = detailRuntime.indexOf('async function __tmEnsureTaskDetailFieldAttrs');
 const ensureAttrsEnd = detailRuntime.indexOf('async function __tmEnsureTaskDetailAttachmentAttrs', ensureAttrsStart);
 assert.ok(ensureAttrsStart >= 0 && ensureAttrsEnd > ensureAttrsStart, 'detail field attribute hydration must remain extractable');
 const ensureAttrs = detailRuntime.slice(ensureAttrsStart, ensureAttrsEnd);
+assert.match(ensureAttrs, /__tmBuildTaskBlockVisibleDomPatch\(before, resolvedTask[\s\S]*Object.assign\(opts.fieldPatch, patch\)[\s\S]*__tmRefreshTaskFieldsAcrossViews\(tid, patch/, 'mounted views and details must receive the same field changes');
 const hostAttrRead = ensureAttrs.indexOf('await __tmApplyTaskAttrHostOverrides([task], {');
 const recentLocalFieldReplay = ensureAttrs.indexOf('__tmMergeLocalTaskPatchIntoTask(task)');
 const cacheHydratedTask = ensureAttrs.indexOf('__tmCacheTaskInState(task, {');

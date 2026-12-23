@@ -383,8 +383,11 @@
         if (value === 'timeline') return viewWindowJob;
         if (listLike) return viewWindowJob;
         const batchSize = __TM_KANBAN_PROGRESSIVE_BATCH_SIZE;
-        viewWindowJob.deferFirstCards = mobileBoardSwitch;
-        if (loadingBoard) __tmRestoreViewSwitchWindow(value, viewWindowJob);
+        viewWindowJob.restoreVisibleOnly = mobileBoardSwitch;
+        if (loadingBoard) {
+            viewWindowJob.loadingBoardKey = __tmGetLoadingBoardTabKey(loadingBoard);
+            __tmRestoreViewSwitchWindow(value, viewWindowJob);
+        }
         viewWindowJob.batchSize = batchSize;
         viewWindowJob.initialBatchSize = __TM_KANBAN_PROGRESSIVE_BATCH_SIZE;
         viewWindowJob.columns = [];
@@ -457,17 +460,23 @@
         const stage = modal?.querySelector?.('.tm-main-stage');
         const width = Math.max(1, Number(body?.clientWidth || stage?.clientWidth || modal?.clientWidth || globalThis.innerWidth) || 960);
         const saved = __tmGetKanbanGroupScroll(state.viewMode, body);
-        const expandedWidth = Math.max(220, Number(columnWidth) || 320);
+        // Mobile snap columns fill the body between its two 10px insets; the
+        // desktop width setting would also build the next, entirely offscreen lane.
+        const snap = state.viewMode === 'comboBoard' && modal?.classList?.contains('tm-modal--mobile');
+        const gap = snap ? 10 : 12;
+        const viewport = snap ? Math.max(120, width - 20) : width;
+        const expandedWidth = snap ? viewport : Math.max(220, Number(columnWidth) || 320);
+        const foldedWidth = snap ? 52 : collapsedWidth;
         let left = Math.max(0, Number(saved.left) || 0);
         if (left && columnKeys.length) {
-            const total = columnKeys.reduce((sum, key) => sum + (collapsedKeys?.has(key) ? collapsedWidth : expandedWidth) + 12, -12);
-            left = Math.min(left, Math.max(0, total - width));
+            const total = columnKeys.reduce((sum, key) => sum + (collapsedKeys?.has(key) ? foldedWidth : expandedWidth) + gap, -gap);
+            left = Math.min(left, Math.max(0, total - viewport));
         }
         let cursor = 0;
         return (collapsed) => {
-            const next = cursor + (collapsed ? collapsedWidth : expandedWidth);
-            const visible = !collapsed && next >= left && cursor <= left + width;
-            cursor = next + 12;
+            const next = cursor + (collapsed ? foldedWidth : expandedWidth);
+            const visible = !collapsed && next >= left && cursor <= left + viewport;
+            cursor = next + gap;
             return visible;
         };
     }
@@ -501,6 +510,9 @@
             const taskId = String(node.getAttribute('data-id') || '').trim();
             return taskId ? `task:${taskId}` : '';
         }
+        // A hidden document title leaves the items container itself at the column root.
+        const docId = node.getAttribute('data-tm-kanban-doc-items');
+        if (docId) return 'doc:' + docId;
         if (node.classList.contains('tm-kanban-group')) {
             const title = Array.from(node.children || [])
                 .find((child) => child?.classList?.contains('tm-kanban-group-title'));
@@ -513,6 +525,7 @@
     function __tmGetKanbanProgressiveChildContainer(node, kind) {
         if (!(node instanceof Element)) return null;
         if (kind === 'group') {
+            if (node.hasAttribute('data-tm-kanban-doc-items')) return node;
             return Array.from(node.children || [])
                 .find((child) => child?.hasAttribute?.('data-tm-kanban-group-items')) || null;
         }
@@ -548,7 +561,7 @@
                 liveParent.insertBefore(liveChild, liveCursor);
                 addedNodes.push(liveChild);
             } else if (!desiredChild.hasAttribute('data-tm-kanban-progressive-reuse')) {
-                const kind = desiredKey.startsWith('group:') ? 'group' : 'task';
+                const kind = desiredKey.startsWith('task:') ? 'task' : 'group';
                 const desiredNested = __tmGetKanbanProgressiveChildContainer(desiredChild, kind);
                 const liveNested = __tmGetKanbanProgressiveChildContainer(liveChild, kind);
                 if (desiredNested && liveNested) {
@@ -748,7 +761,7 @@
         const ownsViewport = () => job && job === state.__tmProgressiveViewRender && job.status === 'active'
             && job.mode === state.viewMode && job.openToken === state.openToken
             && job.contextKey === __tmGetViewRenderWindowContextKey(job.mode);
-        if (!ownsViewport() || job.awaitingHeaderPaint) return false;
+        if (!ownsViewport()) return false;
         const due = Date.now() + delay;
         if (job.viewportTimer) {
             if (job.viewportDue <= due) return true;
@@ -894,14 +907,6 @@
         }
         job.viewportBound = true;
         job.boundBody = nextBody;
-        if (job.deferFirstCards) {
-            job.deferFirstCards = false;
-            job.awaitingHeaderPaint = true;
-            requestAnimationFrame(() => {
-                job.awaitingHeaderPaint = false;
-                __tmScheduleKanbanProgressiveViewportCheck(job, 0);
-            });
-        }
         try {
             if (job.viewportObserver?.disconnect) job.viewportObserver.disconnect();
             if (typeof IntersectionObserver === 'function') {
@@ -981,8 +986,7 @@
         const modal = state?.modal;
         try { __tmApplyReminderTaskNameMarks(modal); } catch (e) {}
         try { __tmScheduleReminderTaskNameMarksRefresh(modal); } catch (e) {}
-        try { __tmApplyTodayScheduledTaskNameMarks(modal); } catch (e) {}
-        try { __tmScheduleTodayScheduledTaskNameMarksRefresh(modal); } catch (e) {}
+        try { __tmMarkFreshTaskTitles(modal); } catch (e) {}
         try { __tmBindFloatingTooltipsAfterLocalRerender(modal); } catch (e) {}
         return true;
     }
@@ -1154,7 +1158,7 @@
         if (!saved || state.viewMode !== mode || saved.contextKey !== __tmGetViewSwitchWindowContextKey(mode)) return null;
         if (mode === 'kanban' || mode === 'comboBoard') {
             // Restore each scrolled prefix only when its column becomes visible.
-            if (job?.deferFirstCards) job.scrolledColumns = new Map(saved.scrolledColumns);
+            if (job?.restoreVisibleOnly) job.scrolledColumns = new Map(saved.scrolledColumns);
             else if (job && saved.columnLimits instanceof Map) job.initialColumnLimits = new Map(saved.columnLimits);
         } else if (__tmIsListLikeViewMode(mode)) {
             if (!__tmRestoreViewRenderWindow(saved.window)) return null;

@@ -19,27 +19,48 @@
     }
 
     function __tmRememberCustomBoardReturnScope() {
+        if (String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE) return false;
+        state.__tmCustomBoardReturnScope = null;
+        if (state.__tmBoardSnapshotPreview) return false;
         const groupId = String(SettingsStore.data.currentGroupId || 'all');
         const docIds = __tmNormalizeDocScopeDocIds(state.__tmLoadedDocIdsForTasks || []);
-        if (!docIds.length) return;
-        __tmRememberDocSessionTaskEntries(state.taskTree, { docIds });
+        if (!docIds.length) return false;
+        const reused = __tmHasCurrentDocSessionCheckpoint(docIds);
+        if (!reused) __tmRememberDocSessionTaskEntries(state.taskTree, { docIds });
+        if (state.__tmCacheFirstPaintNeedsVerify === false) {
+            const treeIds = new Set((Array.isArray(state.taskTree) ? state.taskTree : [])
+                .map(doc => String(doc?.id || '').trim()));
+            const emptyDocIds = docIds.filter(id => !treeIds.has(id) && !__tmDocSessionTaskCache.has(id));
+            if (emptyDocIds.length) {
+                __tmRememberDocSessionTaskEntries([], {
+                    docIds: emptyDocIds, emptyDocIds, readPlan: { h2Ready: true, flowReady: true },
+                });
+            }
+        }
         state.__tmCustomBoardReturnScope = { groupId, docIds, key: __tmBuildDocGroupScopeKey(groupId) };
+        return reused;
     }
 
     function __tmTryRestoreCustomBoardReturnScope() {
         const scope = state.__tmCustomBoardReturnScope;
+        state.__tmCustomBoardReturnScope = null;
+        const miss = missingDocs => ({ restored: false, missingDocs });
+        if (state.__tmBoardSnapshotPreview) return miss(0);
         const groupId = String(SettingsStore.data.currentGroupId || 'all');
-        if (!scope || scope.groupId !== groupId || scope.key !== __tmBuildDocGroupScopeKey(groupId)) return false;
+        if (!scope) return miss(0);
+        if (scope.groupId !== groupId) return miss(0);
+        if (scope.key !== __tmBuildDocGroupScopeKey(groupId)) return miss(0);
+        const missingDocs = scope.docIds.filter(id => !__tmDocSessionTaskCache.has(id)).length;
         const restored = __tmRestoreDocSessionTaskState({
             docIds: scope.docIds, groupId,
             docUpdatedMap: __tmBuildDocUpdatedFingerprintMap(state.allDocuments),
         });
-        if (!restored) return false;
+        if (!restored) return miss(missingDocs);
         state.__tmDocumentLoadGeneration = (Number(state.__tmDocumentLoadGeneration) || 0) + 1;
         try { recalcStats(); } catch (e) {}
         __tmRecomputeTaskProjection({ reason: 'custom-board-return-cache' });
         __tmScheduleSilentCacheVerifyAfterFirstPaint({ source: 'custom-board-return-cache', delayMs: 520 });
-        return true;
+        return { restored: true, missingDocs: 0 };
     }
 
     function __tmCreateCustomBoardId(prefix = 'board') {
@@ -596,6 +617,29 @@
         ]).filter(([boardId, scopes]) => !!boardId && scopes.length));
     }
 
+    // The sequence filter reads links, placement and ancestry, not canvas artwork
+    // or card text. Read the live fields (including in-place edits) in one stringify.
+    function __tmCustomBoardSequenceInputs(settings) {
+        if (!settings?.whiteboardSequenceMode) return null;
+        const store = typeof WhiteboardStore === 'undefined' ? null : WhiteboardStore;
+        const cards = store?.data?.cards || {};
+        return {
+            scope: settings.whiteboardSequenceScope || 'document',
+            showUnplaced: settings.whiteboardSequenceShowUnplacedTasks !== false,
+            collectionDoc: settings.newTaskDocId,
+            loaded: !!store?.loaded,
+            links: settings.whiteboardLinks,
+            storedLinks: store?.data?.links,
+            placed: settings.whiteboardPlacedTaskIds,
+            detached: settings.whiteboardDetachedChildren,
+            cards: Object.keys(cards).map(id => [id, cards[id]?.docId, cards[id]?.parentTaskId]),
+            groups: Object.entries(settings.whiteboardGlobalBoardsByGroup || {}).map(([key, board]) => [
+                key, board?.links || board?.whiteboardLinks, board?.placedTaskIds || board?.whiteboardPlacedTaskIds,
+                board?.detachedChildren || board?.whiteboardDetachedChildren,
+            ]),
+        };
+    }
+
     function __tmBuildCustomBoardProjectionCacheSignature(set = null) {
         const boardSet = set && typeof set === 'object' ? set : __tmGetActiveCustomBoardSet();
         const boards = Array.isArray(boardSet?.boards) ? boardSet.boards : [];
@@ -616,15 +660,7 @@
                 completedTasksTodayOnly: SettingsStore?.data?.completedTasksTodayOnly === true,
                 completedTasksInlineInGroups: SettingsStore?.data?.completedTasksInlineInGroups === true,
                 hideInboxFromAllTab: SettingsStore?.data?.hideInboxFromAllTab === true,
-                whiteboardSequenceMode: SettingsStore?.data?.whiteboardSequenceMode === true,
-                whiteboardSequenceScope: String(SettingsStore?.data?.whiteboardSequenceScope || 'document').trim(),
-                whiteboardSequenceShowUnplacedTasks: SettingsStore?.data?.whiteboardSequenceShowUnplacedTasks !== false,
-                whiteboardSettings: typeof __tmGetWhiteboardSettingsFingerprint === 'function'
-                    ? __tmGetWhiteboardSettingsFingerprint(SettingsStore?.data)
-                    : '',
-                whiteboardStore: typeof __tmGetWhiteboardStoreFingerprint === 'function'
-                    ? __tmGetWhiteboardStoreFingerprint(WhiteboardStore?.data)
-                    : '',
+                sequence: __tmCustomBoardSequenceInputs(SettingsStore.data),
                 projectVisibilityRevision: Number(globalThis.__tmProjectVisibility?.getRevision?.() || 0) || 0,
                 dateFilter: String(dateFilter?.signature?.() || ''),
                 docGroupSettingsUpdatedAt: Number(SettingsStore?.data?.docGroupSettingsUpdatedAt || 0) || 0,
@@ -638,7 +674,8 @@
         }
     }
 
-    function __tmRememberCurrentCustomBoardProjectionCache(set = null) {
+    function __tmRememberCurrentCustomBoardProjectionCache(set = null, tasksByDoc = null) {
+        if (state.__tmBoardSnapshotPreview) return;
         if (state.__tmCustomBoardLoading === true) return false;
         const boardSet = set && typeof set === 'object' ? set : __tmGetActiveCustomBoardSet();
         const setId = String(boardSet?.id || '').trim();
@@ -652,10 +689,10 @@
         const previous = __tmCustomBoardProjectionCache.get(setId);
         const taskDataReadToken = globalThis.__tmTaskStore?.captureRead?.(sourceDocIds) || null;
         const revised = __tmGetRevisedCustomBoardDocIds(sourceDocIds, previous, taskDataReadToken);
-        const updated = __tmBuildCustomBoardDocumentFingerprints(revised);
-        const fingerprints = Object.fromEntries(sourceDocIds.map(id => [id, updated[id] ?? previous?.docFingerprints?.[id]]));
-        __tmCustomBoardProjectionCache.delete(setId);
-        __tmCustomBoardProjectionCache.set(setId, {
+        // Keep every source key for unloaded-document invalidation, but never inherit a revised hash.
+        const fingerprints = Object.fromEntries(sourceDocIds.map(id => [id, previous?.docFingerprints?.[id]]));
+        for (const id of revised) fingerprints[id] = undefined;
+        const entry = {
             setId,
             signature,
             sourceDocIdsByBoard,
@@ -669,7 +706,10 @@
             taskDataReadToken,
             docFingerprints: fingerprints,
             cachedAt: Date.now(),
-        });
+        };
+        __tmCustomBoardProjectionCache.delete(setId);
+        __tmCustomBoardProjectionCache.set(setId, entry);
+        __tmBuildCustomBoardDocumentFingerprints(revised, tasksByDoc, entry);
         while (__tmCustomBoardProjectionCache.size > __TM_CUSTOM_BOARD_PROJECTION_CACHE_LIMIT) {
             __tmCustomBoardProjectionCache.delete(__tmCustomBoardProjectionCache.keys().next().value);
         }
@@ -684,13 +724,65 @@
             || previous.docRevisions[id] === undefined || previous.docRevisions[id] !== current.docRevisions[id]);
     }
 
-    function __tmBuildCustomBoardDocumentFingerprints(docIds) {
+    function __tmBuildCustomBoardDocumentFingerprints(docIds, tasksByDoc = null, entry = null) {
         if (!docIds.length || typeof __tmBuildTaskProjectionDataSignature !== 'function') return {};
-        const tasksByDoc = new Map(docIds.map((id) => [id, []]));
-        Object.values(globalThis.__tmTaskStore?.getFlatMap?.() || state.flatTasks || {}).forEach((task) => {
-            tasksByDoc.get(String(task?.root_id || task?.docId || '').trim())?.push(task);
-        });
-        return Object.fromEntries(Array.from(tasksByDoc, ([id, tasks]) => [id, __tmBuildTaskProjectionDataSignature(tasks)]));
+        const store = globalThis.__tmTaskStore;
+        const flat = store?.getFlatMap?.() || state.flatTasks;
+        if (!tasksByDoc) {
+            tasksByDoc = new Map(docIds.map(id => [id, []]));
+            for (const task of Object.values(flat || {})) {
+                tasksByDoc.get(String(task?.root_id || task?.docId || '').trim())?.push(task);
+            }
+        }
+        // The same deterministic chunks serve synchronous comparisons and idle builds.
+        // Even one document may hold years of tasks; never hash it in one idle turn.
+        const result = {};
+        function* build() {
+            const size = 32;
+            for (const id of docIds) {
+                let rows = tasksByDoc.get(id) || [];
+                if (rows.length <= size) {
+                    result[id] = __tmBuildTaskProjectionDataSignature(rows);
+                    yield;
+                    continue;
+                }
+                rows = rows.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+                const parts = [];
+                for (let i = 0; i < rows.length; i += size) {
+                    parts.push(__tmBuildTaskProjectionDataSignature(rows.slice(i, i + size)));
+                    yield;
+                }
+                result[id] = parts.every(Boolean) ? parts.join('|') : '';
+            }
+        }
+        const work = build();
+        if (!entry || !entry.taskDataReadToken || docIds.reduce((n, id) => n + (tasksByDoc.get(id)?.length || 0), 0) < 256) {
+            while (!work.next().done) {}
+            if (entry) Object.assign(entry.docFingerprints, result);
+            return result;
+        }
+
+        // Until all hashes are ready, only the exact, unchanged live scope is proof.
+        const sync = __tmCaptureLoadSync();
+        const token = entry.taskDataReadToken;
+        const mirror = store.mirrorRevision();
+        entry.pendingCurrent = () => store.getFlatMap() === flat && store.mirrorRevision() === mirror
+            && store.isReadCurrent(token) && !state.__tmBoardSnapshotPreview && !sync.overlapped()
+            && !globalThis.__tmTaskMutations?.hasPending?.();
+        const step = () => {
+            if (__tmCustomBoardProjectionCache.get(entry.setId) !== entry) return;
+            if (!entry.pendingCurrent()) {
+                __tmCustomBoardProjectionCache.delete(entry.setId);
+                return;
+            }
+            const until = performance.now() + 6;
+            while (!work.next().done) {
+                if (performance.now() >= until) return __tmScheduleIdleTask(step);
+            }
+            Object.assign(entry.docFingerprints, result);
+            delete entry.pendingCurrent;
+        };
+        __tmScheduleAfterNextPaint(() => __tmScheduleIdleTask(step));
     }
 
     function __tmGetCachedCustomBoardSourceDocIds(entry = null) {
@@ -721,6 +813,7 @@
         if (!cachedToken || typeof taskStore?.captureRead !== 'function') return [];
         const requiredIds = __tmGetCachedCustomBoardSourceDocIds(entry);
         if (!requiredIds.length) return [];
+        if (entry.pendingCurrent) return entry.pendingCurrent() ? [] : requiredIds;
         const changed = __tmGetRevisedCustomBoardDocIds(requiredIds, entry, taskStore.captureRead(requiredIds));
         const fingerprints = __tmBuildCustomBoardDocumentFingerprints(changed);
         return changed.filter((id) => !entry?.docFingerprints?.[id]
@@ -728,6 +821,7 @@
     }
 
     function __tmTryRestoreCachedCustomBoardProjection(set = null) {
+        if (state.__tmBoardSnapshotPreview) return false;
         const boardSet = set && typeof set === 'object' ? set : __tmGetActiveCustomBoardSet();
         const setId = String(boardSet?.id || '').trim();
         const cached = setId ? __tmCustomBoardProjectionCache.get(setId) : null;
@@ -736,6 +830,7 @@
             return false;
         }
         const sourceDocIds = __tmGetCachedCustomBoardSourceDocIds(cached);
+        if (cached.pendingCurrent && (!cached.pendingCurrent() || !__tmCustomBoardScopeIsLoaded(new Set(sourceDocIds)))) return false;
         if (__tmGetMissingCachedCustomBoardTaskDocIds(cached).length
             && typeof __tmRestoreDocSessionTaskState === 'function') {
             __tmRestoreDocSessionTaskState({
@@ -775,7 +870,7 @@
     function __tmCaptureCustomBoardRefresh(targetId) {
         const token = state.openToken;
         const generation = state.__tmDocumentLoadGeneration;
-        return () => token === state.openToken && generation === state.__tmDocumentLoadGeneration
+        return () => !state.__tmBoardSnapshotPreview && token === state.openToken && generation === state.__tmDocumentLoadGeneration
             && String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE
             && String(__tmGetActiveCustomBoardSet()?.id || '').trim() === targetId;
     }
@@ -938,10 +1033,17 @@
         state.filteredDocIdsForTabs = [];
         state.__tmCustomBoardSourceDocIdsByBoard = null;
         state.__tmCustomBoardSequenceScopesByBoard = null;
-        try { render(); } catch (e) {}
+        const mobile = __tmIsRuntimeMobileClient() || __tmIsMobileDevice();
+        const pending = mobile && __tmShowViewSwitchPendingShell(__TM_CUSTOM_BOARD_VIEW_MODE);
+        if (pending) pending.setAttribute('data-tm-board-scope-pending', '');
+        else {
+            try { render(); } catch (e) {}
+        }
         try {
             return await loadSelectedDocuments({
                 source: 'custom-board-change',
+                boardSnapshotFirstPaint: mobile,
+                ...(pending ? { loadingStyleKind: 'topbar', loadingDelayMs: 180 } : {}),
                 preferFastFirstPaint: true,
                 retryEmptyDocScope: true,
             }) !== false;
@@ -1340,6 +1442,9 @@
     }
 
     function __tmScheduleCustomBoardScopeVerification(cacheKey, boardSet, cachedResolved, resolveOptions, options = {}) {
+        if (resolveOptions?.scopeProof) resolveOptions.scopeProof.stale = true;
+        // The preview owner verifies after paint (or retries strictly on a miss).
+        if (resolveOptions?.scopeProof && resolveOptions.verifyCachedScope === false) return;
         const setId = String(boardSet?.id || '').trim();
         const isCurrent = __tmCaptureCustomBoardRefresh(setId);
         const verify = async () => {
@@ -1414,7 +1519,10 @@
                     groupId: gid,
                     includeQuickAddDoc: false,
                     completeScope: true,
-                })).catch(() => []));
+                })).catch((error) => {
+                    if (resolveOptions?.strictScope) throw error;
+                    return [];
+                }));
             }
             return (await groupCache.get(gid)).slice();
         };
@@ -1530,7 +1638,8 @@
             } catch (e) {}
         }
         const resolved = await __tmResolveCustomBoardSetDocumentScopesFresh(set, options);
-        if (cacheKey) __tmRememberCustomBoardSetDocumentScopes(cacheKey, resolved);
+        if (cacheKey) __tmRememberCustomBoardSetDocumentScopes(cacheKey, resolved,
+            options.scopeProof?.stale ? { verifiedAt: 0 } : {});
         return resolved;
     }
 
@@ -1602,6 +1711,26 @@
             return pool;
         };
 
+        // Only columns with the same task pool, document order and completion filter share a tree.
+        const scopeTrees = new WeakMap();
+        const defaultSiblingOrder = new WeakMap();
+        const getScopeTree = tasks => {
+            if (scopeTrees.has(tasks)) return scopeTrees.get(tasks);
+            const scopeById = new Map(tasks.map(task => [String(task?.id || '').trim(), task]).filter(([id]) => id));
+            const childrenByParentId = new Map();
+            const roots = [];
+            for (const task of tasks) {
+                const parentId = String(task?.parentTaskId || task?.parent_task_id || '').trim();
+                if (!scopeById.has(parentId)) roots.push(task);
+                else {
+                    if (!childrenByParentId.has(parentId)) childrenByParentId.set(parentId, []);
+                    childrenByParentId.get(parentId).push(task);
+                }
+            }
+            const tree = { scopeById, childrenByParentId, roots };
+            scopeTrees.set(tasks, tree);
+            return tree;
+        };
         const columns = (Array.isArray(set?.boards) ? set.boards : []).map((board) => {
             const docIds = new Set(Array.isArray(docIdsByBoard[board.id]) ? docIdsByBoard[board.id] : []);
             const rule = rules.find((item) => String(item?.id || '').trim() === board.ruleId) || null;
@@ -1643,7 +1772,7 @@
                 };
                 visibleScopes.set(scopeKey, scope);
             }
-            // Share only the read-only candidates. Each column still applies its own rule and sort.
+            // Each column still applies its own filters and explicit sort.
             const hideDone = hideDoneForRule(rule);
             let scopeTasks = scope.byHideDone.get(hideDone);
             if (!scopeTasks) {
@@ -1666,10 +1795,10 @@
             const sortRules = typeof __tmGetNormalizedRuleSorts === 'function'
                 ? __tmGetNormalizedRuleSorts(rule)
                 : (Array.isArray(rule?.sort) ? rule.sort : []);
-                const finishColumn = tasks => ({ ...board, rule, docIds: orderedDocIds, tasks });
+            const finishColumn = tasks => ({ ...board, rule, docIds: orderedDocIds, tasks });
             if (!matched.length) return finishColumn([]);
             const matchedIds = new Set(matched.map((task) => String(task?.id || '').trim()).filter(Boolean));
-            const scopeById = new Map(scopeTasks.map((task) => [String(task?.id || '').trim(), task]).filter(([id]) => !!id));
+            const { scopeById, childrenByParentId, roots } = getScopeTree(scopeTasks);
             const keepWholeMatchedTaskSubtree = rule?.keepMatchedTaskSubtree === true;
             const getScopeRootId = (task) => {
                 let currentId = String(task?.id || '').trim();
@@ -1703,28 +1832,22 @@
                     parentId = String(parent.parentTaskId || parent.parent_task_id || '').trim();
                 }
             });
-            const childrenByParentId = new Map();
-            scopeTasks.forEach((task) => {
-                const id = String(task?.id || '').trim();
-                const parentId = String(task?.parentTaskId || task?.parent_task_id || '').trim();
-                if (!id || !parentId || !scopeById.has(parentId)) return;
-                if (!childrenByParentId.has(parentId)) childrenByParentId.set(parentId, []);
-                childrenByParentId.get(parentId).push(task);
-            });
             const sortSiblings = (items) => {
-                const source = Array.isArray(items) ? items : [];
-                if (source.length <= 1) return source;
-                return sortRules.length && typeof RuleManager !== 'undefined'
-                    ? RuleManager.applyRuleSort(source, rule, ruleRuntime)
-                    : __tmSortPinnedTasksFirst(source.slice(), (a, b) => {
-                        if (typeof __tmCompareTasksByDocFlow === 'function') return __tmCompareTasksByDocFlow(a, b);
-                        return 0;
-                    });
+                if (items.length <= 1) return items;
+                if (sortRules.length && typeof RuleManager !== 'undefined') {
+                    return RuleManager.applyRuleSort(items.slice(), rule, ruleRuntime);
+                }
+                if (!defaultSiblingOrder.has(items)) {
+                    const compare = typeof __tmCompareTasksByDocFlow === 'function' ? __tmCompareTasksByDocFlow : () => 0;
+                    defaultSiblingOrder.set(items, __tmSortPinnedTasksFirst(items.slice(), compare));
+                }
+                return defaultSiblingOrder.get(items);
             };
             const tasks = [];
             const visited = new Set();
             const traverse = (siblings, ancestorMatched = false, keepWholeRoot = false) => {
-                sortSiblings(siblings).forEach((task) => {
+                const ordered = sortSiblings(siblings);
+                ordered.forEach((task) => {
                     const id = String(task?.id || '').trim();
                     if (!id || visited.has(id)) return;
                     visited.add(id);
@@ -1737,10 +1860,7 @@
                     traverse(childrenByParentId.get(id) || [], ancestorMatched || isMatched, showWholeRoot);
                 });
             };
-            traverse(scopeTasks.filter((task) => {
-                const parentId = String(task?.parentTaskId || task?.parent_task_id || '').trim();
-                return !parentId || !scopeById.has(parentId);
-            }));
+            traverse(roots);
             scopeTasks.forEach((task) => {
                 if (!visited.has(String(task?.id || '').trim())) traverse([task]);
             });
@@ -1790,6 +1910,6 @@
         state.filteredDocIdsForTabs = [];
         __tmUpdateFilteredTaskRenderWindowState(allVisible);
         try { window.dispatchEvent(new CustomEvent('tm:filtered-tasks-updated')); } catch (e) {}
-        __tmRememberCurrentCustomBoardProjectionCache(set);
+        __tmRememberCurrentCustomBoardProjectionCache(set, tasksByDocIndex.get(allTasks)?.index);
         return columns;
     }

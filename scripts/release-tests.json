@@ -152,6 +152,7 @@
     "shortcut-hide-guide-browser.test.js",
     "shortcut-other-blocks-browser.test.js",
     "calendar-host-snapshot-browser.test.js",
+    "calendar-side-dock-task-completion-browser.test.js",
     "checklist-refresh-scope-browser.test.js",
     "native-checkbox-tab-return-browser.test.js",
     "task-quadrant-drag-browser.test.js",

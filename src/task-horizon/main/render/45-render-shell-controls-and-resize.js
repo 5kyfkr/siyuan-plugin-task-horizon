@@ -462,8 +462,14 @@
             {
                 value: 'doc',
                 label: __tmT("task.byDocument"),
-                selected: state.groupByDocName,
+                selected: state.groupByDocName && !state.groupByHeadingName,
                 action: `tmSwitchGroupMode('doc')`
+            },
+            {
+                value: 'headingName',
+                label: __tmT("task.byHeading"),
+                selected: !!state.groupByHeadingName,
+                action: `tmSwitchGroupMode('headingName')`
             },
             {
                 value: 'time',
@@ -479,7 +485,7 @@
             }] : [])
         ];
         if (!quadrantBoardMode) {
-            options.splice(3, 0, {
+            options.splice(4, 0, {
                 value: 'quadrant',
                 label: __tmT("task.quadrants"),
                 selected: state.quadrantEnabled,

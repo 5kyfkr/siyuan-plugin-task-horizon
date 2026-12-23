@@ -195,7 +195,7 @@ SOFTWARE.
             globalThis.__tmDateFilter?.mount(sidebar, state.modal, mode, preferences, persistPreferences);
             // Restore against the final list height, after the date filter and mode are in place.
             if (listTop > 0) q('.tm-shortcut-list', sidebar).scrollTop = listTop;
-            scrollThumb();
+            if (mode !== 'hidden') scrollThumb();
         }
         function setMode(mode) {
             const content = q(':scope > .tm-main-stage', layout), before = content?.getBoundingClientRect().left;
@@ -315,8 +315,11 @@ SOFTWARE.
             observer?.disconnect();
             const parent = content.parentElement;
             // Recheck the final width synchronously in resize() after all layout writes.
-            const initialWidth = widthHint > 0 ? widthHint : parent.clientWidth;
-            const initialNarrow = initialWidth < 768 || __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
+            // Mobile always starts narrow, even on a tablet. Reading clientWidth here
+            // would lay out the whole board once before and once after wrapping it.
+            const mobile = __tmIsRuntimeMobileClient() || __tmHostUsesMobileUI();
+            const initialWidth = widthHint > 0 ? widthHint : (mobile ? null : parent.clientWidth);
+            const initialNarrow = mobile || initialWidth < 768;
             if (narrow !== initialNarrow) { narrow = initialNarrow;closeDrawer(false); }
             layout = document.createElement('div');layout.className = 'tm-shortcut-layout';
             // Set visibility before insertion: measuring the connected layout would
@@ -434,7 +437,9 @@ SOFTWARE.
                 else if (sizeChanged) applyMode();
                 positionHideGuide();
             };
-            resize();
+            // On mobile the mode is independent of width. ResizeObserver will
+            // supply the initial measurement without forcing a layout here.
+            if (!mobile) resize();
             observer = new ResizeObserver(resize);observer.observe(layout);
             if (!narrow && !__tmIsRuntimeMobileClient() && !__tmHostUsesMobileUI() && preferences.mode === 'hidden') queueHideGuide();
         }
@@ -488,6 +493,17 @@ SOFTWARE.
                 groupMode: __tmGetCurrentGroupModeValue(), kanbanBoardMode: __tmGetKanbanBoardMode(),
                 comboBoardSetId: activeComboBoardSetId, targetNames: {} };
             const labels = __tmShortcuts.names(draft);
+            const groupModeOptions = () => {
+                const pinned = draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant';
+                const modes = ['none', 'doc', 'headingName', 'time', 'quadrant', 'task'];
+                return optionHtml([
+                    { id: '', name: __tmT("task.keepCurrentGroup") },
+                    ...modes.map(id => {
+                        const disabled = pinned && id === 'quadrant';
+                        return { id, name: disabled ? __tmT("task.quadrantBoardIsPinned") : __tmGetGroupModeLabel(id), disabled };
+                    })
+                ], draft.groupMode || '');
+            };
             const comboBoardSets = Array.isArray(SettingsStore.data.customBoardSets) ? SettingsStore.data.customBoardSets : [];
             const missingComboBoardSetOption = draft.comboBoardSetId
                 && !comboBoardSets.some(set => set.id === draft.comboBoardSetId)
@@ -508,10 +524,7 @@ SOFTWARE.
                 <label data-kanban-field hidden>${__tmT("task.kanbanMode")}<select class="b3-select" data-field="kanbanBoardMode">${optionHtml([
                     { id: '', name: __tmT("task.keepCurrentKanbanMode") }, { id: 'heading', name: __tmT("calendar.title") }, { id: 'time', name: __tmT("task.time") }, { id: 'status', name: __tmT("kernel.status") }, { id: 'quadrant', name: __tmT("task.quadrants") }
                 ], draft.kanbanBoardMode || '')}</select></label>
-                <label data-standard-context-field>${__tmT("task.taskGrouping")}<select class="b3-select" data-field="groupMode">${optionHtml([
-                    { id: '', name: __tmT("task.keepCurrentGroup") }, ...['none', 'doc', 'time', 'quadrant', 'task']
-                        .map(id => ({ id, name: id === 'quadrant' && draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant' ? __tmT("task.quadrantBoardIsPinned") : __tmGetGroupModeLabel(id), disabled: id === 'quadrant' && draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant' }))
-                ], draft.groupMode || '')}</select></label>
+                <label data-standard-context-field>${__tmT("task.taskGrouping")}<select class="b3-select" data-field="groupMode">${groupModeOptions()}</select></label>
                 <p class="tm-shortcut-hint" data-standard-context-field data-group-hint hidden>${__tmT("task.theCurrentViewDoesNotUseTaskGrouping")}</p>
                 <label data-standard-context-field>${__tmT("task.filterRule")}<select class="b3-select" data-field="ruleId">${optionHtml([{ id: '', name: __tmT("task.noRule") }, ...__tmShortcuts.rules().filter(rule => rule.enabled !== false)], draft.ruleId, labels.rule)}</select></label>
                 <p class="tm-shortcut-status" role="status"></p><p class="tm-shortcut-path"></p>`,
@@ -527,12 +540,7 @@ SOFTWARE.
                 q('[data-combo-board-field]', root).hidden = !isComboBoard;
                 if (draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant' && draft.groupMode === 'quadrant') draft.groupMode = 'none';
                 const groupModeSelect = field('groupMode');
-                if (groupModeSelect) {
-                    groupModeSelect.innerHTML = optionHtml([
-                        { id: '', name: __tmT("task.keepCurrentGroup") }, ...['none', 'doc', 'time', 'quadrant', 'task']
-                            .map(id => ({ id, name: id === 'quadrant' && draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant' ? __tmT("task.quadrantBoardIsPinned") : __tmGetGroupModeLabel(id), disabled: id === 'quadrant' && draft.viewId === 'kanban' && draft.kanbanBoardMode === 'quadrant' }))
-                    ], draft.groupMode || '');
-                }
+                if (groupModeSelect) groupModeSelect.innerHTML = groupModeOptions();
                 q('[data-kanban-field]', root).hidden = isComboBoard || draft.viewId !== 'kanban';
                 const usesGrouping = !isComboBoard && draft.viewId !== 'home';
                 field('groupMode').disabled = !usesGrouping;

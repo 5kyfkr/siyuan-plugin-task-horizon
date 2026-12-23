@@ -4905,6 +4905,10 @@ return false;
             if (target instanceof HTMLElement) return target;
             return String(source.getAttribute('data-doc') || '').trim() === docId ? source : null;
         }
+        if (kind === 'heading-name') {
+            const key = __tmGetHeadingNameKey(task);
+            return root.querySelector(`.tm-kanban-col[data-kind="heading-name"][data-col-key="${CSS.escape(key)}"]`);
+        }
         if (kind === 'heading') {
             const docId = String(task?.root_id || task?.docId || '').trim();
             const headingId = String(task?.h2Id || task?.headingId || '__none__').trim() || '__none__';
@@ -4925,7 +4929,7 @@ return false;
         const quadrantBoardMode = typeof __tmGetKanbanBoardMode === 'function'
             && __tmGetKanbanBoardMode() === 'quadrant';
         let kind = 'ungrouped';
-        if (state.groupByDocName) kind = 'doc';
+        if (state.groupByDocName && column.dataset.kind !== 'heading-name') kind = 'doc';
         else if (state.groupByTime) kind = 'time';
         else if (state.quadrantEnabled && !quadrantBoardMode) kind = 'quadrant';
         else if (state.groupByTaskName) kind = 'task';
@@ -4991,6 +4995,7 @@ return false;
         if (!taskLike) return '';
         const quadrantBoardMode = typeof __tmGetKanbanBoardMode === 'function'
             && __tmGetKanbanBoardMode() === 'quadrant';
+        if (state.groupByHeadingName && __tmIsHeadingMergeTab()) return __tmGetHeadingNameKey(taskLike);
         if (state.groupByDocName) {
             const docId = String(taskLike.root_id || taskLike.docId || '').trim();
             const headingLevel = __tmNormalizeHeadingLevel(SettingsStore.data.taskHeadingLevel || 'h2');
@@ -5009,9 +5014,10 @@ return false;
     function __tmGetKanbanExpectedProjectionGroupKeys(task, column) {
         const taskLike = (task && typeof task === 'object') ? task : null;
         const columnId = __tmGetKanbanProjectionColumnId(column);
-        if (!taskLike || !columnId) return [];
+        if (!taskLike || !columnId || column.dataset.kind === 'heading-name') return [];
         const quadrantBoardMode = typeof __tmGetKanbanBoardMode === 'function'
             && __tmGetKanbanBoardMode() === 'quadrant';
+        if (state.groupByHeadingName && __tmIsHeadingMergeTab()) return [`kanban_${columnId}_${__tmGetHeadingNameKey(taskLike)}`];
         if (state.groupByDocName) {
             const docId = String(taskLike.root_id || taskLike.docId || '__unknown__').trim() || '__unknown__';
             const headingLevel = __tmNormalizeHeadingLevel(SettingsStore.data.taskHeadingLevel || 'h2');
@@ -5069,7 +5075,7 @@ return false;
             && __tmGetKanbanBoardMode() === 'quadrant';
         const grouped = !!(state.groupByDocName || state.groupByTaskName || state.groupByTime
             || (state.quadrantEnabled && !quadrantBoardMode));
-        if (!grouped) return target.querySelector(':scope > .tm-kanban-col-body');
+        if (!grouped || target.dataset.kind === 'heading-name') return target.querySelector(':scope > .tm-kanban-col-body');
 
         const targetTask = __tmTaskStateKernel.getTask(card.getAttribute('data-id'));
         const expectedGroupKeys = __tmGetKanbanExpectedProjectionGroupKeys(targetTask, target);
@@ -5161,7 +5167,7 @@ return false;
             && cards.some((node) => node.classList.contains('tm-kanban-card--sub'))) return false;
         if (!visibleByCompletion || !Number.isFinite(taskRank)) {
             // Hiding cards alone cannot remove dynamic columns or grouped shells.
-            if (['time', 'doc', 'heading'].includes(sourceColumnKind)
+            if (['time', 'doc', 'heading', 'heading-name'].includes(sourceColumnKind)
                 || cards.some((node) => node.closest('.tm-kanban-group'))) return false;
             const affectedColumns = new Set();
             cards.forEach((node) => {
@@ -5203,7 +5209,7 @@ return false;
         const expectedGroupKeys = __tmGetKanbanExpectedProjectionGroupKeys(task, targetColumn);
         const groupContainerChanged = expectedGroupKeys.length > 0 && !expectedGroupKeys.includes(sourceGroupKey);
         if (!isSubtaskCard && (targetColumn !== sourceColumn || groupContainerChanged)
-            && (sourceGroup instanceof HTMLElement || ['time', 'doc', 'heading'].includes(sourceColumnKind))) return false;
+            && (sourceGroup instanceof HTMLElement || ['time', 'doc', 'heading', 'heading-name'].includes(sourceColumnKind))) return false;
         let targetContainer = card.parentElement;
         if (!isSubtaskCard && pinned && !pinWithinGroups) {
             targetContainer = __tmEnsureKanbanPinnedProjectionContainer(targetColumn);
@@ -7995,6 +8001,11 @@ return false;
                 }
                 const cell = node.querySelector('.tm-custom-field-cell');
                 if (cell instanceof HTMLElement) {
+                    if (field.type === 'text') {
+                        const text = String(__tmNormalizeCustomFieldValue(field, value) || '').trim();
+                        if (text) node.title = text;
+                        else node.removeAttribute('title');
+                    }
                     cell.innerHTML = __tmBuildCustomFieldDisplayHtml(field, value, {
                         allowEmpty: false,
                         maxTags: String(field?.type || '').trim() === 'multi' ? 2 : 1,
@@ -11810,6 +11821,7 @@ return false;
                 try { return JSON.stringify(activeRule); } catch (e) { return String(activeRule?.id || ''); }
             })() : '',
             groupByDocName: !!state.groupByDocName,
+            groupByHeadingName: !!state.groupByHeadingName,
             groupByTaskName: !!state.groupByTaskName,
             groupByTime: !!state.groupByTime,
             quadrantEnabled: !!state.quadrantEnabled,
@@ -11858,7 +11870,7 @@ return false;
         if (!cache || !meta || !Array.isArray(cache.rows)) return false;
         const keys = [
             'filteredTasksRef', 'taskTreeRef', 'taskDocHeadingGroupTasksRef', 'filterRulesRef', 'taskStoreRevision', 'viewMode',
-            'activeDocId', 'currentGroupId', 'currentRule', 'searchKeyword', 'searchFields', 'listRenderSignature', 'activeRuleSignature', 'groupByDocName',
+            'activeDocId', 'currentGroupId', 'currentRule', 'searchKeyword', 'searchFields', 'listRenderSignature', 'activeRuleSignature', 'groupByDocName', 'groupByHeadingName',
             'groupByTaskName', 'groupByTime', 'quadrantEnabled', 'showCompletedTasks',
             'docTabsArchiveMode', 'calendarSidebarChecklistRender', 'calendarSidebarChecklistMounted', 'isDark', 'collapsedTaskIds', 'collapsedGroups',
             'expandedCompletedGroups', 'todayKey', 'settingsSignature',
@@ -12238,6 +12250,19 @@ return false;
                     walkTaskList(group.items, 0);
                 }
             });
+            appendCompletedRootGroup();
+            rows.__tmTotalTaskCount = Array.isArray(state.filteredTasks) ? state.filteredTasks.length : builtTaskRows;
+            rows.__tmHasMoreTaskRows = builtTaskRows < rows.__tmTotalTaskCount;
+            return maxTaskRows === Number.POSITIVE_INFINITY && cacheableMode ? __tmRememberTaskRowModelCache(rows, cacheMeta) : rows;
+        }
+
+        if (state.groupByHeadingName && __tmIsHeadingMergeTab()) {
+            const labelColor = __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark);
+            for (const { key, label, headingLevel, items } of __tmBuildDocHeadingNameBuckets(normalRoots, alwaysVisibleHeadingTasks)) {
+                const collapsed = !!state.collapsedGroups?.has(key);
+                rows.push({ type: 'group', kind: 'heading-name', key, label, headingLevel, labelColor, count: items.length, collapsed });
+                if (!collapsed) walkTaskList(sortRowModelGroupItems(items), 0);
+            }
             appendCompletedRootGroup();
             rows.__tmTotalTaskCount = Array.isArray(state.filteredTasks) ? state.filteredTasks.length : builtTaskRows;
             rows.__tmHasMoreTaskRows = builtTaskRows < rows.__tmTotalTaskCount;

@@ -94,7 +94,7 @@
         const includeQuickAddDoc = opts.includeQuickAddDoc !== false;
         const quickAddDocId = includeQuickAddDoc ? String(SettingsStore?.data?.newTaskDocId || '').trim() : '';
         const excludedDocIds = __tmNormalizeDocGroupExcludedDocIds(__tmGetExcludedDocIdsForGroup(groupId));
-        const otherBlockRefs = groupId === 'all' ? [] : __tmNormalizeOtherBlockRefs(__tmGetOtherBlockRefsByGroup(groupId));
+        const otherBlockRefs = groupId === 'all' || opts.includeOtherBlocks === false ? [] : __tmNormalizeOtherBlockRefs(__tmGetOtherBlockRefsByGroup(groupId));
         const otherBlockRefsSig = otherBlockRefs.map((item) => item.id).join(',');
         const pinnedSig = __tmGetDocPinnedIdsForGroup(groupId).join(',');
         const entries = __tmBuildDocGroupLoaderSourceEntries(groupId, groups, group);
@@ -177,13 +177,14 @@
     function __tmGetDocGroupResolvedMemoryCache(ctx) {
         const ttlMs = Number(__TM_RESOLVED_DOC_IDS_CACHE_TTL_MS) || (10 * 60 * 1000);
         const now = Date.now();
-        const mapEntry = __tmResolvedDocIdsCacheMap instanceof Map ? __tmResolvedDocIdsCacheMap.get(ctx.memoryKey) : null;
-        if (mapEntry && Array.isArray(mapEntry.ids) && (now - Number(mapEntry.t || 0)) < ttlMs) {
-            return mapEntry.ids.slice();
-        }
-        const lastEntry = __tmResolvedDocIdsCache;
-        if (lastEntry && lastEntry.key === ctx.memoryKey && Array.isArray(lastEntry.ids) && (now - Number(lastEntry.t || 0)) < ttlMs) {
-            return lastEntry.ids.slice();
+        const entry = (__tmResolvedDocIdsCacheMap instanceof Map && __tmResolvedDocIdsCacheMap.get(ctx.memoryKey))
+            || (__tmResolvedDocIdsCache?.key === ctx.memoryKey && __tmResolvedDocIdsCache);
+        if (entry && Array.isArray(entry.ids) && now - Number(entry.t || 0) < ttlMs) {
+            if (entry.source === 'persisted') {
+                if (ctx.skipPersistedScope) return null;
+                if (ctx.opts?.scopeProof) ctx.opts.scopeProof.stale = true;
+            }
+            return entry.ids.slice();
         }
         return null;
     }
@@ -198,8 +199,8 @@
         const refs = Array.isArray(ctx.otherBlockRefs) ? ctx.otherBlockRefs : [];
         if (!refs.length) return [];
         let rows = [];
-        try { rows = await API.getOtherBlocksByIds(refs.map((item) => item.id)); } catch (e) {
-            if (ctx.opts?.completeScope) throw e;
+        try { rows = await API.getOtherBlocksByIds(refs.map((item) => item.id), { strictScope: !!ctx.opts?.strictScope }); } catch (e) {
+            if (ctx.opts?.completeScope || ctx.opts?.strictScope) throw e;
             rows = [];
         }
         const rowsById = new Map();
@@ -299,7 +300,10 @@
         try {
             const opts = (options && typeof options === 'object') ? options : {};
             const cached = Array.isArray(cachedIds) ? cachedIds.slice() : [];
+            const generation = state.__tmDocumentLoadGeneration;
+            const superseded = () => state.__tmBoardSnapshotPreview || generation !== state.__tmDocumentLoadGeneration;
             __tmScheduleIdleTask(() => {
+                if (superseded()) return;
                 resolveDocIdsFromGroups({
                     ...opts,
                     groupId: ctx.groupId,
@@ -309,6 +313,7 @@
                     verifyCachedScope: false,
                     preferFastScope: false,
                 }).then((freshIds) => {
+                    if (superseded()) return;
                     const fresh = Array.isArray(freshIds) ? freshIds : [];
                     if (__tmHashIds(fresh) === __tmHashIds(cached)) return;
                     if (String(SettingsStore?.data?.currentGroupId || 'all').trim() !== ctx.groupId) return;
@@ -357,6 +362,7 @@
             } catch (e) {}
             const scopeCache = __tmGetCachedDocScope(ctx.scopeKey);
             if (scopeCache && Array.isArray(scopeCache.docIds) && scopeCache.docIds.length > 0) {
+                if (opts.scopeProof) opts.scopeProof.stale = true;
                 const ids = __tmRememberDocGroupResolvedScope(ctx, scopeCache.docIds, 'persisted');
                 __tmScheduleDocGroupScopeVerification(ctx, opts, ids, 'doc-scope-cache-corrected');
                 return ids.slice();
@@ -375,6 +381,21 @@
                 __tmResolvedDocIdsPromise = null;
             }
         }
+    }
+
+    // Read-only consumers must not overwrite the active view's scope metadata
+    // or inherit its quick-first-paint limits, date windows or persisted scope.
+    async function __tmResolveCompleteTaskDocIds(groupId, includeQuickAddDoc = true, includeOtherBlocks = true) {
+        return __tmResolveDocGroupFreshIds(__tmBuildDocGroupLoaderContext({
+            groupId, includeQuickAddDoc, completeScope: true, includeOtherBlocks,
+        }));
+    }
+
+    async function __tmResolveCompleteTaskGroupScopes(groups, includeOtherBlocks = true) {
+        return Promise.all(groups.filter(group => String(group?.id || '').trim()).map(async group => {
+            const gid = String(group.id).trim();
+            return { group, gid, ids: await __tmResolveCompleteTaskDocIds(gid, false, includeOtherBlocks) };
+        }));
     }
 
     // Resolve publication scope independently of the current view and its date window.
@@ -478,10 +499,20 @@
             if (structuredFields.includes(field) && typeof value === 'string' && /^[\[{]/.test(value.trim())) {
                 try { value = JSON.parse(value); } catch (e) {}
             }
-            // Packed snapshots omit empty custom fields. Only visible comparisons
-            // equate that omission with an empty map; raw SQL receipts stay exact.
-            if (options.raw !== true && field === 'customFieldValues' && value === '') return {};
-            if (value && typeof value === 'object') return __tmStableSettingsJsonValue(value);
+            // Packed snapshots may omit empty structured fields. Normalize only
+            // visible comparisons; raw SQL receipts stay exact.
+            if (options.raw !== true && value === '') {
+                if (field === 'customFieldValues' || field === 'attachmentMeta') return {};
+                if (field === 'attachments') return [];
+            }
+            if (value && typeof value === 'object') {
+                const stable = __tmStableSettingsJsonValue(value);
+                // Snapshots rebuild a default anchor for disabled rules. Only the
+                // board comparison may omit it; keep the live rule and SQL receipt intact.
+                if (field === 'repeatRule' && options.ignoreDisabledRepeatAnchor && options.raw !== true
+                    && stable.enabled === false && stable.type === 'none') stable.anchorDate = undefined;
+                return stable;
+            }
             if (typeof value === 'boolean') return value ? '1' : '';
             return String(value ?? '');
         });
@@ -563,42 +594,356 @@
                 const id = String(id0 || '').trim();
                 const task = id ? map[id] : null;
                 if (!task || typeof task !== 'object') return;
-                const childIds = (Array.isArray(task.children) ? task.children : [])
-                    .map((item) => String(item?.id || item?.blockId || '').trim())
-                    .filter(Boolean)
-                    .join(',');
-                rows.push([
-                    id,
-                    String(task.blockId || '').trim(),
-                    String(task.content || task.markdown || task.text || '').trim(),
-                    (typeof __tmIsTaskDoneEffective === 'function' ? __tmIsTaskDoneEffective(task) : task.done === true) ? 1 : 0,
-                    task.pinned ? 1 : 0,
-                    String(task.startDate || task.start_date || '').trim(),
-                    String(task.completionTime || task.completion_time || task.taskCompleteAt || '').trim(),
-                    String(task.customTime || task.custom_time || '').trim(),
-                    String(task.taskCompleteAt || task.task_complete_at || '').trim(),
-                    String(task.created || '').trim(),
-                    String(task.updated || task.updatedAt || '').trim(),
-                    String(task.root_id || task.docId || '').trim(),
-                    String(task.docName || '').trim(),
-                    String(task.parentTaskId || '').trim(),
-                    String(task.h2 || '').trim(),
-                    String(task.h2Id || '').trim(),
-                    String(task.remark || '').trim(),
-                    String(task.duration || '').trim(),
-                    String(task.priority || '').trim(),
-                    String(task.customStatus || task.status || '').trim(),
-                    String(task.customFields ? JSON.stringify(task.customFields) : '').trim(),
-                    buildVerifyTaskFieldSignature(task),
-                    Number.isFinite(Number(task.level)) ? Number(task.level) : '',
-                    Number.isFinite(Number(task.docSeq)) ? Number(task.docSeq) : '',
-                    childIds,
-                ].join('\u0001'));
+                rows.push(Object.values(buildVerifyTaskRow(task, id)).join('\u0001'));
             });
             return JSON.stringify(rows);
         } catch (e) {
             return '';
         }
+    }
+
+    function buildVerifyTaskRow(task, id, options) {
+        const childIds = (Array.isArray(task.children) ? task.children : [])
+            .map((item) => String(item?.id || item?.blockId || '').trim())
+            .filter(Boolean)
+            .join(',');
+        return {
+            id,
+            blockId: String(task.blockId || '').trim(),
+            content: String(task.content || task.markdown || task.text || '').trim(),
+            done: (typeof __tmIsTaskDoneEffective === 'function' ? __tmIsTaskDoneEffective(task) : task.done === true) ? 1 : 0,
+            pinned: task.pinned ? 1 : 0,
+            startDate: String(task.startDate || task.start_date || '').trim(),
+            completionTime: String(task.completionTime || task.completion_time || task.taskCompleteAt || '').trim(),
+            customTime: String(task.customTime || task.custom_time || '').trim(),
+            taskCompleteAt: String(task.taskCompleteAt || task.task_complete_at || '').trim(),
+            created: String(task.created || '').trim(),
+            updated: options?.compareUpdated === false ? '' : String(task.updated || task.updatedAt || '').trim(),
+            root_id: String(task.root_id || task.docId || '').trim(),
+            docName: String(task.docName || '').trim(),
+            parentTaskId: String(task.parentTaskId || '').trim(),
+            h2: String(task.h2 || '').trim(),
+            h2Id: String(task.h2Id || '').trim(),
+            remark: String(task.remark || '').trim(),
+            duration: String(task.duration || '').trim(),
+            priority: String(task.priority || '').trim(),
+            customStatus: String(task.customStatus || task.status || '').trim(),
+            customFields: String(task.customFields ? JSON.stringify(task.customFields) : '').trim(),
+            fieldSignature: buildVerifyTaskFieldSignature(task, options),
+            level: Number.isFinite(Number(task.level)) ? Number(task.level) : '',
+            docSeq: Number.isFinite(Number(task.docSeq)) ? Number(task.docSeq) : '',
+            children: childIds,
+        };
+    }
+
+    function __tmBuildComboBoardPreviewDocOrder(saved, groupIds, docIds) {
+        const key = __tmGetDocTabOrderSettingsKey();
+        const matched = saved?.key === key;
+        const byGroup = __tmSelectTaskSnapshotDocTabOrders(matched ? saved.byGroup : null, groupIds, docIds);
+        const memory = state.__tmDocTabOrderKey === key ? state.__tmDocTabOrderByGroup : null;
+        const missing = groupIds.filter(id => !memory?.[id]?.length && !byGroup[id]?.length);
+        const groups = Object.keys(byGroup).length;
+        const unresolvedGroupIds = [];
+        // Older checkpoints and coalesced saves may lack tab order. Sort the
+        // snapshot documents in their own scopes, not the current filtered tabs.
+        if (missing.length) {
+            const scopes = Object.values(state.__tmCustomBoardSequenceScopesByBoard || {}).flat();
+            for (const id of missing) {
+                // For explicit-document boards an 'all' sequence only lists
+                // ungrouped documents. The tab order covers the whole scope.
+                const members = new Set(id === 'all' ? docIds : scopes
+                    .filter(scope => scope.kind === 'docGroup' && scope.boardKey === id)
+                    .flatMap(scope => scope.docIds));
+                const docs = state.taskTree.filter(doc => members.has(doc.id));
+                if (docs.length) {
+                    byGroup[id] = __tmSortDocEntriesForTabs(docs, id, { cachedOnly: true }).map(doc => doc.id);
+                    unresolvedGroupIds.push(id);
+                }
+            }
+        }
+        return { key, byGroup, authoritative: unresolvedGroupIds.length === 0, unresolvedGroupIds };
+    }
+
+    // Authoritative tab order is loaded independently of task freshness. A
+    // snapshot can have perfectly current tasks while its document groups were
+    // ordered from a legacy, incomplete checkpoint.
+    async function __tmRefreshBoardDocTabOrderForVerification(options = {}) {
+        const opts = (options && typeof options === 'object') ? options : {};
+        if (String(state?.viewMode || '').trim() !== 'comboBoard'
+            || typeof __tmResolveCurrentGroupAllDocEntries !== 'function'
+            || typeof __tmGetCurrentCustomBoardDocTabOrderGroupIds !== 'function') {
+            return { changed: false, updated: false, groupIds: [] };
+        }
+        const isCurrent = typeof opts.isCurrent === 'function' ? opts.isCurrent : () => true;
+        const currentGroupId = String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+        const groupIds = __tmGetCurrentCustomBoardDocTabOrderGroupIds({ groupId: currentGroupId });
+        if (!groupIds.length) return { changed: false, updated: false, groupIds };
+        const entries = await Promise.all(groupIds.map(async (groupId) => {
+            try {
+                const list = await __tmResolveCurrentGroupAllDocEntries({ groupId, includeCurrent: true });
+                return { groupId, entries: Array.isArray(list) ? list : null };
+            } catch (e) {
+                return { groupId, entries: null };
+            }
+        }));
+        if (!isCurrent()) return { changed: false, updated: false, groupIds, stale: true };
+        const key = __tmGetDocTabOrderSettingsKey();
+        if (!key) return { changed: false, updated: false, groupIds };
+        const previousKey = state.__tmDocTabOrderKey;
+        const before = new Map(groupIds.map((groupId) => {
+            let order = null;
+            try {
+                if (typeof __tmGetKanbanDocTabOrderForGroup === 'function') {
+                    order = __tmGetKanbanDocTabOrderForGroup(groupId, currentGroupId);
+                }
+            } catch (e) {}
+            if (!Array.isArray(order) && previousKey === key) {
+                order = state.__tmDocTabOrderByGroup?.[groupId];
+            }
+            return [groupId, JSON.stringify(Array.isArray(order) ? order : [])];
+        }));
+        const next = previousKey === key && state.__tmDocTabOrderByGroup
+            && typeof state.__tmDocTabOrderByGroup === 'object'
+            ? { ...state.__tmDocTabOrderByGroup } : {};
+        let applied = false;
+        for (const entry of entries) {
+            if (!Array.isArray(entry.entries) || !entry.entries.length) continue;
+            const ids = Array.from(new Set(entry.entries
+                .map((doc) => String(doc?.id || doc || '').trim()).filter(Boolean)));
+            if (!ids.length) continue;
+            next[entry.groupId] = ids;
+            applied = true;
+        }
+        if (!applied) return { changed: false, updated: false, groupIds };
+        const changed = groupIds.some((groupId) => JSON.stringify(next[groupId] || []) !== before.get(groupId));
+        state.__tmDocTabOrderByGroup = next;
+        state.__tmDocTabOrderKey = key;
+        if (changed) {
+            try {
+                if (typeof __tmInvalidateFilteredTaskDerivedStateCache === 'function') {
+                    __tmInvalidateFilteredTaskDerivedStateCache();
+                }
+                __tmRecomputeTaskProjection({ reason: 'doc-tab-order-verify' });
+            } catch (e) {}
+        }
+        return { changed, updated: changed || previousKey !== key, groupIds };
+    }
+
+    function __tmGetComboBoardRefreshDocOrders() {
+        const groupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
+        let docsInOrder, docOrderById;
+        // Compare relative order only for documents with tasks in each
+        // document-grouped column, using the same comparator as the renderer.
+        return (state.customBoardProjection || []).map(column => {
+            if (__tmNormalizeCustomBoardGroupMode(column?.groupMode) !== 'doc') return [];
+            const { groupedRootTasks } = __tmSplitCustomBoardRoots(column.tasks || [], 'doc');
+            const docs = Array.from(new Set(groupedRootTasks.map(task =>
+                String(task?.root_id || task?.docId || '').trim() || '__unknown__')));
+            if (docs.length <= 1) return docs;
+            docsInOrder ||= __tmGetKanbanOrderedDocTabIds(groupId);
+            docOrderById ||= __tmBuildKanbanDocOrderIndex();
+            return docs.sort(__tmCreateCustomBoardDocGroupComparator(column, groupId, docsInOrder, docOrderById));
+        });
+    }
+
+    function __tmCaptureBoardRefreshView(modal) {
+        const mode = state.viewMode;
+        const listLike = mode === 'list' || mode === 'checklist';
+        if ((!listLike && !['kanban', 'comboBoard'].includes(mode)) || modal?.dataset.tmRenderMode !== mode
+            || modal.hasAttribute('data-tm-view-switch-pending') || state.homepageOpen || state.attachmentLibraryOpen
+            || modal.querySelector('[data-tm-board-loading]')) return null;
+        const bodySelector = mode === 'checklist' ? '.tm-body--checklist .tm-checklist-scroll'
+            : mode === 'list' ? '.tm-body--list #tmTaskTable tbody' : '.tm-body--kanban .tm-kanban';
+        const body = modal.querySelector(bodySelector);
+        if (!body) return null;
+        // A view switch can mount a new window before its cached projection signature is rebuilt.
+        const rowViewSignature = listLike ? __tmBuildCurrentViewDomRenderSignature(mode, { useMountedWindow: true }) : '';
+        if (listLike && !rowViewSignature) return null;
+        const taskIds = tasks => (tasks || []).map(task => task.id);
+        const docStateCache = new Map();
+        const kanban = state.__tmBoardSnapshotPreview?.kanban;
+        return {
+            scopeKey: __tmBuildTaskSnapshotScopeKey(state.__tmLoadedDocIdsForTasks, SettingsStore.data.currentGroupId),
+            columns: mode === 'comboBoard'
+                ? new Map((state.customBoardProjection || []).map(column => ['custom:' + column.id, { tasks: column.tasks }]))
+                : (mode === 'kanban' && kanban && kanban.flat === state.flatTasks && kanban.filtered === state.filteredTasks ? kanban.columns : null),
+            modal, mode, rowBody: listLike ? body : null, flat: state.flatTasks, job: state.__tmProgressiveViewRender,
+            docOrders: mode === 'comboBoard' ? __tmGetComboBoardRefreshDocOrders() : [],
+            shell: {
+                context: __tmGetViewSwitchWindowContextKey(mode),
+                'doc-order': mode !== 'comboBoard' ? JSON.stringify(state.__tmDocTabOrderByGroup || {}) : '',
+                'doc-tabs': mode !== 'comboBoard' ? JSON.stringify((state.taskTree || []).map(doc => [doc.id, doc.name || '', doc.alias || '',
+                    doc.icon || '', doc.created || '', __tmGetDocTaskStateForTabs(doc, docStateCache)])) : '',
+                'filtered-tabs': JSON.stringify(state.filteredDocIdsForTabs || []),
+                'other-block-tab': mode !== 'comboBoard' && (state.otherBlocks || []).length > 0,
+                'row-view': rowViewSignature,
+                'board-config': mode === 'comboBoard' ? JSON.stringify((state.customBoardProjection || []).map(({ tasks, ...column }) => column)) : '',
+            },
+            order: mode === 'comboBoard'
+                ? (state.customBoardProjection || []).map(column => JSON.stringify(taskIds(column.tasks)))
+                : [JSON.stringify(taskIds(state.filteredTasks))],
+        };
+    }
+
+    function __tmPatchSnapshotCustomFieldRows(after, changedIds) {
+        const selector = after.mode === 'list' ? 'tr[data-id]' : '.tm-checklist-item[data-id]';
+        const dirty = new Set(changedIds);
+        for (const node of after.rowBody.querySelectorAll(selector)) {
+            const id = node.dataset.id;
+            if (!dirty.has(id)) continue;
+            __tmUpdateTaskCustomFieldsInDOM(node, after.flat[id]);
+            __tmUpdateTaskScoreInDOM(node, after.flat[id]);
+        }
+        // In-place hydration may already have removed a cleared key from both copies.
+        for (const id of dirty) __tmRefreshVisibleTaskDetailForTask(id, { patch: { customFieldValues: true } });
+    }
+
+    function __tmConfirmBoardRefreshView(before, modal, changedFieldTaskIds) {
+        const reject = () => '';
+        if (!before) return reject('preview-not-mounted');
+        if (before.modal !== modal) return reject('modal-changed');
+        const after = __tmCaptureBoardRefreshView(modal);
+        if (!after || after.mode !== before.mode || after.rowBody !== before.rowBody) return reject('view-changed');
+        if (before.scopeKey !== after.scopeKey) return reject('preview-scope-changed');
+        const shellChange = Object.keys(before.shell).find(key => before.shell[key] !== after.shell[key]);
+        if (shellChange) return reject('shell-' + shellChange);
+        // Task edits can add/remove a document group. Leave that to the
+        // column patch; also target any column whose shared groups reordered.
+        const targetColumns = new Set();
+        const columnKey = index => 'custom:' + String(state.customBoardProjection[index]?.id || '').trim();
+        before.docOrders.forEach((previous, index) => {
+            const next = after.docOrders[index];
+            if (previous.length < 2 || next.length < 2) return;
+            const positions = new Map(next.map((id, i) => [id, i]));
+            let last = -1;
+            for (const id of previous) {
+                const position = positions.get(id);
+                if (position === undefined) continue;
+                if (position < last) {
+                    targetColumns.add(columnKey(index));
+                    return;
+                }
+                last = position;
+            }
+        });
+        const schema = globalThis.__tmTaskFieldSchema;
+        const listLike = !!after.rowBody;
+        // docSeq already has a numeric slot in buildVerifyTaskRow. Don't count it
+        // a second time inside the opaque card field signature.
+        const fields = schema.getFields().filter(field => listLike || field !== 'docSeq');
+        // A SQL update stamp is not card content. Rows can display that stamp.
+        const fieldOptions = { compareUpdated: listLike, ignoreDisabledRepeatAnchor: true,
+            fields, structuredFields: schema.getGroup('structured'), readKeys: fields.map(field => schema.getReadKeys(field)) };
+        const changedIds = [], parentIds = new Set();
+        let fieldSampleTasks = 0, removedTasks = 0;
+        let customOnlyRows = 0, sequenceOnly = 0;
+        let rowKeys, scoreOptions;
+        const row = (task, id) => Object.assign(buildVerifyTaskRow(task, id, fieldOptions), {
+            markdown: String(task.markdown || '').trim(),
+            priorityScore: task.priorityScore ?? null,
+            sourceTaskId: task.sourceTaskId || task.recurringSourceTaskId || '',
+            headingLevel: task.headingLevel || task.heading_level || '',
+            h2Path: task.h2Path || '',
+            h2Sort: Number.isFinite(Number(task.h2Sort)) ? Number(task.h2Sort) : '',
+            h2Created: task.h2Created || '',
+            h2Rank: Number.isFinite(Number(task.h2Rank)) ? Number(task.h2Rank) : '',
+        });
+        const scan = (id, oldTask, task) => {
+            if (task && task === oldTask) {
+                // Hydration updates every mounted copy in place, including before.flat.
+                if (!changedFieldTaskIds?.has(id)) return;
+                if (listLike) customOnlyRows++;
+            } else if (task && oldTask) {
+                const previous = row(oldTask, id), next = row(task, id);
+                // Query clones omit derived scores. Compare the displayed score to a fresh
+                // calculation, not to a cache miss. Never recompute the mounted side.
+                if (Number.isFinite(previous.priorityScore) && next.priorityScore === null) {
+                    scoreOptions ||= { nowTs: Date.now(), timeInfoMemo: new Map() };
+                    next.priorityScore = __tmComputePriorityScore(task, scoreOptions);
+                }
+                rowKeys ||= Object.keys(previous);
+                if (rowKeys.every(key => previous[key] === next[key])) return;
+                // Inserting a block can renumber the rest of the document. Sequence is
+                // placement, not card content. Compare actual lane order below instead.
+                if (!listLike && before.columns && previous.docSeq !== next.docSeq
+                    && rowKeys.every(key => key === 'docSeq' || previous[key] === next[key])) {
+                    sequenceOnly++;
+                    return;
+                }
+                // Inspect only a bounded sample of changed pairs when deciding whether
+                // a list refresh only changed custom fields.
+                if (listLike && fieldSampleTasks < 32) {
+                    fieldSampleTasks++;
+                    const diffs = new Set(rowKeys.filter(key => key !== 'fieldSignature' && previous[key] !== next[key]));
+                    if (previous.fieldSignature !== next.fieldSignature) {
+                        const oldFields = JSON.parse(previous.fieldSignature), newFields = JSON.parse(next.fieldSignature);
+                        fields.forEach((name, i) => {
+                            if (oldFields[i] === newFields[i]
+                                || JSON.stringify(oldFields[i]) === JSON.stringify(newFields[i])) return;
+                            diffs.add(name);
+                        });
+                    }
+                    if (diffs.size === 1 && diffs.has('customFieldValues')) customOnlyRows++;
+                }
+            } else if (!task) removedTasks++;
+            changedIds.push(id);
+            let parent = oldTask?.parentTaskId || oldTask?.parent_task_id;
+            while (parent && !parentIds.has(parent)) {
+                parentIds.add(parent);
+                const ancestor = before.flat[parent];
+                parent = ancestor?.parentTaskId || ancestor?.parent_task_id;
+            }
+        };
+        const oldIds = Object.keys(before.flat);
+        const nextIds = Object.keys(after.flat);
+        for (const id of oldIds) scan(id, before.flat[id], after.flat[id]);
+        for (const id of nextIds) if (!before.flat[id]) scan(id, null, after.flat[id]);
+        if (listLike && changedIds.length) {
+            // Every changed pair must be checked, not just a representative sample.
+            // Never patch past the comparison bound or across a placement change.
+            if (customOnlyRows !== changedIds.length || before.order[0] !== after.order[0]
+                || state.quadrantEnabled || state.searchKeyword || globalThis.__tmIsViewDomCommitBlocked?.(after.mode)) return reject('rows-changed');
+            __tmPatchSnapshotCustomFieldRows(after, changedIds);
+        }
+        let patchIds = changedIds;
+        let removed;
+        if (!listLike && removedTasks && before.columns) {
+            // Only the same-scope verification can prove removal. Reconcile every
+            // former occurrence and progress counter, including deferred columns.
+            removed = new Set(changedIds.filter(id => !after.flat[id]));
+            const affected = task => removed.has(task.id);
+            for (const [key, column] of before.columns) {
+                if (!column.tasks?.some(affected) && !column.progress?.some(affected)) continue;
+                targetColumns.add(key);
+            }
+            patchIds = changedIds.filter(id => !removed.has(id));
+            if (!patchIds.length && !targetColumns.size && parentIds.size) patchIds = Array.from(parentIds);
+        }
+        // Even when the filtered IDs are unchanged, document flow and progress
+        // (which includes hidden tasks) may have changed within a column.
+        let previousColumns = after.mode === 'kanban' && (patchIds.length || sequenceOnly) ? before.columns : null;
+        for (const [index, order] of before.order.entries()) {
+            if (order === after.order[index]) continue;
+            if (removed && JSON.stringify(JSON.parse(order).filter(id => !removed.has(id))) === after.order[index]) continue;
+            if (after.mode === 'comboBoard') targetColumns.add(columnKey(index));
+            else if (after.mode === 'kanban' && before.columns) previousColumns = before.columns;
+            else return reject('task-order-changed');
+        }
+        if (listLike || (!patchIds.length && !targetColumns.size && !previousColumns)) {
+            // Keep the loaded window while accepting the new store/projection revision.
+            const job = before.job;
+            if (job?.status === 'active' && job === state.__tmProgressiveViewRender && job.mode === after.mode) {
+                Object.assign(job, __tmGetViewWindowRevisionToken(), { tasksRef: state.filteredTasks });
+                if (listLike) job.preparedBatch = null;
+                else __tmScheduleKanbanProgressiveViewportCheck(job, 0);
+            }
+            return listLike && changedIds.length ? 'rows' : 'unchanged';
+        }
+        const patched = __tmTryRefreshKanbanColumns(modal, patchIds, {
+            parentTaskIds: Array.from(parentIds), columnKeys: Array.from(targetColumns),
+            previousColumns, preserveWindow: true, reason: 'board-snapshot-refresh',
+        });
+        return patched ? 'columns' : reject('column-patch-rejected');
     }
 
     function buildVerifyDocSignature() {
@@ -648,6 +993,56 @@
     }
 
     // 加载所有选中文档的任务（带递归支持）
+    function __tmStartBoardSnapshotPreview({ pendingGroup = false } = {}) {
+        const preview = { failed: false, pendingGroup, fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(), refresh() {
+            if (state.__tmBoardSnapshotPreview !== preview || !state.modal?.isConnected) return;
+            // Never verify the previous group's tree under the next group's ID.
+            if (preview.pendingGroup && !preview.failed) return;
+            return loadSelectedDocuments({ source: 'board-snapshot-refresh', lightweightPreviewVerify: !preview.pendingGroup });
+        } };
+        state.__tmBoardSnapshotPreview = preview;
+        return preview;
+    }
+
+    // Only these views consume the complete physical task scope. Calendar
+    // windows and whiteboard scopes have their own coverage rules.
+    function __tmSupportsDocSessionRead(mode) {
+        return mode === 'kanban' || mode === 'comboBoard' || __tmIsListLikeViewMode(mode);
+    }
+
+    // A preview is shared by regular views. If the view changes while a small
+    // repair is running, discard that attempt and verify again in the new view;
+    // only real read failures should fall back to a full-scope load.
+    async function __tmVerifyPreviewScopeWithViewRetry(options = {}) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const maxAttempts = Math.max(1, Math.min(8, Math.round(Number(opts.maxAttempts) || 4)));
+        let freshness = opts.freshness || null;
+        let readToken = opts.readToken || null;
+        let verified = null;
+        let attempts = 0;
+        let repairedDuringRetry = false;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+            attempts = attempt + 1;
+            verified = await opts.verify({ freshness, readToken });
+            if (verified?.changed === true) repairedDuringRetry = true;
+            if (verified?.complete || verified?.reason !== 'view-changed'
+                || typeof opts.canContinue !== 'function' || !opts.canContinue() || attempt === maxAttempts - 1) break;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!opts.canContinue()) return { verified: null, attempts, cancelled: true };
+            readToken = typeof opts.captureRead === 'function' ? opts.captureRead() : null;
+            freshness = await opts.probe();
+            if (!opts.canContinue()) return { verified: null, attempts, cancelled: true };
+            if (freshness?.readFailure || !freshness || freshness.status === 'unknown') {
+                verified = null;
+                break;
+            }
+        }
+        if (verified?.complete && repairedDuringRetry && !verified.changed) {
+            verified = { ...verified, changed: true };
+        }
+        return { verified, attempts };
+    }
+
     async function loadSelectedDocuments(options = {}) {
         let cancelReason;
         __tmApplyCompletedVisibilityToRuntime();
@@ -656,9 +1051,17 @@
         const getActiveModal = () => runtimeState?.getModal?.() || state.modal;
         const getCurrentViewMode = (fallback = '') => runtimeState?.getViewMode?.(fallback) || String(state.viewMode || '').trim() || String(fallback || '').trim();
         const skipRender = !!(options && options.skipRender);
+        const backgroundBlocked = () => skipRender && (state.__tmBoardSnapshotPreview || __tmIsBoardScopePending())
+            && getActiveModal()?.isConnected;
+        if (backgroundBlocked()) return false;
         // A background read may follow a foreground load but must never supersede it.
         if (!skipRender) state.__tmDocumentLoadGeneration = (Number(state.__tmDocumentLoadGeneration) || 0) + 1;
         const generation = state.__tmDocumentLoadGeneration;
+        if (!skipRender) {
+            // Owner of the latest foreground load. A view switch uses this to
+            // decide whether the new view needs a fresh replacement load.
+            state.__tmActiveDocumentLoad = { generation, openToken: token, viewMode: getCurrentViewMode('') };
+        }
         const startedOnBoard = getCurrentViewMode('') === 'comboBoard';
         const customBoardLoad = !skipRender && startedOnBoard;
         const boardId = () => String(SettingsStore.data.activeCustomBoardSetId || '').trim();
@@ -667,9 +1070,11 @@
         let loadBoard = SettingsStore.loaded ? boardId() : null;
         const isTokenCurrent = () => (runtimeState?.isCurrentOpenToken?.(token) ?? (token === (Number(state.openToken) || 0)))
             && state.__tmDocumentLoadGeneration === generation
+            && !backgroundBlocked()
             && (loadGroup === null || group() === loadGroup)
             && (getCurrentViewMode('') === 'comboBoard') === startedOnBoard
-            && (!startedOnBoard || loadBoard === null || boardId() === loadBoard);
+            && (!startedOnBoard || loadBoard === null || boardId() === loadBoard)
+            && (!options?.isCurrent || options.isCurrent());
         if (customBoardLoad && (state.__tmCustomBoardLoading || !state.customBoardProjection?.length)) {
             state.__tmCustomBoardLoading = true;
             state.__tmCustomBoardLoadingToken = token;
@@ -677,16 +1082,36 @@
         const skipStorageWrites = !!(options && options.skipStorageWrites === true)
             || globalThis.__tmSuppressStorageWrites === true;
         const deferProjection = !!(options && options.deferProjection === true);
-        const showInlineLoading = !skipRender && !(options && options.showInlineLoading === false);
+        const activeBoardPreview = !skipRender && (state.__tmBoardSnapshotPreview ?? null);
+        const showInlineLoading = !skipRender && (activeBoardPreview || options?.showInlineLoading !== false);
         const preferFastFirstPaint = !!(options && options.preferFastFirstPaint);
         const skipSnapshotFirstPaint = !!(options && options.skipSnapshotFirstPaint === true);
         const snapshotFirstPaintCachedOnly = !!(options && options.snapshotFirstPaintCachedOnly === true);
         const taskIndexFirstPaintCachedOnly = !!(options && options.taskIndexFirstPaintCachedOnly === true);
         const skipTaskIndexFirstPaint = !!(options && options.skipTaskIndexFirstPaint === true);
+        // Cold startup still requires live rows if a complete index proof fails.
+        const verifyColdIndex = options?.verifyColdIndex === true;
         const skipSessionRestoreFirstPaint = !!(options && options.skipSessionRestoreFirstPaint === true);
         const skipDocSessionRestoreFirstPaint = !!(options && options.skipDocSessionRestoreFirstPaint === true);
         const forceFastFirstPaintBudget = !!(options && options.forceFastFirstPaintBudget === true);
-        const forceFreshTasks = !!(options && options.forceFreshTasks === true);
+        if (activeBoardPreview) activeBoardPreview.failed = false;
+        const lightweightPreviewVerify = !!activeBoardPreview && options?.lightweightPreviewVerify === true;
+        const switchingPreviewGroup = activeBoardPreview?.pendingGroup && options?.source === 'switch-doc-group';
+        // If lightweight verification or the new group's index misses, the remaining
+        // path must read live rows before releasing the write barrier.
+        const forceFreshTasks = !!activeBoardPreview || verifyColdIndex || options?.forceFreshTasks === true;
+        const markScopeVerified = () => {
+            state.__tmCacheFirstPaintNeedsVerify = false;
+            state.__tmCacheFirstPaintVerifyGroupId = '';
+            state.__tmLastCacheVerifyAt = Date.now();
+        };
+        const finishBoardSnapshotRefresh = () => {
+            if (!activeBoardPreview || state.__tmBoardSnapshotPreview !== activeBoardPreview || !isTokenCurrent()) return;
+            markScopeVerified();
+            state.__tmCustomBoardScopedOrder = activeBoardPreview.docTabOrder || null;
+            state.__tmBoardSnapshotPreview = null;
+            if (getCurrentViewMode() === 'comboBoard') __tmRememberCurrentCustomBoardProjectionCache();
+        };
         state.__tmGlobalWhiteboardAuthoritativeScope = {
             complete: false,
             groupId: String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all',
@@ -704,11 +1129,12 @@
         const forceFullLoadBudget = !!(options && options.forceFullLoadBudget);
         const forceShellRender = !!(options && options.forceShellRender === true);
         const refreshAfterTaskIndexFirstPaint = !!(options && options.refreshAfterTaskIndexFirstPaint === true);
-        const waitForDocScopeResolve = !!(options && options.waitForDocScopeResolve === true);
-        const retryEmptyDocScope = !!(options && options.retryEmptyDocScope === true);
+        const waitForDocScopeResolve = !activeBoardPreview && options?.waitForDocScopeResolve === true;
+        const retryEmptyDocScope = !activeBoardPreview && options?.retryEmptyDocScope === true;
         const skipFullLoadAfterFastFirstPaint = !!(options && options.skipFullLoadAfterFastFirstPaint === true);
         const skipTaskIndexWarmup = !!(options && options.skipTaskIndexWarmup === true);
         const skipSiblingRankFirstPaint = !!(options && options.skipSiblingRankFirstPaint === true);
+        let coldTargetLoadingShellShown = false;
         const parentLookupDepthOption = Object.prototype.hasOwnProperty.call(options || {}, 'parentLookupDepth')
             ? Number(options.parentLookupDepth)
             : Number.NaN;
@@ -717,8 +1143,38 @@
         const isManagerOpenSource = sourceLabel === 'openManager'
             || sourceLabel === 'mobile-startup-auto-open'
             || sourceLabel === 'openManager-watchdog-retry';
-        const mobileManagerLoad = isManagerOpenSource
-            && (globalThis.__tmRuntimeHost?.getInfo?.()?.runtimeMobileClient ?? __tmIsRuntimeMobileClient());
+        const runtimeMobile = isManagerOpenSource || sourceLabel === 'board-snapshot-refresh'
+            ? (globalThis.__tmRuntimeHost?.getInfo?.()?.runtimeMobileClient ?? __tmIsRuntimeMobileClient()) : false;
+        const mobileManagerLoad = (isManagerOpenSource || sourceLabel === 'board-snapshot-refresh') && runtimeMobile;
+        const loadSync = !skipRender ? __tmCaptureLoadSync() : null;
+        const afterSync = options?.retriedAfterSync === true;
+        const canRetrySync = () => !afterSync && !!loadSync?.overlapped();
+        let readStage = 'settings';
+        const compareBoardPreview = !!activeBoardPreview && !activeBoardPreview.pendingGroup && sourceLabel === 'board-snapshot-refresh';
+        let previewViewBefore = null;
+        if (compareBoardPreview) {
+            try { previewViewBefore = __tmCaptureBoardRefreshView(getActiveModal()); } catch (e) {}
+        }
+        const previewTree = compareBoardPreview ? state.taskTree : null;
+        const previewFlat = compareBoardPreview ? state.flatTasks : null;
+        const rememberPreviewViewSwitch = () => {
+            // Only compare against a view that actually mounted the same preview,
+            // never one rendered after the authoritative store was replaced.
+            if (!isTokenCurrent() || state.__tmBoardSnapshotPreview !== activeBoardPreview
+                || state.taskTree !== previewTree || state.flatTasks !== previewFlat) return;
+            try {
+                const view = __tmCaptureBoardRefreshView(getActiveModal());
+                if (!view) return;
+                previewViewBefore = view;
+            } catch (e) {}
+        };
+        const previewViewMode = getCurrentViewMode();
+        // A scope switch may replace the preview with a matching snapshot, but
+        // only a verified complete read can remove the write barrier.
+        const snapshotPreviewModes = new Set(['list', 'checklist', 'timeline', 'kanban', 'comboBoard', 'calendar', 'whiteboard']);
+        const boardSnapshotFirstPaint = options?.boardSnapshotFirstPaint === true && !skipRender
+            && !forceFullLoadBudget && !state.isRefreshing && !state.homepageOpen && !state.attachmentLibraryOpen
+            && snapshotPreviewModes.has(previewViewMode);
         const isSwitchDocGroupLoad = sourceLabel === 'switch-doc-group'
             || sourceLabel === 'legacy-switch-doc-group'
             || sourceLabel.startsWith('switch-doc-group:')
@@ -745,7 +1201,7 @@
             try { __tmRememberCurrentCustomBoardProjectionCache(); } catch (e) {}
             return true;
         };
-        const renderLoadedState = () => {
+        const commitLoadedState = () => {
             if (!isTokenCurrent()) return;
             if (finishBoardProjection()) {
                 const modal = getActiveModal();
@@ -754,20 +1210,190 @@
                     if (!forceShellRender && !isSwitchDocGroupLoad && !state.homepageOpen && !state.attachmentLibraryOpen
                         && (sourceLabel === 'custom-board-change' || sourceLabel === 'custom-board-view-switch')
                         && modal?.isConnected && modal.getAttribute('data-tm-render-mode') === 'comboBoard'
-                        && modal.querySelector('.tm-body--custom-board-loading')
+                        && !__tmIsBoardScopePending() && modal.querySelector('.tm-body--custom-board-loading')
                         && !modal.querySelector('.tm-task-detail-inline-popover,.tm-checklist-sheet--open,.tm-rule-stats')
                         && !globalThis.__tmIsViewDomCommitBlocked?.('comboBoard')) {
                         patched = !!__tmRerenderCurrentViewInPlace(modal);
                     }
                 } catch (e) {}
-                if (patched) return;
+                if (patched) return true;
             }
-            prepareProgressiveRenderForCurrentView();
+            const job = prepareProgressiveRenderForCurrentView();
             if (isSwitchDocGroupLoad) {
                 __tmRenderPreservingCalendarSideDock();
                 return;
             }
-            render();
+            const modal = getActiveModal();
+            const mode = getCurrentViewMode('');
+            if (!forceShellRender && sourceLabel === 'custom-board-view-switch' && __tmIsBoardScopePending()
+                && modal?.dataset?.tmViewSwitchPending === mode && modal.classList.contains('tm-modal--mobile')
+                && __tmTrySwitchViewBodyInPlace(modal.dataset.tmRenderMode, mode)) {
+                // The modal survives this commit: release the outgoing-scope gate,
+                // not the snapshot write barrier which belongs to live verification.
+                __tmClearViewSwitchPendingShell(modal);
+                if (job) __tmScheduleProgressiveViewRender(mode, job);
+                return true;
+            }
+            // A live refresh replaces a visible snapshot preview. Keep that
+            // preview mounted until the new shell is complete instead of
+            // briefly exposing a blank white frame during the swap.
+            const retainShell = (__tmIsBoardScopePending() || afterSync || loadSync?.syncing
+                || sourceLabel === 'shortcut' || !!state.__tmBoardSnapshotPreview) && !!modal?.isConnected;
+            renderDocumentShell(retainShell);
+        };
+        const renderDocumentShell = (retainShell) => {
+            const previousShell = state.__tmPreserveShellDuringViewSwitchRender === true;
+            if (retainShell) state.__tmPreserveShellDuringViewSwitchRender = true;
+            try { render(); } finally {
+                if (retainShell) state.__tmPreserveShellDuringViewSwitchRender = previousShell;
+            }
+        };
+        const renderLoadedState = () => {
+            readStage = null;
+            if (isTokenCurrent()) commitLoadedState();
+        };
+        // A strict lookup belongs to this load only. Don't expand the same sources
+        // a second time after paint unless settings, owner or sync have changed.
+        let changedPreviewScope = null;
+        const previewScopeKey = () => __tmVerifiedIndexReadKey(group());
+        const applyScopeOrder = (docIds) => {
+            // Compare the actual rows, not just the canonical IDs in a V5 record.
+            const byId = new Map(state.taskTree.map(doc => [doc.id, doc]));
+            const ordered = __tmSortDocEntriesByPinned(docIds.map(id => byId.get(id)).filter(Boolean), group());
+            if (docIds.some((id, i) => id !== state.__tmLoadedDocIdsForTasks[i])) {
+                state.__tmLoadedDocIdsForTasks = docIds.slice();
+                if (activeBoardPreview?.docTabOrder) activeBoardPreview.docTabOrder.scope = state.__tmLoadedDocIdsForTasks;
+            }
+            if (ordered.every((doc, i) => doc === state.taskTree[i])) return false;
+            state.taskTree = ordered;
+            return true;
+        };
+        const runLightweightPreviewVerify = async () => {
+            const fallback = () => null;
+            const fieldsCurrent = () => activeBoardPreview.fieldReadKey === globalThis.__tmTaskStore?.fieldReadKey?.();
+            if (!fieldsCurrent()) return fallback(activeBoardPreview.fieldReadKey == null ? 'field-key-missing' : 'field-key-mismatch');
+            const loadedScope = __tmNormalizeDocScopeDocIds(state.__tmLoadedDocIdsForTasks);
+            if (!loadedScope.length) return fallback('empty-scope');
+            if (typeof __tmProbeCurrentGroupTaskFreshness !== 'function'
+                || typeof __tmVerifyCachedTaskScope !== 'function') return fallback('verifier-unavailable');
+            if (!isTokenCurrent()) return false;
+            // Block freshness cannot discover documents omitted by an old scope.
+            // Verify after paint, under the new generation and the same write barrier.
+            let projectionScope = null;
+            if (activeBoardPreview.verifyScope) {
+                const key = previewScopeKey();
+                const strict = { forceRefreshScope: true, skipPersistedScope: true, skipResolvedDocIdsCache: true,
+                    verifyCachedScope: false, strictScope: true, preferFastScope: false };
+                const resolved = startedOnBoard
+                    ? await __tmResolveCustomBoardSetDocumentScopes(__tmGetActiveCustomBoardSet(), strict)
+                    : { docIds: await resolveDocIdsFromGroups(strict) };
+                if (!isTokenCurrent()) return false;
+                if (key !== previewScopeKey() || loadSync.overlapped()) return fallback('scope-invalidated');
+                // Snapshots store sorted IDs, whereas the loader returns traversal order.
+                // A different order or column assignment changes the projection, not coverage.
+                const previous = new Set(loadedScope);
+                let added = 0;
+                for (const id of resolved.docIds) if (!previous.delete(id)) added++;
+                const removed = previous.size;
+                const matches = !added && !removed;
+                if (!matches) {
+                    changedPreviewScope = { key, resolved };
+                    return fallback('scope-mismatch');
+                }
+                projectionScope = { key, resolved };
+            }
+            const freshnessRead = globalThis.__tmTaskStore?.captureRead?.(loadedScope) || null;
+            const freshness = await __tmProbeCurrentGroupTaskFreshness({
+                docIds: loadedScope,
+                taskTree: state.taskTree,
+            });
+            if (!isTokenCurrent()) return false;
+            if (!fieldsCurrent()) return fallback('field-key-changed');
+            if (freshness?.readFailure) return fallback('freshness-read-failed');
+            if (!freshness || freshness.status === 'unknown') return fallback('freshness-unavailable');
+            const verification = await __tmVerifyPreviewScopeWithViewRetry({
+                freshness, readToken: freshnessRead,
+                verify: ({ freshness: nextFreshness, readToken: nextReadToken }) => __tmVerifyCachedTaskScope({
+                    freshness: nextFreshness, readToken: nextReadToken,
+                    deferredGroup: activeBoardPreview.deferredGroup,
+                    source: 'board-snapshot-refresh', isCurrent: isTokenCurrent,
+                }),
+                probe: () => __tmProbeCurrentGroupTaskFreshness({ docIds: loadedScope, taskTree: state.taskTree }),
+                captureRead: () => globalThis.__tmTaskStore?.captureRead?.(loadedScope) || null,
+                canContinue: () => isTokenCurrent() && state.__tmBoardSnapshotPreview === activeBoardPreview,
+            });
+            const { verified } = verification;
+            if (verification.cancelled) return false;
+            if (!isTokenCurrent()) return false;
+            if (!verified?.complete) return fallback(fieldsCurrent() ? 'verify-incomplete' : 'field-key-changed');
+            const activeModal = getActiveModal();
+            if (!activeModal?.isConnected) return false;
+            let projectionChanged = false;
+            if (projectionScope) {
+                const { key, resolved } = projectionScope;
+                if (key !== previewScopeKey() || loadSync.overlapped()) return fallback('scope-invalidated');
+                const columnsChanged = startedOnBoard && !__tmCustomBoardScopeMapsMatch({ docIds: loadedScope,
+                    boardDocIds: state.__tmCustomBoardSourceDocIdsByBoard,
+                    boardSequenceScopes: state.__tmCustomBoardSequenceScopesByBoard }, resolved);
+                const orderChanged = applyScopeOrder(resolved.docIds);
+                if (columnsChanged) {
+                    state.__tmCustomBoardSourceDocIdsByBoard = resolved.boardDocIds;
+                    state.__tmCustomBoardSequenceScopesByBoard = resolved.boardSequenceScopes;
+                }
+                projectionChanged = orderChanged || columnsChanged;
+            }
+            let docOrderRefresh = { changed: false, updated: false, groupIds: [] };
+            if (getCurrentViewMode('') === 'comboBoard') {
+                try {
+                    docOrderRefresh = await __tmRefreshBoardDocTabOrderForVerification({ isCurrent: isTokenCurrent });
+                } catch (e) {
+                    docOrderRefresh = { changed: false, updated: false, groupIds: [] };
+                }
+                if (!isTokenCurrent()) return false;
+            }
+            if (activeBoardPreview.previewFlat && state.flatTasks === activeBoardPreview.previewFlat) {
+                // The initial group preview did not replace the confirmed task base.
+                __tmReplaceFlatTasksThroughTaskStore(state.flatTasks, { authoritative: true });
+            }
+            if (projectionChanged && !docOrderRefresh.changed) {
+                __tmInvalidateFilteredTaskDerivedStateCache();
+                __tmRecomputeTaskProjection({ reason: 'preview-scope-order' });
+            }
+            const previewChanged = projectionChanged || !!verified.changed || !!docOrderRefresh.changed;
+            const persistBoardSnapshot = () => {
+                if (!isTokenCurrent() || !docOrderRefresh.groupIds?.length) return false;
+                try {
+                    return __tmSchedulePersistTaskSnapshot({
+                        docIds: state.__tmLoadedDocIdsForTasks,
+                        groupId: String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all',
+                        source: 'board-snapshot-refresh', queryLimit: __TM_TASK_INDEX_QUERY_LIMIT,
+                        delayMs: 420, docTabOrderGroupIds: docOrderRefresh.groupIds,
+                    });
+                } catch (e) { return false; }
+            };
+            if (!previewChanged) {
+                finishBoardSnapshotRefresh();
+                // Checkpoint requests are blocked while a preview is read-only. Only reuse
+                // the original repair/count proof if verification didn't change the tree.
+                if (activeBoardPreview.groupCheckpoint) {
+                    try { __tmSchedulePersistTaskSnapshot(activeBoardPreview.groupCheckpoint); } catch (e) {}
+                }
+                persistBoardSnapshot();
+                return true;
+            }
+            try { recalcStats(); } catch (e) {}
+            let boardRefresh = '';
+            if (compareBoardPreview) {
+                try { boardRefresh = __tmConfirmBoardRefreshView(previewViewBefore, activeModal, verified.changedFieldTaskIds); }
+                catch (e) {}
+            }
+            if (!boardRefresh) renderLoadedState('live');
+            finishBoardSnapshotRefresh();
+            if (verified.checkpoint && isTokenCurrent()) {
+                try { __tmSchedulePersistTaskSnapshot(verified.checkpoint); } catch (e) {}
+            }
+            persistBoardSnapshot();
+            return true;
         };
         const isSnapshotCacheVerifyLoad = skipRender
             && forceFreshTasks
@@ -809,6 +1435,7 @@
                 completedTasksInlineInGroups: SettingsStore?.data?.completedTasksInlineInGroups === true ? 1 : 0,
                 docTabsArchiveMode: state.docTabsArchiveMode === true ? 1 : 0,
                 groupByDocName: state.groupByDocName === true ? 1 : 0,
+                groupByHeadingName: !!state.groupByHeadingName,
                 groupByTaskName: state.groupByTaskName === true ? 1 : 0,
                 groupByTime: state.groupByTime === true ? 1 : 0,
                 quadrantEnabled: state.quadrantEnabled === true ? 1 : 0,
@@ -858,7 +1485,7 @@
                 if ((SettingsStore?.data?.completedTasksTodayOnly === true ? 1 : 0) !== snapshotCacheVerifyBefore.completedTasksTodayOnly) return 'completed-today-only-changed';
                 if ((SettingsStore?.data?.completedTasksInlineInGroups === true ? 1 : 0) !== snapshotCacheVerifyBefore.completedTasksInlineInGroups) return 'completed-inline-groups-changed';
                 if ((state.docTabsArchiveMode === true ? 1 : 0) !== snapshotCacheVerifyBefore.docTabsArchiveMode) return 'archive-mode-changed';
-                if ((state.groupByDocName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByDocName) return 'group-doc-changed';
+                if ((state.groupByDocName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByDocName || !!state.groupByHeadingName !== snapshotCacheVerifyBefore.groupByHeadingName) return 'group-doc-changed';
                 if ((state.groupByTaskName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByTaskName) return 'group-task-changed';
                 if ((state.groupByTime === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByTime) return 'group-time-changed';
                 if ((state.quadrantEnabled === true ? 1 : 0) !== snapshotCacheVerifyBefore.quadrantEnabled) return 'quadrant-changed';
@@ -954,7 +1581,7 @@
                 if (isSwitchDocGroupLoad && reason === 'task-index-cache' && !skipRender && isTokenCurrent()) {
                     return __tmScheduleDocGroupSwitchVerifyAfterFirstPaint({
                         source: 'switch-doc-group:task-index-verify',
-                        persistVerifiedIndex: true,
+                        persistVerifiedIndex: true, preview: activeBoardPreview,
                         delayMs: globalThis.__tmRuntimeHost?.getInfo?.()?.runtimeMobileClient ? 2100 : 1700,
                         scopeVerifyTtlMs: 60000,
                     });
@@ -967,7 +1594,8 @@
                     source: `${sourceLabel}:${cleanReason}`,
                     delayMs: Number(meta?.delayMs || 0) || 520,
                     indexReload: meta.indexReload,
-                    isCurrent: meta.indexReload ? isTokenCurrent : undefined,
+                    indexCheckpoint: meta.indexCheckpoint,
+                    isCurrent: meta.indexReload || meta.indexCheckpoint ? isTokenCurrent : undefined,
                 });
             } catch (e) {
                 return false;
@@ -995,8 +1623,12 @@
                 inlineLoadingWatchdogTimer = 0;
                 if (!isTokenCurrent()) return;
                 if (Number(state.uiInlineLoadingToken) !== token) return;
+                if (__tmSnapshotWarmSyncing()) {
+                    armInlineLoadingWatchdog();
+                    return;
+                }
                 clearInlineLoadingForCurrentToken();
-                if (!isManagerOpenSource || __tmHasTaskDataReadyForUi()) return;
+                if (afterSync || !isManagerOpenSource || __tmHasTaskDataReadyForUi()) return;
                 try {
                     if (runtimeState && typeof runtimeState.nextOpenToken === 'function') {
                         runtimeState.nextOpenToken();
@@ -1032,15 +1664,39 @@
                 __tmSetInlineLoading(true, {
                     token,
                     reason: `load-documents:${sourceLabel}`,
-                    styleKind: options?.loadingStyleKind,
-                    delayMs: Number(options?.loadingDelayMs),
+                    styleKind: activeBoardPreview ? 'topbar' : options?.loadingStyleKind,
+                    delayMs: activeBoardPreview ? 0 : Number(options?.loadingDelayMs),
                 });
-                armInlineLoadingWatchdog();
+                if (!activeBoardPreview) armInlineLoadingWatchdog();
             } catch (e) {}
         }
-        try {
+        const showColdTargetLoadingShell = () => {
+            if (coldTargetLoadingShellShown || skipRender || activeBoardPreview
+                || options?.showTargetLoadingShell !== true || !isTokenCurrent()) return false;
+            const modal = getActiveModal();
+            if (!modal?.isConnected) return false;
+            coldTargetLoadingShellShown = true;
+            try {
+                // The snapshot and index misses mean this is a cold group read.
+                // Put the target view on screen now with its own skeleton instead
+                // of leaving the previous group mounted until the SQL read ends.
+                __tmSetInlineLoading(true, { token, styleKind: 'skeleton', delayMs: 0 });
+                renderDocumentShell(true);
+                return true;
+            } catch (e) {
+                return false;
+            }
+        };
+        const readDocuments = async () => {
+        if (compareBoardPreview && !startedOnBoard) activeBoardPreview.rememberViewSwitch = rememberPreviewViewSwitch;
+        if (lightweightPreviewVerify) {
+            const handled = await runLightweightPreviewVerify();
+            if (handled !== null) return handled;
+            if (!isTokenCurrent()) return false;
+            // Fall through to the strict read under the same token, spinner and log.
+        }
         // 加载设置（包括文档ID列表）
-        await __tmEnsureSettingsLoaded();
+        await __tmReadViewSettings();
         if (!isTokenCurrent()) return false;
         loadGroup = group();
         loadBoard = boardId();
@@ -1115,20 +1771,44 @@
 
         const customBoardMode = String(state.viewMode || '').trim() === __TM_CUSTOM_BOARD_VIEW_MODE;
         const customBoardSet = customBoardMode ? __tmGetActiveCustomBoardSet() : null;
+        // Only the destination's complete, verified document set can replace an
+        // outgoing preview. An explicit refresh or sync retry always reads live.
+        const resolvedPreview = changedPreviewScope && changedPreviewScope.key === previewScopeKey()
+            && !loadSync.overlapped() ? changedPreviewScope.resolved : null;
+        const comboDestination = customBoardMode && (isManagerOpenSource || sourceLabel === 'shortcut-combo-board'
+            || sourceLabel === 'custom-board-change' || sourceLabel === 'custom-board-view-switch');
+        const reuseDestination = customBoardMode
+            ? !skipSnapshotFirstPaint && comboDestination
+            : stabilizeSwitchGroupView || (isManagerOpenSource && !skipSnapshotFirstPaint)
+                || sourceLabel === 'shortcut' || sourceLabel === 'custom-board-view-switch';
+        const reuseGroupDocs = !skipRender && !currentOtherBlockRefs.length && state.activeDocId === 'all'
+            && (reuseDestination || verifyColdIndex || !!resolvedPreview)
+            && __tmSupportsDocSessionRead(getCurrentViewMode('list'));
         // The snapshot file is shared across scopes. On a cold open, start the
         // locked read now, but select and validate the record only after scope resolution.
-        if (sourceLabel === 'openManager' && preferFastFirstPaint && !skipSnapshotFirstPaint
+        if (boardSnapshotFirstPaint || (sourceLabel === 'openManager' && preferFastFirstPaint && !skipSnapshotFirstPaint
             && !skipRender && !forceFullLoadBudget && !forceFreshTasks && !state.isRefreshing
-            && !__tmGroupSessionTaskCache.size && !__tmDocSessionTaskCache.size) {
+            && !__tmGroupSessionTaskCache.size && !__tmDocSessionTaskCache.size)) {
             globalThis.__tmTaskSnapshotService?.warm?.(0);
         }
+        readStage = 'scope';
+        const strictPreviewRefresh = !boardSnapshotFirstPaint && (!!activeBoardPreview || options?.strictScope === true);
         const resolveScopeOptions = {
-            forceRefreshScope: !!state.isRefreshing || !!(options && options.forceRefreshScope === true),
-            skipPersistedScope: isSwitchDocGroupLoad || !!(options && options.skipPersistedScope === true),
-            skipResolvedDocIdsCache: !!(options && options.skipResolvedDocIdsCache === true),
-            verifyCachedScope: !isSwitchDocGroupLoad,
-            preferFastScope: !isSwitchDocGroupLoad && !!preferFastFirstPaint && !forceFreshTasks && !state.isRefreshing,
+            scopeProof: boardSnapshotFirstPaint ? { stale: false } : null,
+            forceRefreshScope: strictPreviewRefresh || !!state.isRefreshing || options?.forceRefreshScope === true,
+            skipPersistedScope: strictPreviewRefresh || isSwitchDocGroupLoad || options?.skipPersistedScope === true,
+            skipResolvedDocIdsCache: strictPreviewRefresh || options?.skipResolvedDocIdsCache === true,
+            strictScope: strictPreviewRefresh || afterSync || !!loadSync?.overlapped(),
+            verifyCachedScope: !isSwitchDocGroupLoad && !activeBoardPreview,
+            preferFastScope: !isSwitchDocGroupLoad && !!preferFastFirstPaint && (!forceFreshTasks || boardSnapshotFirstPaint) && !state.isRefreshing,
         };
+        // A persisted scope can seed a read-only preview, not a writable session.
+        // Its owner verifies on hit or retries strictly on miss; no idle race.
+        if (reuseGroupDocs) {
+            if (verifyColdIndex) resolveScopeOptions.strictScope = true;
+            resolveScopeOptions.verifyCachedScope = false;
+            if (!boardSnapshotFirstPaint) resolveScopeOptions.skipPersistedScope = true;
+        }
         const filterRulesPromise = __tmEnsureFilterRulesLoaded();
         const docTabOrderGroupIds = customBoardMode
             ? Array.from(new Set([
@@ -1146,7 +1826,7 @@
                     .filter(Boolean),
             ]))
             : [currentGroupId];
-        const docTabOrderEntriesPromise = customBoardMode && typeof __tmResolveCurrentGroupAllDocEntries === 'function'
+        const loadDocTabOrderEntries = () => customBoardMode && typeof __tmResolveCurrentGroupAllDocEntries === 'function'
             ? Promise.all(docTabOrderGroupIds.map(async (groupId) => ({
                 groupId,
                 entries: await __tmResolveCurrentGroupAllDocEntries({
@@ -1155,7 +1835,7 @@
                 }).catch(() => []),
             })))
             : Promise.resolve([]);
-        const customBoardScopesPromise = customBoardMode
+        const customBoardScopesPromise = customBoardMode && !resolvedPreview
             ? Promise.resolve()
                 .then(() => __tmResolveCustomBoardSetDocumentScopes(customBoardSet, resolveScopeOptions))
                 .then((result) => ({ ok: true, result }))
@@ -1164,25 +1844,25 @@
         // Filter rules and document-group tab orders are independent.
         const [loadedFilterRules, docTabOrderEntriesByGroup] = await Promise.all([
             filterRulesPromise,
-            docTabOrderEntriesPromise,
+            // Tab order can require a full document listing. The preview already
+            // has its scope and can use the snapshot's document order.
+            boardSnapshotFirstPaint ? [] : loadDocTabOrderEntries(),
         ]);
         if (!isTokenCurrent()) return;
         state.filterRules = loadedFilterRules;
-        if (customBoardMode) {
+        const applyDocTabOrderEntries = (entriesByGroup) => {
+            if (!customBoardMode) return;
             // Keep the orders already known for other groups. Board sets are restored
             // from memory without running this loader, so replacing the map here
             // dropped the tab order of every group the previous set had used, and
             // their document groups then fell back to load order. Orders are only
             // kept while the settings that produce them are unchanged.
-            const docTabOrderKey = JSON.stringify([
-                SettingsStore.data.docTabSortMode, SettingsStore.data.docPinnedByGroup,
-                SettingsStore.data.docGroupSettingsUpdatedAt, SettingsStore.data.newTaskDocId,
-            ]);
+            const docTabOrderKey = __tmGetDocTabOrderSettingsKey();
             const docTabOrderByGroup = (state.__tmDocTabOrderKey === docTabOrderKey
                 && state.__tmDocTabOrderByGroup && typeof state.__tmDocTabOrderByGroup === 'object')
                 ? { ...state.__tmDocTabOrderByGroup }
                 : {};
-            (Array.isArray(docTabOrderEntriesByGroup) ? docTabOrderEntriesByGroup : []).forEach((entry) => {
+            entriesByGroup.forEach((entry) => {
                 const groupId = String(entry?.groupId || '').trim();
                 const ids = (Array.isArray(entry?.entries) ? entry.entries : [])
                     .map((doc) => String(doc?.id || '').trim())
@@ -1192,7 +1872,17 @@
             });
             state.__tmDocTabOrderByGroup = docTabOrderByGroup;
             state.__tmDocTabOrderKey = docTabOrderKey;
-        }
+        };
+        // Keep the mounted preview's column membership and order together with
+        // its rows until the replacement (verified, live or empty) commits.
+        const commitBoardScope = (scope) => {
+            state.__tmCustomBoardSourceDocIdsByBoard = scope.boardDocIds;
+            state.__tmCustomBoardSequenceScopesByBoard = scope.boardSequenceScopes;
+            if (!boardSnapshotFirstPaint) applyDocTabOrderEntries(docTabOrderEntriesByGroup);
+        };
+        const commitPreviewScope = () => {
+            if (customBoardMode && resolvedPreview) commitBoardScope(resolvedPreview);
+        };
         const currentRule = state.currentRule ? state.filterRules.find(r => r.id === state.currentRule) : null;
         const enhanceLoadPlan = __tmBuildTaskEnhanceLoadPlan({
             viewMode: getCurrentViewMode(''),
@@ -1201,6 +1891,32 @@
             forceFlowRank: forceSyncFlowRank,
         });
         const bulkCustomFieldPlan = enhanceLoadPlan.customFieldLoadPlan;
+        // Fields used by the projection are already loaded. Display-only columns
+        // follow the same visible window for a verified index and a full read.
+        const prepareVisibleListFields = async (customFieldDefs) => {
+            const ids = getCurrentViewMode('') === 'list' ? bulkCustomFieldPlan.deferredListFieldIds.slice() : [];
+            state.deferredListCustomFieldIds = ids;
+            let hydrated = false, deferred = false;
+            if (ids.length && stabilizeSwitchGroupView) {
+                try {
+                    const result = await __tmHydrateVisibleListCustomFields(ids, {
+                        limit: Math.max(Number(state.listRenderLimit) || switchGroupRenderCap, __tmGetActiveListTaskRenderLimit()),
+                        customFieldDefs, isCurrent: isTokenCurrent,
+                    });
+                    hydrated = result?.queryComplete === true && result.taskCount > 0;
+                } catch (e) {}
+                if (!isTokenCurrent()) return;
+            } else if (ids.length) {
+                try {
+                    deferred = !!__tmScheduleDeferredVisibleListCustomFieldHydration({
+                        delayMs: 180, reason: 'initial-list-custom-fields', customFieldDefs,
+                    });
+                } catch (e) {}
+            }
+            if (ids.length && !hydrated && !deferred) {
+                try { await __tmHydrateVisibleListCustomFields(ids, { customFieldDefs, isCurrent: isTokenCurrent }); } catch (e) {}
+            }
+        };
         state.deferredListCustomFieldIds = getCurrentViewMode('') === 'list'
             ? bulkCustomFieldPlan.deferredListFieldIds.slice()
             : [];
@@ -1210,21 +1926,21 @@
         let allDocIds = [];
         let scopeReadError = null;
         try {
-            if (customBoardMode) {
+            if (resolvedPreview) {
+                allDocIds = resolvedPreview.docIds;
+            } else if (customBoardMode) {
                 const scopeResult = await customBoardScopesPromise;
                 if (!isTokenCurrent()) return false;
                 if (!scopeResult?.ok) throw scopeResult?.error || new Error('custom-board-scope');
-                const resolvedScopes = scopeResult.result;
-                state.__tmCustomBoardSourceDocIdsByBoard = resolvedScopes.boardDocIds;
-                state.__tmCustomBoardSequenceScopesByBoard = resolvedScopes.boardSequenceScopes;
-                allDocIds = resolvedScopes.docIds;
+                commitBoardScope(scopeResult.result);
+                allDocIds = scopeResult.result.docIds;
             } else {
                 state.__tmCustomBoardSourceDocIdsByBoard = null;
                 state.__tmCustomBoardSequenceScopesByBoard = null;
                 allDocIds = await resolveDocIdsFromGroups(resolveScopeOptions);
             }
         } catch (error) {
-            if (!retryEmptyDocScope && !waitForDocScopeResolve) throw error;
+            if (afterSync || canRetrySync() || (!retryEmptyDocScope && !waitForDocScopeResolve)) throw error;
             scopeReadError = error;
         }
         // During startup or plugin reload, SiYuan can expose the plugin after
@@ -1245,7 +1961,8 @@
                     || (Array.isArray(scopeContext?.otherBlockRefs) && scopeContext.otherBlockRefs.length > 0)
                 );
             } catch (e) {}
-            if (configuredScope) {
+            if (configuredScope && !afterSync) {
+                if (canRetrySync()) return false;
                 const retryCount = Math.max(1, Math.min(4, Math.round(Number(options?.emptyDocScopeRetryCount) || 3)));
                 const retryDelays = [120, 280, 600, 1000];
                 for (let retryIndex = 0; retryIndex < retryCount && allDocIds.length === 0; retryIndex += 1) {
@@ -1278,12 +1995,14 @@
                 return !!scope.tabGroupId && (Array.isArray(SettingsStore.data.docTabCustomGroups) ? SettingsStore.data.docTabCustomGroups : [])
                     .some((group) => String(group?.id || '').trim() === scope.tabGroupId);
             });
-            if (configuredScope) {
+            if (configuredScope && !afterSync) {
+                if (canRetrySync()) return false;
                 const retryCount = Math.max(1, Math.min(4, Math.round(Number(options?.emptyDocScopeRetryCount) || 3)));
                 const retryDelays = [120, 280, 600, 1000];
                 for (let retryIndex = 0; retryIndex < retryCount && allDocIds.length === 0; retryIndex += 1) {
                     try { await new Promise((resolve) => setTimeout(resolve, retryDelays[retryIndex] || 600)); } catch (e) {}
                     if (!isTokenCurrent()) return;
+                    if (canRetrySync()) return false;
                     try { await __tmRefreshNotebookCache(true); } catch (e) {}
                     try {
                         const resolvedScopes = await __tmResolveCustomBoardSetDocumentScopes(customBoardSet, {
@@ -1294,8 +2013,7 @@
                             verifyCachedScope: false,
                         });
                         if (!isTokenCurrent()) return false;
-                        state.__tmCustomBoardSourceDocIdsByBoard = resolvedScopes.boardDocIds;
-                        state.__tmCustomBoardSequenceScopesByBoard = resolvedScopes.boardSequenceScopes;
+                        commitBoardScope(resolvedScopes);
                         allDocIds = resolvedScopes.docIds;
                         scopeReadError = null;
                     } catch (error) {
@@ -1306,6 +2024,7 @@
         }
         if (!isTokenCurrent()) return false;
         if (scopeReadError) throw scopeReadError;
+        if (!allDocIds.length && activeBoardPreview && canRetrySync()) return false;
         const editorOrderSnapshots = forceSyncFlowRank
             ? __tmCaptureEditorDocumentTaskOrder(allDocIds, { maxTasks: 80 })
             : [];
@@ -1359,7 +2078,9 @@
             }
             const pending = taskCountMapLoadPromise;
             const meta = await pending;
-            if (pending === taskCountMapLoadPromise) taskCountMapMeta = meta;
+            if (pending === taskCountMapLoadPromise) {
+                taskCountMapMeta = meta;
+            }
             return meta;
         };
         let snapshotFirstRenderCommitted = false;
@@ -1374,7 +2095,7 @@
             await loadOtherBlocksNow();
             otherBlocksLoadedSynchronously = true;
         }
-        if (allDocIds.length === 0
+        if (!activeBoardPreview && allDocIds.length === 0
             && currentGroupId !== 'all'
             && !(options && options.skipEmptyDocGroupCloudSync === true)) {
             let resyncedEmptyGroup = false;
@@ -1386,15 +2107,32 @@
                 return;
             }
         }
-        const scheduleDeferredPostLoadWork = () => {
+        const needsRecurringCheck = (task, queuedPatch) => {
+            if (task?.repeatState?.pendingNativeDoneReset === true || task?.repeatState?.lastCompletionId
+                || task?.repeatState?.lastRestoredCompletionId) return true;
+            const rule = task?.repeatRule;
+            return rule?.enabled && rule.type !== 'none'
+                && !(queuedPatch && Object.prototype.hasOwnProperty.call(queuedPatch, 'done'))
+                && (typeof __tmIsTaskNativeDone === 'function' ? __tmIsTaskNativeDone(task) : task.done)
+                && __tmNormalizeTaskCompleteAtValue(task.taskCompleteAt || task.task_complete_at || '');
+        };
+        const scheduleDeferredPostLoadWork = (coldIndexHit = false) => {
             if (!allowDeferredBootWork) return;
             const deferredDocIds = Array.isArray(allDocIds) ? allDocIds.slice() : [];
             __tmScheduleIdleTask(async () => {
                 if (!isTokenCurrent()) return;
                 const linkedCompletionIds = Object.values(state.flatTasks || {}).filter(task => !task?.isRecurringInstance
-                    && (task?.repeatState?.lastCompletionId || task?.repeatState?.lastRestoredCompletionId)).map(task => task.id);
+                    && (coldIndexHit ? needsRecurringCheck(task)
+                        : task?.repeatState?.lastCompletionId || task?.repeatState?.lastRestoredCompletionId)).map(task => task.id);
                 if (linkedCompletionIds.length) {
-                    try { await __tmReconcileRecurringTasksOnLoad(linkedCompletionIds, { source: 'cache-completion-links' }); } catch (error) {}
+                    try {
+                        const changed = await __tmReconcileRecurringTasksOnLoad(linkedCompletionIds, {
+                            source: 'cache-completion-links', isCurrent: isTokenCurrent,
+                        });
+                        if (coldIndexHit && changed > 0 && isTokenCurrent() && !state.__tmBoardSnapshotPreview && getActiveModal()) {
+                            __tmRefreshViewsAfterTaskMutation({ reason: 'task-repeat-load-native-reset', taskIds: linkedCompletionIds });
+                        }
+                    } catch (error) {}
                     if (!isTokenCurrent()) return;
                 }
                 let needRender = false;
@@ -1436,7 +2174,7 @@
                 const kanbanHeadingGroupingActive = typeof __tmGetKanbanBoardMode === 'function'
                     ? __tmGetKanbanBoardMode() === 'heading'
                     : !!SettingsStore.data.kanbanHeadingGroupMode;
-                if (customBoardHeadingGroupingActive || kanbanHeadingGroupingActive || SettingsStore.data.docH2SubgroupEnabled !== false) {
+                if (customBoardHeadingGroupingActive || kanbanHeadingGroupingActive || state.groupByHeadingName || SettingsStore.data.docH2SubgroupEnabled !== false) {
                     try {
                         Promise.resolve().then(async () => {
                             if (kanbanHeadingGroupingActive) {
@@ -1497,19 +2235,85 @@
         };
         if (!isTokenCurrent()) return false;
         const cacheRead = globalThis.__tmTaskStore?.captureRead?.(allDocIds);
-        const canRestoreCache = () => isTokenCurrent() && (!cacheRead || globalThis.__tmTaskStore?.isReadCurrent?.(cacheRead) === true);
-        const trySession = !skipRender && !forceFreshTasks && !forceFullLoadBudget && (preferFastFirstPaint || options?.allowSessionRestore === true)
+        const cacheReadStaleReason = () => !isTokenCurrent() ? 'load-superseded'
+            : cacheRead && globalThis.__tmTaskStore?.isReadCurrent?.(cacheRead) !== true ? 'store-revision' : '';
+        const canRestoreCache = () => !cacheReadStaleReason();
+        const allowSessionDuringBoardSnapshot = boardSnapshotFirstPaint
+            && sourceLabel === 'shortcut-combo-board'
+            && preferFastFirstPaint
+            && !activeBoardPreview;
+        const allowCrossViewSession = sourceLabel === 'custom-board-view-switch'
+            && ['kanban', 'comboBoard', 'checklist'].includes(previewViewMode)
+            && typeof __tmHydrateMissingRuntimeCustomFields === 'function'
+            && typeof __tmFindReusableGroupSessionTaskState === 'function';
+        // The minimal loader slices used by cache tests do not construct the full
+        // enhancement plan; cross-view reuse is only enabled in the real loader.
+        const sessionLoadPlan = typeof enhanceLoadPlan !== 'undefined' ? enhanceLoadPlan : null;
+        const sessionReadRequirements = {
+            needH2: !!sessionLoadPlan?.needH2,
+            needFlowRank: !!sessionLoadPlan?.needFlowRank,
+        };
+        const staleDestination = boardSnapshotFirstPaint && reuseGroupDocs && resolveScopeOptions.scopeProof.stale;
+        // The synchronous return already proved a gap. Keep the exact read-only
+        // preview, but let the index probe count and verify all other documents.
+        const expandReturn = sourceLabel === 'custom-board-view-switch' && options?.incompleteReturnScope && reuseGroupDocs;
+        const trySession = !expandReturn && !staleDestination && !skipRender && !forceFreshTasks && !forceFullLoadBudget && (preferFastFirstPaint || options?.allowSessionRestore === true)
+            && (!boardSnapshotFirstPaint || allowSessionDuringBoardSnapshot || allowCrossViewSession)
             && !skipSessionRestoreFirstPaint && !stableSwitchNeedsCompleteLoad;
         const sessionScope = () => ({ docIds: allDocIds, groupId: currentGroupId,
             viewMode: getCurrentViewMode('list'), customFieldIds: bulkCustomFieldPlan.bulkFieldIds });
+        const sessionReadOptions = () => ({ ...sessionScope(), allowCrossView: allowCrossViewSession,
+            readRequirements: sessionReadRequirements });
         // A definite miss lets the snapshot/index read overlap the count query.
         // Hits still go through the normal coverage and read-token checks below.
-        const hasSessionCandidate = () => (__tmGroupSessionTaskCache.size > 0 && __tmGroupSessionTaskCache.has(__tmBuildGroupSessionTaskCacheKey(sessionScope())))
+        const hasSessionCandidate = () => (__tmGroupSessionTaskCache.size > 0 && (
+            __tmGroupSessionTaskCache.has(__tmBuildGroupSessionTaskCacheKey(sessionScope()))
+            || (allowCrossViewSession && !!__tmFindReusableGroupSessionTaskState(sessionReadOptions()))
+        ))
             || (!skipDocSessionRestoreFirstPaint && allDocIds.length > 0 && allDocIds.every(id => __tmDocSessionTaskCache.has(id)));
         if (trySession && hasSessionCandidate()) {
             try {
                 const countMeta = await ensureTaskCountMapForCacheRestore();
-                const sessionMeta = canRestoreCache() && __tmRestoreGroupSessionTaskState({ ...sessionScope(), taskCountMap: countMeta?.map });
+                let sessionMeta = canRestoreCache() && __tmRestoreGroupSessionTaskState({
+                    ...sessionScope(), taskCountMap: countMeta?.map, allowCrossView: allowCrossViewSession,
+                    readRequirements: sessionReadRequirements,
+                });
+                if (sessionMeta?.reusedAcrossViews) {
+                    let fieldHydration = null;
+                    try {
+                        fieldHydration = await __tmHydrateMissingRuntimeCustomFields(bulkCustomFieldPlan.bulkFieldIds, {
+                            isCurrent: isTokenCurrent,
+                        });
+                    } catch (e) {
+                        fieldHydration = null;
+                    }
+                    if (!isTokenCurrent()) return;
+                    if (!fieldHydration || fieldHydration.queryComplete === false) {
+                        sessionMeta = null;
+                    } else {
+                        if (getCurrentViewMode('') === 'checklist') {
+                            const covered = new Set(Array.isArray(sessionMeta.visibleDateCoveredIds)
+                                ? sessionMeta.visibleDateCoveredIds : []);
+                            const fallbackIds = __tmBuildVisibleDateFallbackTaskIdSet();
+                            const queuedPatches = __tmBuildQueuedTaskFieldPatchMap({ statuses: ['queued', 'running'] });
+                            const missingDates = Object.values(state.flatTasks || {}).filter((task) => {
+                                if (!task || typeof task !== 'object') return false;
+                                const id = String(task.id || '').trim();
+                                const host = String(task.attrHostId || task.attr_host_id || '').trim();
+                                if (!host && id.startsWith('repeatinst:')) return false;
+                                return !covered.has(id) || (host && host !== id) || fallbackIds.has(id) || queuedPatches.has(id);
+                            });
+                            if (missingDates.length) {
+                                try {
+                                    await __tmHydrateChecklistVisibleDateAttrs(missingDates, {
+                                        reason: 'session-cross-view', isCurrent: isTokenCurrent,
+                                    });
+                                } catch (e) {}
+                                if (!isTokenCurrent()) return;
+                            }
+                        }
+                    }
+                }
                 if (sessionMeta && isTokenCurrent()) {
                     restoreEmptyTabs();
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
@@ -1521,7 +2325,7 @@
                     const activeModal = getActiveModal();
                     if (activeModal && isTokenCurrent()) {
                         try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
-                        renderLoadedState();
+                        renderLoadedState(sessionMeta.reusedAcrossViews ? 'group-session-view' : 'group-session');
                         scheduleDeferredPostLoadWork();
                         const verifyScheduled = scheduleSilentVerifyAfterCacheFirstPaint('session-cache', { delayMs: 420 });
                         if (!verifyScheduled) scheduleFullLoadAfterFastFirstPaint('session-cache');
@@ -1534,8 +2338,7 @@
                 if (!skipDocSessionRestoreFirstPaint && canRestoreCache()) {
                     const countMeta = await ensureTaskCountMapForCacheRestore();
                     const docSessionMeta = canRestoreCache() && __tmRestoreDocSessionTaskState({
-                        docIds: allDocIds,
-                        groupId: currentGroupId,
+                        ...sessionScope(), readRequirements: sessionReadRequirements,
                         docUpdatedMap: taskIndexDocUpdatedMap,
                         taskCountMap: countMeta?.map,
                     });
@@ -1550,7 +2353,7 @@
                         const activeModal = getActiveModal();
                         if (activeModal && isTokenCurrent()) {
                             try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
-                            renderLoadedState();
+                            renderLoadedState('doc-session');
                             scheduleDeferredPostLoadWork();
                             const verifyScheduled = scheduleSilentVerifyAfterCacheFirstPaint('doc-session-cache', { delayMs: 420 });
                             if (!verifyScheduled) scheduleFullLoadAfterFastFirstPaint('doc-session-cache');
@@ -1561,7 +2364,84 @@
                 }
             } catch (e) {}
         }
-        if (preferFastFirstPaint && !skipSnapshotFirstPaint && !skipRender && !forceFullLoadBudget && !forceFreshTasks && !stableSwitchNeedsCompleteLoad && canRestoreCache()) {
+        // An exact checkpoint can paint without a live count or heading request.
+        // It is only a preview until a fresh, complete load replaces it.
+        const canTrySnapshotPreview = boardSnapshotFirstPaint && allDocIds.length > 0
+            && canRestoreCache() && !__tmTaskIndexReadBusy();
+        if (canTrySnapshotPreview) {
+            const service = globalThis.__tmTaskSnapshotService;
+            const snapshot = await service?.load?.({ docIds: allDocIds, groupId: currentGroupId, boardPreview: true,
+                repairPreviewMode: !currentOtherBlockRefs.length && ['kanban', 'comboBoard', 'checklist'].includes(previewViewMode) && previewViewMode,
+                comboBoardPreview: comboDestination && !currentOtherBlockRefs.length });
+            if (!isTokenCurrent()) return false;
+            const canRestorePreview = !!snapshot && !!getActiveModal() && canRestoreCache() && !__tmTaskIndexReadBusy();
+            const preview = canRestorePreview && __tmStartBoardSnapshotPreview();
+            let restored = false;
+            if (preview) {
+                try {
+                    restored = service.restore(snapshot, {
+                        docIds: allDocIds, groupId: currentGroupId, consumeMaterialized: true,
+                        boardPreview: preview,
+                    });
+                } finally {
+                    if (!restored && state.__tmBoardSnapshotPreview === preview) state.__tmBoardSnapshotPreview = activeBoardPreview || null;
+                }
+            }
+            if (restored) {
+                preview.verifyScope = resolveScopeOptions.scopeProof.stale;
+                if (preview.verifyScope && !preview.previewFlat) {
+                    preview.scopeRead = globalThis.__tmTaskStore?.captureRead?.(allDocIds);
+                }
+                if (customBoardMode) {
+                    let order = __tmBuildComboBoardPreviewDocOrder(snapshot.docTabOrder, docTabOrderGroupIds, allDocIds);
+                    if (!order.authoritative) {
+                        // A legacy checkpoint can contain current tasks but no
+                        // document-group order. Resolve the real tab order before
+                        // painting instead of showing a locally guessed order.
+                        let entries = [];
+                        try { entries = await loadDocTabOrderEntries(); } catch (e) {}
+                        if (!isTokenCurrent()) return false;
+                        applyDocTabOrderEntries(entries);
+                        const refreshedByGroup = {};
+                        if (state.__tmDocTabOrderKey === __tmGetDocTabOrderSettingsKey()) {
+                            docTabOrderGroupIds.forEach((groupId) => {
+                                const ids = state.__tmDocTabOrderByGroup?.[groupId];
+                                if (Array.isArray(ids) && ids.length) refreshedByGroup[groupId] = ids.slice();
+                            });
+                        }
+                        order = {
+                            ...order,
+                            byGroup: { ...order.byGroup, ...refreshedByGroup },
+                            authoritative: Object.keys(refreshedByGroup).length > 0,
+                        };
+                    }
+                    preview.docTabOrder = { ...order, scope: state.__tmLoadedDocIdsForTasks, groupId: currentGroupId, boardSetId: boardId() };
+                }
+                restoreEmptyTabs();
+                recalcStats();
+                __tmRecomputeTaskProjection({ reason: 'board-snapshot-preview' });
+                if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false);
+                renderLoadedState('snapshot-preview');
+                __tmScheduleAfterNextPaint(() => { if (isTokenCurrent()) preview.refresh(); });
+                return;
+            }
+            showColdTargetLoadingShell();
+        }
+        if (boardSnapshotFirstPaint && (activeBoardPreview || staleDestination)) {
+            if (!isTokenCurrent()) return false;
+            if (verifyColdIndex && canRetrySync()) { readStage = 'scope'; return false; }
+            // Row freshness cannot reveal documents missing from the scope itself.
+            return loadSelectedDocuments({ ...options, boardSnapshotFirstPaint: false,
+                strictScope: true, preferFastFirstPaint: false });
+        }
+        if (boardSnapshotFirstPaint && customBoardMode) {
+            const entries = await loadDocTabOrderEntries();
+            if (!isTokenCurrent()) return false;
+            applyDocTabOrderEntries(entries);
+        }
+        // Keep the verified-cache fallback on a regular Kanban switch if the exact preview missed.
+        const allowVerifiedFirstPaint = !expandReturn && (!boardSnapshotFirstPaint || (!customBoardMode && sourceLabel === 'custom-board-view-switch'));
+        if (allowVerifiedFirstPaint && preferFastFirstPaint && !skipSnapshotFirstPaint && !skipRender && !forceFullLoadBudget && !forceFreshTasks && !stableSwitchNeedsCompleteLoad && canRestoreCache()) {
             try {
                 const countMetaPromise = ensureTaskCountMapForCacheRestore();
                 const snapshotService = globalThis.__tmTaskSnapshotService || null;
@@ -1586,11 +2466,12 @@
                 // patches. Never mutate a candidate or restore the old view's row order.
                 const candidate = repairs?.size ? { ...snapshot,
                     taskTree: snapshot.taskTree.map(doc => repairs.get(doc.id)?.doc || doc) } : snapshot;
-                const snapshotMeta = canRestoreCache() && snapshotService?.restore?.(candidate, {
+                const canRestore = canRestoreCache();
+                const snapshotMeta = canRestore && snapshotService?.restore?.(candidate, {
                     docIds: allDocIds,
                     groupId: currentGroupId,
                     consumeMaterialized: true,
-                    taskCountMap: countMeta?.map
+                    taskCountMap: countMeta?.map,
                 });
                 if (snapshotMeta && repairs?.size) {
                     // Publishing this same validated copy advances the store revision, not its original TTL.
@@ -1617,12 +2498,27 @@
                     const activeModal = getActiveModal();
                     if (activeModal && isTokenCurrent()) {
                         try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
-                        renderLoadedState();
+                        const previousVerifiedShell = state.__tmPreserveShellDuringViewSwitchRender === true;
+                        state.__tmPreserveShellDuringViewSwitchRender = true;
+                        try { renderLoadedState('verified-snapshot'); } finally {
+                            state.__tmPreserveShellDuringViewSwitchRender = previousVerifiedShell;
+                        }
                         snapshotFirstRenderCommitted = true;
                         const verifyScheduled = scheduleSilentVerifyAfterCacheFirstPaint('snapshot-cache', {
                             delayMs: viewSnapshotMeta ? 520 : 260,
                         });
                         if (!verifyScheduled) scheduleFullLoadAfterFastFirstPaint('snapshot-cache');
+                        if (customBoardMode && isTokenCurrent() && !state.__tmBoardSnapshotPreview) {
+                            // The restored tasks were already verified; persist the
+                            // authoritative tab order this normal loader pass resolved.
+                            try {
+                                __tmSchedulePersistTaskSnapshot({
+                                    docIds: allDocIds, groupId: currentGroupId,
+                                    queryLimit: __TM_TASK_INDEX_QUERY_LIMIT, source: sourceLabel,
+                                    delayMs: 420, docTabOrderGroupIds,
+                                });
+                            } catch (e) {}
+                        }
 
                         return;
                     }
@@ -1630,24 +2526,57 @@
             } catch (e) {}
         }
         let indexConflict = false;
-        const canUseTaskIndex = !skipTaskIndexFirstPaint
-            && !forceFreshTasks
-            && !forceFullLoadBudget
-            && !state.isRefreshing;
-        if (canUseTaskIndex && canRestoreCache()) {
+        const canUseTaskIndex = !skipTaskIndexFirstPaint && !forceFullLoadBudget && !state.isRefreshing
+            && !afterSync && options?.forceFreshTasks !== true
+            && (!verifyColdIndex || (reuseGroupDocs && !loadSync.overlapped() && !__tmTaskIndexReadBusy()));
+        const currentViewModeForTaskIndex = getCurrentViewMode('list');
+        const replacePreview = activeBoardPreview && reuseGroupDocs && !isSwitchDocGroupLoad;
+        const previewAllowsIndex = !activeBoardPreview || replacePreview || (switchingPreviewGroup && stabilizeSwitchGroupView);
+        if (canUseTaskIndex && previewAllowsIndex && canRestoreCache()) {
             try {
-                const countMetaPromise = ensureTaskCountMapForCacheRestore();
-                const currentViewModeForTaskIndex = getCurrentViewMode('list');
-                const allowPartialTaskIndex = currentViewModeForTaskIndex !== 'calendar'
+                const loadIndexOnDemand = reuseGroupDocs || switchingPreviewGroup || options?.verifyTaskIndex === true
+                    || (allDocIds.length > __TM_TASK_INDEX_REPAIR_BATCH_SIZE
+                        && (__tmSupportsDocSessionRead(currentViewModeForTaskIndex) || currentViewModeForTaskIndex === 'whiteboard'));
+                const allowPartialTaskIndex = !reuseGroupDocs && currentViewModeForTaskIndex !== 'calendar'
                     && !stabilizeSwitchGroupView
                     && options?.allowPartialTaskIndexFirstPaint !== false;
+                const ownsPreview = () => (state.__tmBoardSnapshotPreview ?? null) === activeBoardPreview;
+                // The index commit and display-only field hydration advance the store's
+                // read token themselves. Check the source and field mapping instead.
+                const store = globalThis.__tmTaskStore;
+                const indexSource = reuseGroupDocs && {
+                    sourceVersion: store.sourceVersion(allDocIds), fieldReadKey: store.fieldReadKey(),
+                };
+                const isIndexCurrent = () => !cacheReadStaleReason()
+                    && !(reuseGroupDocs && loadSync.overlapped())
+                    && !(reuseGroupDocs && !ownsPreview());
+                let previewDocs = null;
+                const scopeRead = activeBoardPreview?.scopeRead;
+                if (resolvedPreview && reuseGroupDocs && scopeRead && store.isReadCurrent(scopeRead)
+                    && state.taskTree === previewTree && state.flatTasks === previewFlat
+                    && activeBoardPreview.fieldReadKey === indexSource.fieldReadKey) {
+                    // null = in the old scope but no rows. It is not proof of zero.
+                    previewDocs = new Map(scopeRead.docIds.map(id => [id, null]));
+                    for (const doc of previewTree) {
+                        if (doc.tasks?.length && previewDocs.has(doc.id)) {
+                            previewDocs.set(doc.id, { ...doc, fieldReadKey: activeBoardPreview.fieldReadKey });
+                        }
+                    }
+                }
                 const indexMeta = await __tmLoadTaskIndexForScope({
-                    isCurrent: canRestoreCache,
+                    isCurrent: isIndexCurrent,
+                    previewDocs,
+                    sessionRead: reuseGroupDocs && { ...sessionReadRequirements, customFieldIds: bulkCustomFieldPlan.bulkFieldIds },
+                    sessionCheckpoint: __tmSupportsDocSessionRead(currentViewModeForTaskIndex) ? sessionReadRequirements : null,
                     docIds: allDocIds,
                     groupId: currentGroupId,
                     queryLimit: __TM_TASK_INDEX_QUERY_LIMIT,
                     docUpdatedMap: taskIndexDocUpdatedMap,
-                    taskCountMapPromise: countMetaPromise,
+                    // The freshness aggregate already counts physical rows. Reuse a prior
+                    // session/snapshot count if available, but don't issue a second query.
+                    taskCountMapPromise: loadIndexOnDemand ? taskCountMapLoadPromise : ensureTaskCountMapForCacheRestore(),
+                    verifyColdIndex,
+                    loadIndexOnDemand,
                     strictDocUpdated: stabilizeSwitchGroupView,
                     recheckNewerIndexDocs: ['kanban', 'checklist'].includes(currentViewModeForTaskIndex),
                     repairChangedIndexDocs: stabilizeSwitchGroupView && !customBoardMode,
@@ -1661,16 +2590,31 @@
                         : 0,
                 });
                 if (indexMeta && isTokenCurrent()) {
+                    const repairRead = indexMeta.repairRead;
+                    commitPreviewScope();
                     restoreEmptyTabs();
+                    if (reuseGroupDocs) applyScopeOrder(allDocIds);
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(Object.values(state.flatTasks || {}));
                     if (!isTokenCurrent()) return;
                     try { recalcStats(); } catch (e) {}
                     prepareSwitchGroupFirstPaintWindow();
                     if (!deferProjection) __tmRecomputeTaskProjection({ reason: 'document-loader' });
                     prepareSwitchGroupFirstPaintWindow();
+                    if (reuseGroupDocs && bulkCustomFieldPlan.deferredListFieldIds.length) {
+                        await prepareVisibleListFields(__tmGetCustomFieldDefs());
+                        if (!isTokenCurrent()) return false;
+                    }
+                    if (reuseGroupDocs && !ownsPreview()) return false;
+                    if (reuseGroupDocs && canRetrySync()) {
+                        readStage = 'index-render';
+                        return false;
+                    }
                     const activeModal = getActiveModal();
-                    if (activeModal && isTokenCurrent()) {
-                        try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
+                    if (reuseGroupDocs && !store.isSourceCurrent(indexSource, allDocIds)) {
+                        indexConflict = true; // fall through to a live read under the same write barrier
+                    } else if (activeModal && isTokenCurrent()) {
+                        if (replacePreview) activeBoardPreview.docTabOrder = null;
+                        if (!switchingPreviewGroup) clearInlineLoadingForCurrentToken();
                         let patchedTaskIndexView = false;
                         if (!skipRender) {
                             const shouldPatchTaskIndexView = isSwitchDocGroupLoad
@@ -1682,12 +2626,27 @@
                                 ? !!__tmRerenderCurrentViewInPlace(activeModal)
                                 : false;
                             if (!patchedTaskIndexView) renderLoadedState();
+                            if (replacePreview) finishBoardSnapshotRefresh();
                         }
-                        if (indexMeta.repairedDocIds?.length && !skipStorageWrites && canRestoreCache()) {
+                        if (indexMeta.repairedDocIds?.length && !skipStorageWrites
+                            && (!repairRead || globalThis.__tmTaskStore?.isReadCurrent?.(repairRead))) {
                             __tmSchedulePersistTaskIndex({ docIds: indexMeta.repairedDocIds,
-                                taskCountMap: taskCountMapMeta?.map, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT });
+                                taskCountMap: indexMeta.taskCountMap || taskCountMapMeta?.map, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT });
                         }
-                        scheduleDeferredPostLoadWork();
+                        scheduleDeferredPostLoadWork(verifyColdIndex);
+                        if (resolvedPreview || verifyColdIndex) {
+                            if (verifyColdIndex) markScopeVerified();
+                            // The index already verified the entire replacement. Checkpoint
+                            // it after unlocking, not through another first-paint verifier.
+                            if (!skipStorageWrites && isTokenCurrent()) {
+                                try {
+                                    __tmSchedulePersistTaskSnapshot({ docIds: allDocIds, groupId: currentGroupId,
+                                        source: sourceLabel, taskCountMap: indexMeta.taskCountMap,
+                                        queryLimit: __TM_TASK_INDEX_QUERY_LIMIT, docTabOrderGroupIds });
+                                } catch (e) {}
+                            }
+                            return;
+                        }
                         const indexReload = schedulePartialIndexReloads(indexMeta, taskCountMapMeta?.map);
                         if (refreshAfterTaskIndexFirstPaint && indexMeta.partial && Array.isArray(indexMeta.reloadDocIds) && indexMeta.reloadDocIds.length > 0) {
                             if (isSwitchDocGroupLoad) {
@@ -1698,6 +2657,10 @@
                         scheduleSilentVerifyAfterCacheFirstPaint('task-index-cache', {
                             delayMs: indexMeta.partial ? 260 : 480,
                             indexReload,
+                            indexCheckpoint: reuseGroupDocs && !skipStorageWrites && !indexMeta.partial && {
+                                docIds: state.__tmLoadedDocIdsForTasks, activeDocId: 'all',
+                                taskCountMap: indexMeta.taskCountMap, docTabOrderGroupIds,
+                            },
                         });
 
                         return;
@@ -1712,13 +2675,17 @@
 
         if (!isTokenCurrent()) return false;
         // A rejected repair can expose a second edit after the original count query.
-        const staleCacheRead = indexConflict || !canRestoreCache();
+        // A cold group switch without a provable index must read live rows,
+        // not fall through to an older cached SQL result or a partial budget.
+        const staleCacheRead = expandReturn || options?.verifyTaskIndex === true || indexConflict || !canRestoreCache();
         if (staleCacheRead) {
             taskCountMapLoadPromise = null;
             taskCountMapMeta = null;
         }
         // 仅在普通视图的“全部文档”范围也没有任何文档时打开设置；具体分组或组合板为空是合法的空状态。
         if (allDocIds.length === 0) {
+            readStage = null;
+            commitPreviewScope();
             state.__tmLoadedDocIdsForTasks = [];
             state.taskTree = [];
             globalThis.__tmTaskStore?.clearFlat?.({ mergeOtherBlocks: true });
@@ -1728,8 +2695,9 @@
             if (!activeModal) finishBoardProjection();
             if (!skipRender && activeModal && isTokenCurrent()) {
                 try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
-                renderLoadedState();
+                renderLoadedState('empty-scope');
             }
+            finishBoardSnapshotRefresh();
             scheduleDeferredPostLoadWork();
             // 组合板还没有子看板（或筛选不到任何文档）同样是合法的空状态，
             // 界面已有自己的空状态入口，不能当成“尚未配置文档”而弹出设置。
@@ -1742,9 +2710,9 @@
             return;
         }
 
-        try {
+        {
             const startTime = Date.now();
-            const loadBudget = (preferFastFirstPaint && !staleCacheRead && !snapshotFirstRenderCommitted && !stableSwitchNeedsCompleteLoad)
+            const loadBudget = (!activeBoardPreview && preferFastFirstPaint && !staleCacheRead && !snapshotFirstRenderCommitted && !stableSwitchNeedsCompleteLoad)
                 ? __tmGetInitialLoadBudget({
                     forceFullLoadBudget,
                     forceFastFirstPaintBudget,
@@ -1777,9 +2745,20 @@
             // 从而无法注入循环记录。这里先关闭 doneOnly 查询优化，筛选交给前端规则层处理。
             const queryDoneOnly = false;
             const taskStoreReadToken = globalThis.__tmTaskStore?.captureRead?.(allDocIds) || null;
-            try {
-                await __tmFlushSqlTransactionsSafe(`load-selected-documents:${sourceLabel}`);
-            } catch (e) {}
+            // A newly selected group is not in the live incremental queue yet.
+            // If its source changes mid-read, retry once under the same view
+            // guards. Ordinary local writes have their own reconciliation path.
+            const sourceVersion = globalThis.__tmTaskStore?.sourceVersion?.(allDocIds);
+            const retrySourceChange = () => {
+                if (!isTokenCurrent() || afterSync || canRetrySync() || options?.retriedSourceChange || options?.onStoreChanged
+                    || sourceVersion === globalThis.__tmTaskStore?.sourceVersion?.(allDocIds)) return false;
+                return loadSelectedDocuments({ ...options, forceFreshTasks: true, forceRefreshScope: true,
+                    preferFastFirstPaint: false, retriedSourceChange: true });
+            };
+            readStage = 'flush-sql';
+            const flushed = await __tmFlushSqlTransactionsSafe(`load-selected-documents:${sourceLabel}`).catch(() => false);
+            if (!flushed && (activeBoardPreview || afterSync || canRetrySync())) return false;
+            readStage = 'task-query';
             if (abortSnapshotCacheVerifyIfContextChanged('after-query-flush', {
                 docCount: Array.isArray(allDocIds) ? allDocIds.length : 0,
             })) return;
@@ -1804,7 +2783,7 @@
                 customFieldIds: bulkCustomFieldPlan.bulkFieldIds,
             });
             let res = await querySelectedTasks();
-            if (!canUseQuery(res)) return false;
+            if (!canUseQuery(res)) return retrySourceChange();
             const editorTaskIdsByDoc = forceSyncFlowRank
                 ? __tmBuildEditorDocumentTaskIdMap(editorOrderSnapshots)
                 : new Map();
@@ -1816,19 +2795,31 @@
             ));
             if (missingInsertedTaskIds.length > 0) {
                 await new Promise((resolve) => setTimeout(resolve, 120));
-                if (!canUseQuery(res)) return false;
+                if (!canUseQuery(res)) return retrySourceChange();
                 try { await __tmFlushSqlTransactionsSafe(`load-selected-documents-retry:${sourceLabel}`); } catch (e) {}
-                if (!canUseQuery(res)) return false;
+                if (!canUseQuery(res)) return retrySourceChange();
                 allDocIds.forEach((docId) => {
                     try { __tmInvalidateTasksQueryCacheByDocId(docId); } catch (e) {}
                 });
                 res = await querySelectedTasks();
-                if (!canUseQuery(res)) return false;
+                if (!canUseQuery(res)) return retrySourceChange();
                 missingInsertedTaskIds = Array.from(new Set(
                     __tmCollectMissingEditorTaskIds(res?.tasks, editorTaskIdsByDoc).concat(expectedInsertedTaskIds.filter((id) =>
                         !(Array.isArray(res?.tasks) ? res.tasks : []).some((task) => String(task?.id || '').trim() === id)))
                 ));
             }
+            // Capture SQL coverage before pending rows, repairs and normalization can fill
+            // missing columns. NULL is a read result, not a reason to clear cached metadata.
+            // A complete fresh read selects all three visible-date aliases. It is
+            // authoritative for a direct view switch too, not only for a preview
+            // refresh or a document-group switch.
+            const canReuseDateRows = queryForceFresh || (stabilizeSwitchGroupView && flushed);
+            const freshDateRows = canReuseDateRows
+                && !res.cacheHit && !res.legacyPerDocQuery && !res.limitReached && !res.limitReachedDocIds?.length
+                && !SettingsStore.data.legacyWin7CompatMode
+                ? new WeakSet(res.tasks.filter(task => task?.start_date !== undefined
+                    && task.completion_time !== undefined && task.custom_time !== undefined))
+                : null;
             res.tasks = __tmFilterDeletedTaskRowsForDocumentRefresh(res?.tasks, deletedBlockIds);
             if (missingInsertedTaskIds.length > 0) {
                 throw new Error(__tmT("task.taskIndexNotSyncedYet", { value1: missingInsertedTaskIds.slice(0, 3).join(',') }));
@@ -1845,7 +2836,7 @@
             })) return;
             try {
                 const countMeta = await ensureTaskCountMapForCacheRestore();
-                if (!canUseQuery(res)) return false;
+                if (!canUseQuery(res)) return retrySourceChange();
                 const expectedMap = countMeta?.map instanceof Map ? countMeta.map : null;
                 if (expectedMap && expectedMap.size > 0 && Array.isArray(res.tasks)) {
                     const actualByDoc = new Map();
@@ -1874,17 +2865,19 @@
                                     isCurrent: isTokenCurrent,
                                     doneOnly: queryDoneOnly,
                                     fullTree: true,
+                                    ...(activeBoardPreview ? { forceFresh: true } : {}),
                                     skipParentTaskJoin: false,
                                     skipDocJoin: true,
                                     customFieldIds: bulkCustomFieldPlan.bulkFieldIds,
                                 });
-                                if (!canUseQuery(docRes)) return false;
+                                if (!canUseQuery(docRes)) return retrySourceChange();
+                                if (activeBoardPreview && docRes.tasks.length < expectedMap.get(docId)) return false;
                                 replacementQueryTime += Number(docRes.queryTime || 0);
                                 replacementTasks.push(...docRes.tasks);
                             } catch (e) { return false; }
                             try { await new Promise((resolve) => setTimeout(resolve, 0)); } catch (e) {}
                         }
-                        if (!canUseQuery(res)) return false;
+                        if (!canUseQuery(res)) return retrySourceChange();
                         res.tasks = keptTasks.concat(replacementTasks);
                         res.queryTime = Number(res.queryTime || 0) + replacementQueryTime;
                         res.totalCount = Math.max(Number(res.totalCount || 0) || 0, Array.isArray(res.tasks) ? res.tasks.length : 0);
@@ -1896,6 +2889,10 @@
                 ? res.limitReachedDocIds.map((id) => String(id || '').trim()).filter(Boolean)
                 : [];
             if (limitReachedDocIds.length > 0) {
+                if (activeBoardPreview) {
+                    readStage = null;
+                    return false;
+                }
                 if (effectiveQueryLimit < __TM_TASK_INDEX_QUERY_LIMIT) {
                     scheduleFullLoadAfterFastFirstPaint('query-limit-hit');
                 }
@@ -2026,9 +3023,7 @@
             if (isSnapshotCacheVerifyLoad && snapshotCacheVerifyBefore?.rawTaskSignature) {
                 const queriedRawTaskSignature = buildVerifyRawTaskSignatureFromTasks(res.tasks);
                 if (queriedRawTaskSignature && queriedRawTaskSignature === snapshotCacheVerifyBefore.rawTaskSignature) {
-                    state.__tmCacheFirstPaintNeedsVerify = false;
-                    state.__tmCacheFirstPaintVerifyGroupId = '';
-                    state.__tmLastCacheVerifyAt = Date.now();
+                    markScopeVerified();
                     setCacheVerifyRawSignatureForGroup(snapshotCacheVerifyBefore.groupId, queriedRawTaskSignature);
 
                     return;
@@ -2154,7 +3149,8 @@
                 };
                 const normalizeTasks = Array.isArray(res.tasks) ? res.tasks : [];
                 const normalizeChunkSize = Number(options?.taskNormalizeChunkSize || 16);
-                const normalizeYieldEvery = loadBudget.enabled
+                const slicePreviewNormalize = activeBoardPreview && runtimeMobile;
+                const normalizeYieldEvery = slicePreviewNormalize ? 32 : loadBudget.enabled
                     ? Math.max(
                         8,
                         Math.min(
@@ -2284,16 +3280,7 @@
                             nextFlatTasks[virtualTask.id] = virtualTask;
                         });
                     }
-                    const repeatRule = (task.repeatRule && typeof task.repeatRule === 'object') ? task.repeatRule : null;
-                    const nativeTaskDone = typeof __tmIsTaskNativeDone === 'function'
-                        ? __tmIsTaskNativeDone(task)
-                        : !!task.done;
-                    const pendingNativeDoneReset = task?.repeatState?.pendingNativeDoneReset === true;
-                    if (pendingNativeDoneReset || task?.repeatState?.lastCompletionId || task?.repeatState?.lastRestoredCompletionId) {
-                        recurringReconcileCandidateIds.push(String(task.id || '').trim());
-                    } else if (nativeTaskDone && repeatRule?.enabled && repeatRule.type !== 'none'
-                        && !(queuedTaskFieldPatch && Object.prototype.hasOwnProperty.call(queuedTaskFieldPatch, 'done'))
-                        && __tmNormalizeTaskCompleteAtValue(task?.taskCompleteAt || task?.task_complete_at || '')) {
+                    if (needsRecurringCheck(task, queuedTaskFieldPatch)) {
                         recurringReconcileCandidateIds.push(String(task.id || '').trim());
                     }
                 }
@@ -2420,23 +3407,41 @@
                 }
                 if (!isTokenCurrent() || (taskStoreReadToken && globalThis.__tmTaskStore?.isReadCurrent?.(taskStoreReadToken) !== true)) {
                     cancelReason = isTokenCurrent() ? 'task-store-changed-before-commit' : 'context-changed';
-                    return false;
+                    return retrySourceChange();
                 }
+                readStage = null;
+                commitPreviewScope();
                 state.__tmLoadedDocIdsForTasks = allDocIds.slice();
                 state.taskTree = __tmSortDocEntriesByPinned(
                     nextTaskTree || [],
                     String(SettingsStore.data.currentGroupId || 'all').trim() || 'all'
                 );
+                const loadedTree = state.taskTree;
+                const checkpointMode = getCurrentViewMode('list');
+                const store = globalThis.__tmTaskStore;
+                const checkpointCoverage = { taskCountMap: taskCountMapMeta?.map };
+                const canShareSession = flat => !store?.listPendingStructural?.().length
+                    && __tmCanPersistTaskSnapshotProjection(allDocIds, flat, checkpointCoverage);
+                const shareSession = !skipRender && !loadBudget.enabled && !deferH2Enhance
+                    && limitReachedDocIds.length === 0 && store?.captureRead && store?.isReadCurrent
+                    && __tmSupportsDocSessionRead(checkpointMode)
+                    && canShareSession(nextFlatTasks);
                 try {
-                    __tmRememberDocSessionTaskEntries(nextTaskTree, {
-                        docIds: allDocIds,
-                    });
+                    if (shareSession) {
+                        // Do not leave stale doc entries available while this
+                        // new generation is completing the remaining load work.
+                        for (const id of allDocIds) __tmClearDocSessionTaskCache(id);
+                        __tmGroupSessionTaskCache.delete(__tmBuildGroupSessionTaskCacheKey(sessionScope()));
+                    } else {
+                        __tmRememberDocSessionTaskEntries(nextTaskTree, { docIds: allDocIds });
+                    }
                 } catch (e) {}
-                globalThis.__tmTaskStore?.replaceFlat?.(nextFlatTasks, {
+                store?.replaceFlat?.(nextFlatTasks, {
                     mergeOtherBlocks: true,
                     authoritative: true,
                     docIds: allDocIds,
                 });
+                const sessionRead = shareSession ? store.captureRead(allDocIds) : null;
                 if (!loadBudget.enabled) {
                     const resolvedScopeMeta = (state.__tmLastDocGroupScopeLoad && typeof state.__tmLastDocGroupScopeLoad === 'object')
                         ? state.__tmLastDocGroupScopeLoad
@@ -2475,18 +3480,12 @@
                         && !skipRender
                         && !requireVisibleDateBeforeFirstRender
                         && (runtimeState?.isViewMode?.('checklist') ?? (String(state.viewMode || '').trim() === 'checklist'));
-                    if (requireVisibleDateBeforeFirstRender) {
-                        const hydrateMeta = await __tmHydrateChecklistVisibleDateAttrs(hydrateSourceTasks, {
-                            reason: 'load-selected-before-stable-first-render',
-                            force: true,
-                        });
-                        visibleDateHydrateChanged = !!hydrateMeta?.changed;
-                    } else if (deferChecklistVisibleDateHydrate) {
+                    if (deferChecklistVisibleDateHydrate) {
                         __tmScheduleIdleTask(async () => {
                             try {
                                 if (!isTokenCurrent()) return;
                                 const hydrateMeta = await __tmHydrateChecklistVisibleDateAttrs(hydrateSourceTasks, {
-                                    reason: 'load-selected-after-first-render',
+                                    reason: 'load-selected-after-first-render', isCurrent: isTokenCurrent,
                                 });
                                 if (!hydrateMeta?.changed || !isTokenCurrent()) return;
                                 if (stabilizeSwitchGroupView) {
@@ -2500,8 +3499,20 @@
                             } catch (e) {}
                         }, 320);
                     } else {
-                        const hydrateMeta = await __tmHydrateChecklistVisibleDateAttrs(hydrateSourceTasks, {
-                            reason: 'load-selected-before-filter',
+                        let missingDates = hydrateSourceTasks;
+                        if (freshDateRows && (requireVisibleDateBeforeFirstRender || checkpointMode === 'checklist')) {
+                            missingDates = hydrateSourceTasks.filter(task => {
+                                const id = String(task.id || '').trim();
+                                const host = String(task.attrHostId || task.attr_host_id || '').trim();
+                                if (!host && id.startsWith('repeatinst:')) return false;
+                                if (!freshDateRows.has(task) || (host && host !== id)
+                                    || visibleDateFallbackTaskIds.has(id) || queuedTaskFieldPatchMap.has(id)) return true;
+                                return false;
+                            });
+                        }
+                        const hydrateMeta = await __tmHydrateChecklistVisibleDateAttrs(missingDates, {
+                            reason: requireVisibleDateBeforeFirstRender ? 'load-selected-before-stable-first-render' : 'load-selected-before-filter',
+                            force: requireVisibleDateBeforeFirstRender, isCurrent: isTokenCurrent,
                         });
                         visibleDateHydrateChanged = !!hydrateMeta?.changed;
                     }
@@ -2533,7 +3544,7 @@
                         else if ((SettingsStore?.data?.completedTasksTodayOnly === true ? 1 : 0) !== snapshotCacheVerifyBefore.completedTasksTodayOnly) remapSkipReason = 'completed-today-only-changed';
                         else if ((SettingsStore?.data?.completedTasksInlineInGroups === true ? 1 : 0) !== snapshotCacheVerifyBefore.completedTasksInlineInGroups) remapSkipReason = 'completed-inline-groups-changed';
                         else if ((state.docTabsArchiveMode === true ? 1 : 0) !== snapshotCacheVerifyBefore.docTabsArchiveMode) remapSkipReason = 'archive-mode-changed';
-                        else if ((state.groupByDocName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByDocName) remapSkipReason = 'group-doc-changed';
+                        else if ((state.groupByDocName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByDocName || !!state.groupByHeadingName !== snapshotCacheVerifyBefore.groupByHeadingName) remapSkipReason = 'group-doc-changed';
                         else if ((state.groupByTaskName === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByTaskName) remapSkipReason = 'group-task-changed';
                         else if ((state.groupByTime === true ? 1 : 0) !== snapshotCacheVerifyBefore.groupByTime) remapSkipReason = 'group-time-changed';
                         else if ((state.quadrantEnabled === true ? 1 : 0) !== snapshotCacheVerifyBefore.quadrantEnabled) remapSkipReason = 'quadrant-changed';
@@ -2605,44 +3616,25 @@
                         Array.isArray(state.filteredTasks) ? state.filteredTasks.length : 0
                     );
                 }
-                state.deferredListCustomFieldIds = getCurrentViewMode('') === 'list'
-                    ? bulkCustomFieldPlan.deferredListFieldIds.slice()
-                    : [];
-                const deferredListCustomFieldFieldCount = state.deferredListCustomFieldIds.length;
-                let visibleFieldsReady = false;
-                if (deferredListCustomFieldFieldCount > 0 && stabilizeSwitchGroupView) {
+                await prepareVisibleListFields(normalizeCustomFieldDefs);
+                if (!isTokenCurrent()) return false;
+                const deferRecurring = !!activeBoardPreview || (!skipRender && getActiveModal() && (
+                    isManagerOpenSource || sourceLabel === 'shortcut' || sourceLabel === 'shortcut-combo-board'
+                    || sourceLabel === 'custom-board-view-switch'
+                    || (sourceLabel === 'custom-board-change' && boardSnapshotFirstPaint)));
+                const reconcileRecurring = async () => {
                     try {
-                        const hydrated = await __tmHydrateVisibleListCustomFields(state.deferredListCustomFieldIds, {
-                            limit: Math.max(Number(state.listRenderLimit) || switchGroupRenderCap, __tmGetActiveListTaskRenderLimit()),
-                            customFieldDefs: normalizeCustomFieldDefs,
+                        const changed = await __tmReconcileRecurringTasksOnLoad(recurringReconcileCandidateIds, {
+                            todayKey: __tmNormalizeDateOnly(new Date()),
                             isCurrent: isTokenCurrent,
                         });
-                        visibleFieldsReady = hydrated?.queryComplete === true && hydrated.taskCount > 0;
-                    } catch (e) {}
-                    if (!isTokenCurrent()) return false;
-                }
-                const deferredListCustomFieldDeferred = deferredListCustomFieldFieldCount > 0 && !stabilizeSwitchGroupView
-                    ? (() => {
-                        try {
-                            return __tmScheduleDeferredVisibleListCustomFieldHydration({
-                                delayMs: 180,
-                                reason: 'initial-list-custom-fields',
-                                customFieldDefs: normalizeCustomFieldDefs,
-                            }) ? 1 : 0;
-                        } catch (e) {
-                            return 0;
+                        // Native resets defer projection. A painted view needs one filtered refresh only on change.
+                        if (changed > 0 && (deferRecurring || isSwitchDocGroupLoad) && isTokenCurrent()
+                            && !state.__tmBoardSnapshotPreview && getActiveModal()) {
+                            __tmRefreshViewsAfterTaskMutation({ reason: 'task-repeat-load-native-reset', taskIds: recurringReconcileCandidateIds });
                         }
-                    })()
-                    : 0;
-                if (!visibleFieldsReady && deferredListCustomFieldDeferred === 0 && deferredListCustomFieldFieldCount > 0) {
-                    try {
-                        await __tmHydrateVisibleListCustomFields(state.deferredListCustomFieldIds, {
-                            customFieldDefs: normalizeCustomFieldDefs,
-                            isCurrent: isTokenCurrent,
-                        });
-                    } catch (e) {
-                    }
-                }
+                    } catch (e) {}
+                };
                 if (isSwitchDocGroupLoad) {
                     try {
                         const whiteboardSnapshotTasks = Object.values(state.flatTasks || {});
@@ -2658,25 +3650,24 @@
                             try {
                                 if (!(runtimeState?.isCurrentOpenToken?.(switchGroupToken) ?? switchGroupToken === (Number(state.openToken) || 0))) return;
                                 if (String(SettingsStore?.data?.currentGroupId || 'all').trim() !== currentGroupId) return;
-                                await __tmReconcileRecurringTasksOnLoad(recurringReconcileCandidateIds, {
-                                    todayKey: __tmNormalizeDateOnly(new Date()),
-                                });
+                                await reconcileRecurring();
                             } catch (e) {}
                         }, 120);
                     } catch (e) {}
-                } else {
-                    try {
-                        await __tmReconcileRecurringTasksOnLoad(recurringReconcileCandidateIds, {
-                            todayKey: __tmNormalizeDateOnly(new Date()),
-                        });
-                    } catch (e) {}
-                }
+                } else if (!deferRecurring) await reconcileRecurring();
 
                 if (!isTokenCurrent()) return false;
                 const activeModal = getActiveModal();
                 if (!activeModal) finishBoardProjection();
                 if (!skipRender && activeModal && isTokenCurrent()) {
-                    try { if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) __tmSetInlineLoading(false); } catch (e) {}
+                    // Compare with the final live ordering, not with a preview
+                    // fallback that disappears as soon as this commit unlocks.
+                    if (activeBoardPreview) activeBoardPreview.docTabOrder = null;
+                    try {
+                        if (showInlineLoading && Number(state.uiInlineLoadingToken) === token) {
+                            __tmSetInlineLoading(false);
+                        }
+                    } catch (e) {}
                     // A background full-load (for example the cache/index
                     // warm-up in the All tab) only fills in authoritative
                     // rows. Keep the mounted list and reconcile it in place;
@@ -2690,7 +3681,20 @@
                     const patchedCurrentView = shouldPatchCurrentView
                         ? !!__tmRerenderCurrentViewInPlace(activeModal)
                         : false;
-                    if (!patchedCurrentView) renderLoadedState();
+                    let boardRefresh = '';
+                    if (!patchedCurrentView && compareBoardPreview) {
+                        try { boardRefresh = __tmConfirmBoardRefreshView(previewViewBefore, activeModal); }
+                        catch (e) {}
+                    }
+                    if (!boardRefresh && !patchedCurrentView) renderLoadedState();
+                    finishBoardSnapshotRefresh();
+                    if (deferRecurring && !isSwitchDocGroupLoad && recurringReconcileCandidateIds.length) {
+                        __tmScheduleAfterNextPaint(() => {
+                            if (isTokenCurrent() && !state.__tmBoardSnapshotPreview) {
+                                reconcileRecurring();
+                            }
+                        });
+                    }
                 }
                 if (loadBudget.enabled) {
                     scheduleFullLoadAfterFastFirstPaint('query-first-paint');
@@ -2749,11 +3753,7 @@
                         }
                     }).catch(() => null);
                 }
-                if (forceFreshTasks && !loadBudget.enabled) {
-                    state.__tmCacheFirstPaintNeedsVerify = false;
-                    state.__tmCacheFirstPaintVerifyGroupId = '';
-                    state.__tmLastCacheVerifyAt = Date.now();
-                }
+                if (forceFreshTasks && !loadBudget.enabled) markScopeVerified();
                 if (!loadBudget.enabled && state.__tmCacheFirstPaintNeedsVerify && state.__tmCacheFirstPaintVerifyGroupId !== currentGroupId) {
                     state.__tmCacheFirstPaintNeedsVerify = false;
                     state.__tmCacheFirstPaintVerifyGroupId = '';
@@ -2766,18 +3766,41 @@
                             queryLimit: effectiveQueryLimit,
                             forceFullLoadBudget: false,
                             taskCountMap: taskCountMapMeta?.map,
+                            docTabOrderGroupIds: customBoardMode ? docTabOrderGroupIds : undefined,
                         });
                     } catch (e) {}
                 }
                 if (!loadBudget.enabled) {
                     try {
-                        __tmRememberGroupSessionTaskState({
-                            docIds: allDocIds,
-                            groupId: currentGroupId,
-                            viewMode: getCurrentViewMode('list'),
-                            customFieldIds: bulkCustomFieldPlan.bulkFieldIds,
-                            source: sourceLabel,
-                        });
+                        // Check after the awaits that can change or replace
+                        // live rows. A superseded read may not refill a cache.
+                        const remember = () => {
+                            if (!shareSession || (isTokenCurrent() && state.taskTree === loadedTree
+                                && getCurrentViewMode('list') === checkpointMode && !visibleDateHydrateFailed
+                                && store.isReadCurrent(sessionRead) && canShareSession(state.flatTasks))) {
+                                __tmRememberGroupSessionTaskState({
+                                    ...sessionScope(), source: sourceLabel, rememberDocuments: !!shareSession,
+                                    emptyDocIds: shareSession && state.taskTree === loadedTree
+                                        ? allDocIds.filter(docId => !state.taskTree.some(doc => String(doc?.id || '') === docId))
+                                        : [],
+                                    readPlan: {
+                                        needH2: !!needH2, needFlowRank: !!needFlowRank,
+                                        ...__tmTaskEnhancementCoverage(taskIds0, h2ContextMap, taskFlowRankMap),
+                                    },
+                                    visibleDateCoveredIds: freshDateRows
+                                        ? Object.values(state.flatTasks || {})
+                                            .filter((task) => task && typeof task === 'object' && freshDateRows.has(task))
+                                            .map((task) => String(task.id || '').trim()).filter(Boolean)
+                                        : undefined,
+                                });
+                            }
+                        };
+                        if (shareSession && ((options.skipTaskIndexWarmup && isManagerOpenSource)
+                            || (compareBoardPreview && runtimeMobile))) {
+                            // Paint the first frame or the unlocked view before copying the checkpoint.
+                            // The read guard also covers a close/edit before this runs.
+                            __tmScheduleAfterNextPaint(remember);
+                        } else remember();
                     } catch (e) {}
                     if (!skipStorageWrites) {
                         try {
@@ -2792,19 +3815,43 @@
                 }
 
             }
-        } catch (e) {
-            console.error('[加载] 获取任务失败:', e);
-            hint(__tmT("task.failedToLoadTasks"), 'error');
-            return false;
         }
-        } catch (e) {
-            try { console.error('[加载] 获取任务失败:', e); } catch (e2) {}
-            try { hint(__tmT("task.failedToLoadTasks"), 'error'); } catch (e3) {}
+        };
+        try {
+            let error;
+            try {
+                const result = await readDocuments();
+                if (result !== false) return result;
+            } catch (e) { error = e; }
+            if (!isTokenCurrent()) return false;
+            if (readStage && canRetrySync()) {
+                // Keep the original promise, shell and preview barrier alive until the replacement
+                // takes ownership. A close or scope change invalidates the wait, not the new view.
+                clearInlineLoadingWatchdog();
+                state.__tmSyncRetryGeneration = generation;
+                const current = () => isTokenCurrent() && getActiveModal()?.isConnected;
+                if (!await __tmWaitForLoadSync(current)) return false;
+                cancelReason = 'sync-retry';
+                return loadSelectedDocuments({ ...options, retriedAfterSync: true,
+                    boardSnapshotFirstPaint: false, preferFastFirstPaint: false, forceFreshTasks: true,
+                    forceRefreshScope: true, skipPersistedScope: true, skipResolvedDocIdsCache: true });
+            }
+            if (error) {
+                try { console.error('[加载] 获取任务失败:', error); } catch (e) {}
+                try { hint(__tmT("task.failedToLoadTasks"), 'error'); } catch (e) {}
+            }
             return false;
         } finally {
+            if (!skipRender && state.__tmSyncRetryGeneration === generation) delete state.__tmSyncRetryGeneration;
+            if (!skipRender && state.__tmActiveDocumentLoad?.generation === generation) state.__tmActiveDocumentLoad = null;
             clearInlineLoadingWatchdog();
-            clearInlineLoadingForCurrentToken();
+            const handedOff = switchingPreviewGroup && !activeBoardPreview.pendingGroup;
+            if (!handedOff) clearInlineLoadingForCurrentToken();
+            if (activeBoardPreview?.rememberViewSwitch === rememberPreviewViewSwitch) delete activeBoardPreview.rememberViewSwitch;
             const tokenCurrent = isTokenCurrent();
+            if (!handedOff && tokenCurrent && activeBoardPreview && state.__tmBoardSnapshotPreview === activeBoardPreview) {
+                activeBoardPreview.failed = true;
+            }
             if (tokenCurrent && cancelReason?.startsWith('task-store-changed-')) {
                 try { options?.onStoreChanged?.(); } catch (e) {}
             }

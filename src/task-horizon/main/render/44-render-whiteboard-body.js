@@ -89,7 +89,9 @@
         const groups = new Map();
         normal.concat(split.done).forEach((task) => {
             let info;
-            if (mode === 'time') {
+            if (mode === 'headingName') {
+                info = { key: __tmGetHeadingNameKey(task), label: __tmGetHeadingNameLabel(task), color: 'var(--tm-primary-color)' };
+            } else if (mode === 'time') {
                 info = getTimeGroup(task);
                 info = { ...info, color: getTimeGroupLabelColor(info) };
             } else if (mode === 'quadrant') {
@@ -125,6 +127,13 @@
             }
             return { ...card, tasks: Array.from(ids).sort((a, b) => orderById.get(a) - orderById.get(b)).map((id) => taskById.get(id)) };
         });
+    }
+
+    // Preserve first-seen precedence across live, placed and snapshot rows.
+    function __tmIndexWhiteboardDocTask(index, docId, id, task) {
+        if (!index.has(docId)) index.set(docId, new Map());
+        const rows = index.get(docId);
+        if (!rows.has(id)) rows.set(id, task);
     }
 
     function __tmBuildRenderSceneWhiteboardBodyHtml(options = {}) {
@@ -314,10 +323,7 @@
                 if (!docId || !id || !docIdSet.has(docId)) return;
                 if (isGlobalBoardMode && !globalWhiteboardTaskMap.has(id)) return;
                 if (!showDoneTasks && !(__tmIsTaskActive(taskLike) || (showCanceledTasks && __tmIsTaskCanceled(taskLike)))) return;
-                if (!byDoc.has(docId)) byDoc.set(docId, []);
-                const list = byDoc.get(docId);
-                if (list.some(x => String(x?.id || '').trim() === id)) return;
-                list.push(taskLike);
+                __tmIndexWhiteboardDocTask(byDoc, docId, id, taskLike);
             };
             filtered.forEach((task) => {
                 pushDocTask(task);
@@ -408,8 +414,8 @@
 
             const allView = isAllTabsView;
             if (allView && allTabsLayoutMode === 'stream') {
-                const streamGroupMode = __tmGetCurrentGroupModeValue();
-                const useSemanticGroups = ['time', 'quadrant', 'task'].includes(streamGroupMode);
+                const streamGroupMode = __tmGetDisplayGroupModeValue();
+                const useSemanticGroups = ['time', 'quadrant', 'task', 'headingName'].includes(streamGroupMode);
                 const streamDocIds = selectedDocIds.slice();
                 const streamDocIdSet = new Set(streamDocIds);
                 const streamByDoc = new Map();
@@ -418,17 +424,14 @@
                     const docId = String(task?.root_id || task?.docId || '').trim();
                     const id = String(task?.id || '').trim();
                     if (!docId || !id || !streamDocIdSet.has(docId)) return;
-                    if (!streamByDoc.has(docId)) streamByDoc.set(docId, []);
-                    const list = streamByDoc.get(docId);
-                    if (list.some((item) => String(item?.id || '').trim() === id)) return;
-                    list.push(task);
+                    __tmIndexWhiteboardDocTask(streamByDoc, docId, id, task);
                 });
                 const alwaysVisibleHeadingDocIds = new Set(alwaysVisibleHeadingTasks
                     .map((task) => String(task?.root_id || task?.docId || '').trim())
                     .filter(Boolean));
                 const visibleDocIds0 = streamDocIds.filter((docId) => {
                     const did = String(docId || '').trim();
-                    return (streamByDoc.get(did) || []).length > 0 || alwaysVisibleHeadingDocIds.has(did);
+                    return streamByDoc.has(did) || alwaysVisibleHeadingDocIds.has(did);
                 });
                 const orderedVisibleDocIds = __tmGetWhiteboardAllTabsOrderedDocIds(whiteboardScope.boardKey, visibleDocIds0);
                 state.whiteboardAllTabsVisibleDocIds = orderedVisibleDocIds.slice();
@@ -442,7 +445,7 @@
                         streamGroupMode,
                         isDark
                     )
-                    : orderedVisibleDocIds.map((docId) => ({ docId, tasks: streamByDoc.get(docId) || [] }));
+                    : orderedVisibleDocIds.map((docId) => ({ docId, tasks: Array.from(streamByDoc.get(docId)?.values() || []) }));
                 const streamGap = isMobile ? 10 : 16;
                 const streamMinCardWidth = Math.max(220, Math.min(520, Number(SettingsStore.data.whiteboardAllTabsCardMinWidth) || 320));
                 const mobileTwoCols = SettingsStore.data.whiteboardStreamMobileTwoColumns !== false;
@@ -699,6 +702,14 @@
 
             const globalCanvasDocId = '__tm_global_whiteboard__';
             const renderDocIds = isGlobalBoardMode ? [globalCanvasDocId] : selectedDocIds;
+            const placedByDoc = new Map();
+            Object.keys(placedMap).forEach((id) => {
+                if (!placedMap[id]) return;
+                const docId = isGlobalBoardMode ? globalCanvasDocId : String(posMap[id]?.docId || '').trim();
+                if (!docId) return;
+                if (!placedByDoc.has(docId)) placedByDoc.set(docId, []);
+                placedByDoc.get(docId).push(id);
+            });
             const docsHtml = renderDocIds.map((docIdRaw) => {
                 const docId = String(docIdRaw || '').trim();
                 if (!docId) return '';
@@ -706,8 +717,7 @@
                 const sourceDocIdsForCanvas = isGlobalCanvasDoc ? globalCanvasSourceDocIds : [docId];
                 const sourceDocSetForCanvas = new Set(sourceDocIdsForCanvas.map((id) => String(id || '').trim()).filter(Boolean));
                 const docTasks0 = sourceDocIdsForCanvas
-                    .flatMap((did) => byDoc.get(did) || [])
-                    .slice()
+                    .flatMap((did) => Array.from(byDoc.get(did)?.values() || []))
                     .sort((a, b) => getOrder(a?.id) - getOrder(b?.id));
                 const seenDocTask = new Set();
                 const docTasks = docTasks0.filter((t) => {
@@ -716,9 +726,9 @@
                     seenDocTask.add(id);
                     return true;
                 });
-                Object.keys(placedMap).forEach((taskId) => {
+                (placedByDoc.get(docId) || []).forEach((taskId) => {
                     const tid = String(taskId || '').trim();
-                    if (!tid || !placedMap[tid]) return;
+                    if (!tid || !placedMap[tid] || (!isGlobalCanvasDoc && seenDocTask.has(tid))) return;
                     const pos = posMap?.[tid];
                     const posDocId = String(pos?.docId || '').trim();
                     const taskObj = isGlobalCanvasDoc ? globalWhiteboardTaskMap.get(tid) : (state.flatTasks?.[tid] || (snapMap?.[tid] ? {
@@ -1342,7 +1352,7 @@
                 : poolSourceDocIds0;
             const poolSelectedSet = new Set((Array.isArray(state.whiteboardPoolSelectedTaskIds) ? state.whiteboardPoolSelectedTaskIds : []).map((x) => String(x || '').trim()).filter(Boolean));
             const poolCollapsedSectionKeys = new Set((Array.isArray(state.whiteboardPoolCollapsedSectionKeys) ? state.whiteboardPoolCollapsedSectionKeys : []).map((x) => String(x || '').trim()).filter(Boolean));
-            const poolGroupMode = __tmGetCurrentGroupModeValue();
+            const poolGroupMode = __tmGetDisplayGroupModeValue();
             const poolPinWithinGroups = !!SettingsStore.data.pinTasksWithinGroups && poolGroupMode !== 'none';
             const separateCompletedPoolRootGroup = typeof __tmShouldSeparateCompletedRootGroup === 'function'
                 ? __tmShouldSeparateCompletedRootGroup()
@@ -1486,9 +1496,8 @@
                 const docId = String(docIdRaw || '').trim();
                 if (!docId) return null;
                 const docName = String(docNameById.get(docId) || __tmT("task.unknownDocument"));
-                const sourceTasks = (byDoc.get(docId) || [])
+                const sourceTasks = Array.from(byDoc.get(docId)?.values() || [])
                     .filter((task) => !task?.__tmGhost)
-                    .slice()
                     .sort((a, b) => getOrder(a?.id) - getOrder(b?.id));
                 const sourceTaskMap = new Map();
                 sourceTasks.forEach((task) => {
@@ -1796,7 +1805,10 @@
                     </section>
                 `;
             };
-            const poolDocDataList = poolSourceDocIds
+            // The compact sidebar starts closed. Opening it or changing its
+            // search mode triggers a render, so build only the active view.
+            const whiteboardPoolSearchOpen = !!state.whiteboardPoolSearchOpen;
+            const poolDocDataList = sidebarCollapsed || whiteboardPoolSearchOpen ? [] : poolSourceDocIds
                 .map((docId) => buildWhiteboardPoolDocData(docId))
                 .filter(Boolean);
             const showPoolRootDocBadge = poolGroupMode !== 'doc' && poolDocDataList.length > 1;
@@ -1848,6 +1860,9 @@
                     return __tmRenderIconLabel('pin', label || __tmT("kernel.pin"), {
                         style: labelColor ? `color:${labelColor};` : 'color:var(--tm-pinned-color);',
                     });
+                }
+                if (section?.kind === 'headingName') {
+                    return __tmRenderHeadingLevelIconLabel(label, SettingsStore.data.taskHeadingLevel || 'h2');
                 }
                 if (section?.kind === 'task') {
                     return __tmRenderIconLabel('puzzle', label || __tmT("kernel.untitledTask"), {
@@ -1925,34 +1940,35 @@
                     </section>
                 `;
             };
-            const whiteboardPoolSearchOpen = !!state.whiteboardPoolSearchOpen;
             const whiteboardPoolSearchKeyword = String(state.whiteboardPoolSearchKeyword || '').trim();
             const poolSearchDocRankMap = new Map((isGlobalBoardMode ? poolSourceDocIds : selectedDocIds).map((id, idx) => [String(id || '').trim(), idx]));
             const poolSearchTaskMap = new Map();
-            (isGlobalBoardMode ? globalCanvasSourceDocIds : selectedDocIds).forEach((docIdRaw) => {
-                const docId = String(docIdRaw || '').trim();
-                if (!docId) return;
-                (byDoc.get(docId) || []).forEach((task) => {
-                    const id = String(task?.id || '').trim();
-                    if (!id || task?.__tmGhost || poolSearchTaskMap.has(id)) return;
+            const indexPoolSearchTasks = () => {
+                (isGlobalBoardMode ? globalCanvasSourceDocIds : selectedDocIds).forEach((docIdRaw) => {
+                    const docId = String(docIdRaw || '').trim();
+                    if (!docId) return;
+                    byDoc.get(docId)?.forEach((task) => {
+                        const id = String(task?.id || '').trim();
+                        if (!id || task?.__tmGhost || poolSearchTaskMap.has(id)) return;
+                        poolSearchTaskMap.set(id, { ...(task || {}), __tmSearchDocId: docId });
+                    });
+                });
+                Object.keys(placedMap || {}).forEach((taskId) => {
+                    const id = String(taskId || '').trim();
+                    if (!id || !placedMap[id] || poolSearchTaskMap.has(id)) return;
+                    const posDocId = String(posMap?.[id]?.docId || '').trim();
+                    const live = (isGlobalBoardMode ? globalWhiteboardTaskMap.get(id) : null) || state.flatTasks?.[id];
+                    if (!live || typeof live !== 'object') return;
+                    if (globalThis.__tmProjectVisibility?.isTaskHidden(live, globalWhiteboardTaskMap)) return;
+                    const docId = String(live?.root_id || live?.docId || posDocId).trim();
+                    if (!docId) return;
+                    if (__tmIsInboxHiddenFromAllTab(docId)) return;
+                    if (!isGlobalBoardMode && !docIdSet.has(docId)) return;
+                    const task = live;
+                    if (!task || (!showDoneTasks && !(__tmIsTaskActive(task) || (showCanceledTasks && __tmIsTaskCanceled(task))))) return;
                     poolSearchTaskMap.set(id, { ...(task || {}), __tmSearchDocId: docId });
                 });
-            });
-            Object.keys(placedMap || {}).forEach((taskId) => {
-                const id = String(taskId || '').trim();
-                if (!id || !placedMap[id] || poolSearchTaskMap.has(id)) return;
-                const posDocId = String(posMap?.[id]?.docId || '').trim();
-                const live = (isGlobalBoardMode ? globalWhiteboardTaskMap.get(id) : null) || state.flatTasks?.[id];
-                if (!live || typeof live !== 'object') return;
-                if (globalThis.__tmProjectVisibility?.isTaskHidden(live, globalWhiteboardTaskMap)) return;
-                const docId = String(live?.root_id || live?.docId || posDocId).trim();
-                if (!docId) return;
-                if (__tmIsInboxHiddenFromAllTab(docId)) return;
-                if (!isGlobalBoardMode && !docIdSet.has(docId)) return;
-                const task = live;
-                if (!task || (!showDoneTasks && !(__tmIsTaskActive(task) || (showCanceledTasks && __tmIsTaskCanceled(task))))) return;
-                poolSearchTaskMap.set(id, { ...(task || {}), __tmSearchDocId: docId });
-            });
+            };
             const getPoolSearchTaskLike = (taskId) => {
                 const id = String(taskId || '').trim();
                 if (!id) return null;
@@ -2000,6 +2016,7 @@
             };
             const buildWhiteboardPoolSearchResults = (keywordRaw = '') => {
                 const query = String(keywordRaw || '').trim().toLowerCase();
+                if (query && !poolSearchTaskMap.size) indexPoolSearchTasks();
                 return query ? Array.from(poolSearchTaskMap.values())
                     .filter((task) => showDoneTasks || __tmIsTaskActive(task) || (showCanceledTasks && __tmIsTaskCanceled(task)))
                     .filter((task) => getPoolSearchText(task).includes(query))
@@ -2129,16 +2146,17 @@
                     .sort((a, b) => Number(a?.sortValue) - Number(b?.sortValue))
                     .map((section) => renderWhiteboardPoolGroupedSection(section))
                     .join('');
-            } else if (!sidebarCollapsed && poolGroupMode === 'task') {
+            } else if (!sidebarCollapsed && (poolGroupMode === 'task' || poolGroupMode === 'headingName')) {
                 const groups = new Map();
                 regularPoolRootEntries.forEach((entry) => {
-                    const content = String(entry?.task?.content || '').trim();
+                    const byHeading = poolGroupMode === 'headingName';
+                    const content = byHeading ? __tmGetHeadingNameLabel(entry.task) : String(entry?.task?.content || '').trim();
                     if (!content) return;
                     const safeContent = String(content).replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '_');
-                    const key = `task_${safeContent}`;
+                    const key = byHeading ? __tmGetHeadingNameKey(entry.task) : `task_${safeContent}`;
                     if (!groups.has(key)) {
                         groups.set(key, {
-                            kind: 'task',
+                            kind: poolGroupMode,
                             key,
                             label: content,
                             labelColor: 'var(--tm-primary-color)',

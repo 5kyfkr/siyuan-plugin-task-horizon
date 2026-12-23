@@ -111,21 +111,31 @@ async function checkHost(browser, scenario) {
                 modal.style.cssText = 'position:fixed;right:0;top:0;width:360px;height:100vh';
                 document.body.append(modal);
                 window.__tmRuntimeState = { getModal: () => modal };
-                return ['tab', 'dock', 'tab'].map(host => {
+                const sources = {
+                    table: Object.assign(document.createElement('tr'), { id: 'tmTaskTable-row' }),
+                    checklist: Object.assign(document.createElement('div'), { className: 'tm-checklist-item', id: 'checklist-row' }),
+                    timeline: Object.assign(document.createElement('tr'), { id: 'tmTimelineLeftTable-row' }),
+                };
+                return Object.entries(sources).flatMap(([view, source]) => ['tab', 'dock', 'tab'].map(host => {
                     window.__tmRuntimeHost = {
                         getFloatingMiniDragMode: () => host === 'dock' ? 'mobile' : 'desktop',
                         isDesktopDockHost: () => host === 'dock',
                     };
-                    __tmCalendar.showFloatingMiniCalendar({ taskId: 'drag-test', clientX: 100, clientY: 120 });
+                    __tmCalendar.showFloatingMiniCalendar({ taskId: `drag-${view}`, target: source, clientX: 100, clientY: 120 });
                     const overlay = document.querySelector('[data-tm-floating-mini-mode]');
                     const panel = overlay.querySelector('.tm-floating-mini-cal__panel');
-                    const result = [overlay.dataset.tmFloatingMiniMode, panel.offsetWidth];
+                    const result = [view, host, overlay.dataset.tmFloatingMiniMode, panel.offsetWidth];
                     __tmCalendar.hideFloatingMiniCalendar();
                     return result;
-                });
+                }));
             });
-            assert.deepEqual(panels, [['desktop', 320], ['mobile', 332], ['desktop', 320]],
-                'the drag calendar follows the live host, not the parked Dock calendar');
+            const expectedPanels = ['table', 'checklist', 'timeline'].flatMap(view => [
+                [view, 'tab', 'desktop', 320],
+                [view, 'dock', 'mobile', 332],
+                [view, 'tab', 'desktop', 320],
+            ]);
+            assert.deepEqual(panels, expectedPanels,
+                'table, checklist and timeline drag calendars follow the live host, not the parked Dock calendar');
         }
         assert.deepEqual(errors, [], `${scenario.name}: ${errors.join('\n')}`);
         console.log(`${scenario.name}: ${scenario.fullscreen ? 'fullscreen' : 'popover'} passed`);

@@ -619,6 +619,19 @@
                     });
                 }
             });
+        } else if (state.groupByHeadingName && __tmIsHeadingMergeTab()) {
+            const labelColor = __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark);
+            for (const { key, label, headingLevel, items } of __tmBuildDocHeadingNameBuckets(normalRoots, alwaysVisibleHeadingTasks)) {
+                const collapsed = state.collapsedGroups?.has(key);
+                const toggle = `<span class="tm-group-toggle${collapsed ? ' tm-group-toggle--collapsed' : ''}">${__tmRenderToggleIcon(16, collapsed ? 0 : 90, 'tm-group-toggle-icon')}</span>`;
+                allRows.push(`<tr class="tm-group-row" data-group-kind="heading-name" data-group-key="${esc(key)}"><td colspan="${colCount}" data-tm-click-action="collapse-group" style="cursor:pointer;background:var(--tm-header-bg);font-weight:bold;"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">${__tmRenderHeadingLevelIconLabel(label, headingLevel)}</span><span class="tm-badge tm-badge--count">${items.length}</span></div></td></tr>`);
+                if (collapsed) continue;
+                for (const task of sortRenderGroupItems(items)) {
+                    if (!hasTaskRowBudget()) break;
+                    currentGroupBg = resolvePinnedTaskGroupBg(task);
+                    allRows.push(...renderTaskTree(task, 0));
+                }
+            }
         } else if (state.groupByDocName) {
             // 按文档分组模式：不应用全局混排，按文档顺序显示，支持折叠
             const enableDocH2Subgroup = SettingsStore.data.docH2SubgroupEnabled !== false;
@@ -1456,7 +1469,7 @@ return finish(false, 'noop');
                 task: localTask,
             };
         }
-        const direct = await API.getTaskById(bid).catch(() => null);
+        const direct = await API.getTaskById(bid, opts).catch(() => null);
         if (direct && typeof direct === 'object') {
             const taskId = String(direct.id || bid).trim();
             return {
@@ -1659,7 +1672,8 @@ return finish(false, 'noop');
             if (hostId && hostId !== taskId) blockIds.push(hostId);
         });
         const rows = await __tmQueryTaskMetaAttrRowsByBlockIds(blockIds);
-        if (!Array.isArray(rows) || !rows.length) {
+        // A later group can contain the same task. Never patch its row from a superseded read.
+        if ((opts.isCurrent && !opts.isCurrent()) || !Array.isArray(rows) || !rows.length) {
             return { changed: false, changedCount: 0 };
         }
         const rowMap = new Map();
@@ -1690,7 +1704,8 @@ return finish(false, 'noop');
                 if (String(task?.[item.camel] || '').trim() === value && String(task?.[item.snake] || '').trim() === value) return;
                 task[item.camel] = value;
                 task[item.snake] = value;
-                const flatTask = state.flatTasks?.[taskId];
+                // Staged reads only own their private rows, never the active projection.
+                const flatTask = opts.staged ? null : state.flatTasks?.[taskId];
                 if (flatTask && typeof flatTask === 'object') {
                     flatTask[item.camel] = value;
                     flatTask[item.snake] = value;
@@ -1700,7 +1715,7 @@ return finish(false, 'noop');
             });
             if (patch && Object.keys(patch).length) {
                 changedCount += 1;
-                try { MetaStore.set(taskId, patch); } catch (e) {}
+                if (!opts.staged) { try { MetaStore.set(taskId, patch); } catch (e) {} }
             }
         });
         return { changed: changedCount > 0, changedCount };
@@ -3463,6 +3478,10 @@ if (ev) {
             if (opts.wait === true) {
                 const result = await request;
                 if (opts.returnReceipt === true) return result?.completion || result;
+                // Awaited callers use the Boolean/object result to decide
+                // whether the UI may keep its optimistic checked state. Never
+                // turn a failed write into `true` merely because it was awaited.
+                return result;
             }
             else {
                 Promise.resolve(request).catch((error) => {
@@ -4517,6 +4536,8 @@ if (ev) {
     }
 
     function __tmQueueMoveTask(taskId, payload = {}, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const tid = String(taskId || '').trim();
         if (typeof __tmIsMutationTaskPendingDeleted === 'function' && __tmIsMutationTaskPendingDeleted(tid)) {
             return Promise.reject(new Error(__tmT("task.theTaskWasDeletedTheMoveWasCancelled")));
@@ -4585,6 +4606,8 @@ if (ev) {
     }
 
     function __tmQueueBatchMoveTasks(taskIds, payload = {}, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const ids = Array.from(new Set((Array.isArray(taskIds) ? taskIds : [])
             .map((id) => String(id || '').trim())
             .filter(Boolean)));

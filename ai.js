@@ -67,9 +67,7 @@
         currentViewTasks: [],
         currentViewTopTasks: [],
         currentGroupTasks: [],
-        currentGroupTasksAll: [],
         currentGroupTaskKey: '',
-        currentGroupTaskAllKey: '',
         setupCollapsed: false,
         taskPickerCollapsed: false,
         schedulePlannerCollapsed: true,
@@ -2432,6 +2430,13 @@
         };
     }
 
+    function chatReadPage(list, offset, limit) {
+        const start = Math.max(0, Math.floor(Number(offset) || 0));
+        const rows = list.slice(start, start + limit);
+        const end = start + rows.length;
+        return { rows, meta: { total: list.length, offset: start, nextOffset: end < list.length ? end : null } };
+    }
+
     function buildChatSkillRegistry(turnContext) {
         const ctx = turnContext && typeof turnContext === 'object' ? turnContext : {};
         const b = bridge();
@@ -2459,13 +2464,14 @@
             read_current_view_tasks: {
                 name: 'read_current_view_tasks',
                 description: __tmT("ai.readVisibleTasksInTheCurrentView"),
-                inputHint: '{ limit?: 1-50 }',
+                inputHint: '{ offset?: number, limit?: 1-50 }',
                 readOnly: true,
                 confirmPolicy: 'never',
                 async run(input = {}) {
                     const limit = Math.max(1, Math.min(50, Math.round(Number(input?.limit || 12) || 12)));
-                    const list = await b?.getCurrentFilteredTasks?.(limit) || await b?.getCurrentViewTasks?.(limit) || [];
-                    return { total: Array.isArray(list) ? list.length : 0, tasks: (Array.isArray(list) ? list : []).slice(0, limit).map(taskLite) };
+                    const list = await b.getCurrentFilteredTasks(0);
+                    const page = chatReadPage(list, input.offset, limit);
+                    return { ...page.meta, tasks: page.rows.map(taskLite) };
                 },
                 summarize(result = {}) {
                     return __tmT("ai.readTasksFromTheCurrentView", { value1: Number(result?.total || 0) });
@@ -2474,14 +2480,14 @@
             read_current_group_tasks: {
                 name: 'read_current_group_tasks',
                 description: __tmT("ai.readTasksInTheCurrentGroup"),
-                inputHint: '{ limit?: 1-80 }',
+                inputHint: '{ offset?: number, limit?: 1-80, includeDone?: boolean }',
                 readOnly: true,
                 confirmPolicy: 'never',
                 async run(input = {}) {
                     const limit = Math.max(1, Math.min(80, Math.round(Number(input?.limit || 20) || 20)));
-                    const list = await b?.getCurrentGroupTasks?.(0) || [];
-                    const tasks = (Array.isArray(list) ? list : []).slice(0, limit).map(taskLite);
-                    return { total: Array.isArray(list) ? list.length : 0, tasks };
+                    const list = await b.getCurrentGroupTasks(0, { includeDone: input.includeDone === true });
+                    const page = chatReadPage(list, input.offset, limit);
+                    return { ...page.meta, tasks: page.rows.map(taskLite) };
                 },
                 summarize(result = {}) {
                     return __tmT("ai.readTasksFromTheCurrentGroup", { value1: Number(result?.total || 0) });
@@ -2662,19 +2668,20 @@
             list_configured_docs: {
                 name: 'list_configured_docs',
                 description: __tmT("ai.readTheDocumentListConfiguredInTheTaskManager"),
-                inputHint: '{ limit?: 1-30 }',
+                inputHint: '{ offset?: number, limit?: 1-30 }',
                 readOnly: true,
                 confirmPolicy: 'never',
                 async run(input = {}) {
                     const limit = Math.max(1, Math.min(30, Math.round(Number(input?.limit || 12) || 12)));
-                    const ids = await b?.getConfiguredDocIds?.({ forceRefresh: false }) || [];
+                    const ids = await b?.getConfiguredDocIds?.({ completeScope: true }) || [];
+                    const page = chatReadPage(ids, input.offset, limit);
                     const docs = [];
-                    for (const docId of ids.slice(0, limit)) {
+                    for (const docId of page.rows) {
                         let name = '';
                         try { name = await resolveDocLabel(docId); } catch (e) {}
                         docs.push({ id: String(docId || '').trim(), name: String(name || docId).trim() || String(docId || '').trim() });
                     }
-                    return { total: Array.isArray(ids) ? ids.length : 0, docs };
+                    return { ...page.meta, docs };
                 },
                 summarize(result = {}) {
                     return __tmT("ai.readConfiguredDocuments", { value1: Number(result?.total || 0) });
@@ -2683,7 +2690,7 @@
             read_summary_tasks_by_doc_ids: {
                 name: 'read_summary_tasks_by_doc_ids',
                 description: __tmT("ai.readSummaryCandidateTasksByDocument"),
-                inputHint: '{ docIds?: string[], limit?: 1-80 }',
+                inputHint: '{ docIds?: string[], offset?: number, limit?: 1-80 }',
                 readOnly: true,
                 confirmPolicy: 'never',
                 async run(input = {}) {
@@ -2694,12 +2701,9 @@
                         .filter((item) => !allowedDocIds.size || allowedDocIds.has(item));
                     if (!docIds.length) throw new Error(__tmT("ai.noReadableDocumentsInTheCurrentContext"));
                     const limit = Math.max(1, Math.min(80, Math.round(Number(input?.limit || 24) || 24)));
-                    const list = await b?.getSummaryTasksByDocIds?.(docIds, { ignoreExcludeCompleted: true }) || [];
-                    return {
-                        docIds,
-                        total: Array.isArray(list) ? list.length : 0,
-                        tasks: (Array.isArray(list) ? list : []).slice(0, limit).map(taskLite),
-                    };
+                    const list = await b.getSummaryTasksByDocIds(docIds, { ignoreExcludeCompleted: true });
+                    const page = chatReadPage(list, input.offset, limit);
+                    return { docIds, ...page.meta, tasks: page.rows.map(taskLite) };
                 },
                 summarize(result = {}) {
                     return __tmT("ai.readSummaryTasksFromDocumentsInTotal", { value1: Array.isArray(result?.docIds) ? result.docIds.length : 0, value2: Number(result?.total || 0) });
@@ -2849,9 +2853,17 @@
             };
         }
         const data = result.data && typeof result.data === 'object' ? result.data : {};
+        // The planner receives at most 12 rows. Continue after the last row it
+        // actually saw, not after the larger internal tool page.
+        const pageMeta = (rows) => {
+            const total = Number(data.total ?? rows.length);
+            const offset = Number(data.offset || 0);
+            const end = offset + Math.min(12, rows.length);
+            return { total, offset, nextOffset: end < total ? end : null };
+        };
         if (Array.isArray(data.tasks)) {
             return {
-                total: Number(data.total || data.tasks.length || 0),
+                ...pageMeta(data.tasks),
                 tasks: data.tasks.slice(0, 12).map((task) => ({
                     id: String(task?.id || '').trim(),
                     content: truncateForAi(task?.content || '', 80),
@@ -2876,7 +2888,7 @@
         }
         if (Array.isArray(data.docs)) {
             return {
-                total: Number(data.total || data.docs.length || 0),
+                ...pageMeta(data.docs),
                 docs: data.docs.slice(0, 12).map((doc) => ({
                     id: String(doc?.id || '').trim(),
                     name: truncateForAi(doc?.name || '', 80),
@@ -2957,7 +2969,8 @@
                     contextScope: turnContext?.session?.contextScope,
                     contextScopeLabel: AI_CONTEXT_SCOPE_LABELS[turnContext?.session?.contextScope] || turnContext?.session?.contextScope || '',
                     selectedDocIds: turnContext?.session?.selectedDocIds || [],
-                    selectedTaskIds: turnContext?.taskIds || [],
+                    selectedTaskIds: (turnContext?.taskIds || []).slice(0, 40),
+                    selectedTaskCount: turnContext?.taskIds?.length || 0,
                     availableSkills,
                     availableReadSkills: availableSkillGroups.read,
                     availableWriteSkills: availableSkillGroups.write,
@@ -3834,16 +3847,8 @@
         return aiRuntime.currentViewTasks;
     }
 
-    async function ensureCurrentGroupTasks(force, options = {}) {
-        const includeDone = !!options?.includeDone;
-        const groupKey = String(bridge()?.getCurrentGroupId?.() || 'all').trim() || 'all';
-        if (includeDone) {
-            if (!force && aiRuntime.currentGroupTaskAllKey === groupKey && Array.isArray(aiRuntime.currentGroupTasksAll) && aiRuntime.currentGroupTasksAll.length) return aiRuntime.currentGroupTasksAll;
-            const list = await bridge()?.getCurrentGroupTasks?.(0, { includeDone: true });
-            aiRuntime.currentGroupTasksAll = Array.isArray(list) ? list.filter(Boolean) : [];
-            aiRuntime.currentGroupTaskAllKey = groupKey;
-            return aiRuntime.currentGroupTasksAll;
-        }
+    async function ensureCurrentGroupTasks(force) {
+        const groupKey = JSON.stringify([bridge()?.getCurrentGroupId?.() || 'all', bridge()?.getTaskReadRevision?.()]);
         if (!force && aiRuntime.currentGroupTaskKey === groupKey && Array.isArray(aiRuntime.currentGroupTasks) && aiRuntime.currentGroupTasks.length) return aiRuntime.currentGroupTasks;
         const list = await bridge()?.getCurrentGroupTasks?.(0);
         aiRuntime.currentGroupTasks = Array.isArray(list) ? list.filter(Boolean) : [];
@@ -4099,15 +4104,9 @@
         if (session.contextScope === 'manual' && session.selectedTaskIds.length) {
             tasks = await getSelectedTaskSnapshots(session.selectedTaskIds);
         } else if (session.contextScope === 'current_group') {
-            const visibleTasks = await bridge()?.getCurrentFilteredTasks?.(0);
-            const groupDocIds = await bridge()?.getCurrentGroupDocIds?.();
-            const groupTasks = await bridge()?.getSummaryTasksByDocIds?.(groupDocIds, { ignoreExcludeCompleted: true });
-            tasks = mergeSummaryTasks(visibleTasks, groupTasks).slice(0, summaryTaskLimit);
+            tasks = await bridge().getCurrentGroupTasks(0, { includeDone: true, forceFresh: true });
         } else if (session.contextScope === 'current_view') {
-            const viewTasks = await bridge()?.getCurrentFilteredTasks?.(0);
-            const viewDocIds = Array.from(new Set((Array.isArray(viewTasks) ? viewTasks : []).map((task) => String(task?.docId || task?.root_id || '').trim()).filter(Boolean)));
-            const summaryTasks = await bridge()?.getSummaryTasksByDocIds?.(viewDocIds, { ignoreExcludeCompleted: true });
-            tasks = mergeSummaryTasks(viewTasks, summaryTasks).slice(0, summaryTaskLimit);
+            tasks = await bridge().getCurrentFilteredTasks(0);
         } else if (session.contextScope === 'current_task') {
             const selectedIds = await inferTaskIdsFromConversation(session);
             const seedId = String(selectedIds[0] || '').trim();
@@ -4133,12 +4132,11 @@
         });
         const allTasks = Array.from(byId.values());
         const rangedTasks = allTasks.filter((task) => taskTouchesSummaryRange(task, summary));
-        const fallbackTasks = rangedTasks.length ? rangedTasks : allTasks;
         return {
             summary,
-            allTasks: allTasks.slice(0, summaryTaskLimit),
-            rangedTasks: rangedTasks.slice(0, summaryTaskLimit),
-            selectedTasks: fallbackTasks.slice(0, maxTasks),
+            // Select from the full scope before applying the model's input budget.
+            allTasks, rangedTasks, threadCandidates: rangedTasks.slice(0, summaryTaskLimit),
+            selectedTasks: rangedTasks.slice(0, maxTasks),
         };
     }
 
@@ -4190,8 +4188,8 @@
         if (!session0) throw new Error(__tmT("ai.conversationNotFound"));
         const draft = getConversationDraft(session0.id);
         let session = await ensureConversationDefaults(session0);
-        const { summary, allTasks, rangedTasks, selectedTasks } = await buildSummaryCandidateTasks(session);
-        if (!allTasks.length) {
+        const { summary, allTasks, threadCandidates, rangedTasks, selectedTasks } = await buildSummaryCandidateTasks(session);
+        if (!rangedTasks.length) {
             let docCount = 0;
             try {
                 if (session.contextScope === 'current_group') docCount = (await bridge()?.getCurrentGroupDocIds?.())?.length || 0;
@@ -4216,7 +4214,7 @@
                 reportPreset: summary.preset,
                 dateRange: { from: summary.dateFrom, to: summary.dateTo, label: summary.label },
                 document: doc ? { id: doc.id, name: doc.name, path: doc.path, ...excerpt } : null,
-                tasks: allTasks.slice(0, Math.max(summary.maxTasks, 120)).map(taskLite),
+                tasks: threadCandidates.map(taskLite),
                 suggestedTasks: selectedTasks.slice(0, summary.maxTasks).map(taskLite),
                 userInstruction: instruction,
             },
@@ -4230,7 +4228,7 @@
         );
         const includedIds = Array.isArray(result?.includedTaskIds) ? result.includedTaskIds.map((it) => String(it || '').trim()).filter(Boolean) : [];
         const includedSet = new Set(includedIds);
-        const fallbackIncluded = includedIds.length ? allTasks.filter((task) => includedSet.has(String(task?.id || '').trim())) : selectedTasks;
+        const fallbackIncluded = includedIds.length ? threadCandidates.filter((task) => includedSet.has(String(task?.id || '').trim())) : selectedTasks;
         const report = {
             conversationId: session.id,
             preset: summary.preset,
@@ -5380,7 +5378,7 @@
             });
         }
         await ensureCurrentViewTopTasks(false);
-        await ensureCurrentGroupTasks(false);
+        // Group data may require a complete read. Load it only for that scope.
         if (aiRuntime.pendingOpen) {
             const pending = aiRuntime.pendingOpen;
             aiRuntime.pendingOpen = null;

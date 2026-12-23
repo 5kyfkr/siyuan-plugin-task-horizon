@@ -73,13 +73,19 @@ async function run() {
                     await new Promise(resolve=>requestAnimationFrame(resolve));
                     window.sidebarFrames.push(window.captureSidebar());
                 }
-                for(let index=0;index<3;index++)shortcutTest.render();
+                // An unchanged desktop layout may skip mounting the sidebar on a render.
+                for (let index = 0; index < 3; index++) {
+                    shortcutTest.render();
+                    window.sidebarFrames.push(window.captureSidebar());
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                    window.sidebarFrames.push(window.captureSidebar());
+                }
             });
             const widths = await page.evaluate(() => window.sidebarWidths);
             assert.equal(widths[0], 0, device.name);
-            assert.ok(widths.slice(-3).every(width => width > 0), device.name + ' ' + JSON.stringify(widths));
+            assert.ok(widths.length > 1 && widths.slice(1).every(width => width > 0), device.name + ' ' + JSON.stringify(widths));
             const frames = await page.evaluate(() => window.sidebarFrames);
-            assert.ok(frames.length >= 8, device.name + ': capture mount, painted frames and repeated renders');
+            assert.ok(frames.length >= 12, device.name + ': capture mount, painted frames and repeated renders');
             for (const frame of frames) {
                 assert.equal(frame.mode, device.expanded ? 'full' : 'hidden', device.name);
                 assert.equal(frame.opacity, device.expanded ? 1 : 0,

@@ -18,6 +18,8 @@ runtime = runtime.slice(0, startup) + `
         clearPending: () => __tmClearViewSwitchPendingShell(state.modal),
         loading: __tmSetInlineLoading,
         open: openManager,
+        startProgressive: __tmStartProgressiveViewRender,
+        cancelProgressive: __tmCancelProgressiveViewRender,
     };
     SettingsStore.loaded = true;
     WhiteboardStore.loaded = true;
@@ -45,7 +47,7 @@ runtime = runtime.slice(0, startup) + `
                 state.customBoardProjection = state.customBoardProjection.map(board => ({
                     ...board, tasks: board.hideWhenEmpty ? [] : state.filteredTasks,
                 }));
-                return __tmRerenderKanbanInPlace(state.modal);
+                if (state.modal.querySelector('[data-tm-board-loading]')) return __tmRerenderKanbanInPlace(state.modal);
             }
             __tmStartProgressiveViewRender(mode);
             render();
@@ -76,7 +78,7 @@ runtime = runtime.slice(0, startup) + `
         await page.route('**/api/**', route => route.fulfill({ json: { code: 0, data: [] } }));
         await page.addStyleTag({ content: read('src/basecoat/basecoat.css') + read('task-horizon.css') });
         await page.addScriptTag({ content: runtime });
-        await page.evaluate(() => {
+        const openingSkeletonVisible = await page.evaluate(async () => {
             globalThis.__taskHorizonRuntimeClientKind = 'mobile-app';
             globalThis.__taskHorizonMobileColdStartPending = true;
             globalThis.siyuan = { isReady: true };
@@ -89,7 +91,14 @@ runtime = runtime.slice(0, startup) + `
                 notebooks: [{ id: 'fixture-notebook', name: 'Fixture' }], wasHidden: false });
             kanbanLoadingTest.openPromise = kanbanLoadingTest.open({ source: 'mobile-startup-auto-open', preserveViewMode: true, awaitInitialLoad: true })
                 .then(() => { kanbanLoadingTest.openSettled = true; });
+            await new Promise(resolve => {
+                const waitForMount = () => state.modal?.isConnected ? resolve() : requestAnimationFrame(waitForMount);
+                waitForMount();
+            });
+            return state.uiInlineLoadingVisible;
         });
+        assert.equal(openingSkeletonVisible, true,
+            'the empty opening shell must already show its skeleton in the first mount frame instead of flashing white');
         const skeleton = page.locator('.tm-inline-loading-overlay--skeleton[data-tm-loading-mode="kanban"]');
         await skeleton.waitFor({ state: 'visible' });
         assert.equal(await page.evaluate(() => typeof kanbanLoadingTest.releaseNotebook), 'function',
@@ -151,8 +160,8 @@ runtime = runtime.slice(0, startup) + `
         assert.deepEqual(warmSwitch, { previousVisible: true, pending: 'kanban', skeleton: false },
             'switching with loaded tasks must not cover the outgoing view with a skeleton');
         await page.locator('.tm-body--kanban .tm-kanban-card').first().waitFor({ state: 'visible' });
-        assert.deepEqual(await page.evaluate(() => kanbanLoadingTest.firstFrame), { tabs: true, headers: true, cards: 0 },
-            'even small cached boards should paint their navigation before cards');
+        assert.deepEqual(await page.evaluate(() => kanbanLoadingTest.firstFrame), { tabs: true, headers: true, cards: 1 },
+            'a cached view must mount its first cards together with the navigation');
         assert.equal(await page.locator('.tm-inline-loading-overlay').count(), 0);
         await page.evaluate(() => {
             const { state, SettingsStore: store, render } = kanbanLoadingTest;
@@ -170,6 +179,59 @@ runtime = runtime.slice(0, startup) + `
             store.data.activeCustomBoardSetId = 'set-test';
             render();
         });
+        const initialColumns = await page.evaluate(() => {
+            const { state, SettingsStore: store } = kanbanLoadingTest;
+            const mode = state.viewMode;
+            const projection = state.customBoardProjection;
+            state.viewMode = 'comboBoard';
+            state.customBoardProjection = store.data.customBoardSets[0].boards.map(b => ({ ...b, tasks: state.filteredTasks }));
+            state.modal.setAttribute('data-tm-view-switch-pending', 'comboBoard');
+            const count = left => {
+                state.viewScroll.comboBoard = { left };
+                const host = document.createElement('div');
+                host.innerHTML = state.renderKanbanBodyHtml();
+                return Array.from(host.querySelectorAll('.tm-kanban-col:has(.tm-kanban-card)'), el => el.dataset.colKey);
+            };
+            const columns = [count(0), count(380), count(760)];
+            delete state.viewScroll.comboBoard;
+            state.modal.removeAttribute('data-tm-view-switch-pending');
+            state.viewMode = mode;
+            state.customBoardProjection = projection;
+            return columns;
+        });
+        assert.deepEqual(initialColumns, [['custom:A'], ['custom:B'], ['custom:C']],
+            'mobile full-width boards should only build the visible cards at each snap position');
+        const emptyLeadingColumn = await page.evaluate(() => {
+            const { state, SettingsStore: store } = kanbanLoadingTest;
+            const mode = state.viewMode;
+            const projection = state.customBoardProjection;
+            const savedScroll = state.viewScroll.comboBoard;
+            const previousJob = state.__tmProgressiveViewRender;
+            state.viewMode = 'comboBoard';
+            state.customBoardProjection = store.data.customBoardSets[0].boards.map((board, index) => ({ ...board, hideWhenEmpty: false,
+                tasks: index === 0 ? [] : state.filteredTasks }));
+            state.viewScroll.comboBoard = { left: 0 };
+            state.modal.setAttribute('data-tm-view-switch-pending', 'comboBoard');
+            kanbanLoadingTest.startProgressive('comboBoard');
+            try {
+                const host = document.createElement('div');
+                host.innerHTML = state.renderKanbanBodyHtml();
+                return {
+                    cards: host.querySelectorAll('.tm-kanban-card').length,
+                    active: Array.from(host.querySelectorAll('.tm-kanban-col:has(.tm-kanban-card)'), el => el.dataset.colKey),
+                };
+            } finally {
+                kanbanLoadingTest.cancelProgressive();
+                state.__tmProgressiveViewRender = previousJob;
+                state.customBoardProjection = projection;
+                if (savedScroll === undefined) delete state.viewScroll.comboBoard;
+                else state.viewScroll.comboBoard = savedScroll;
+                state.modal.removeAttribute('data-tm-view-switch-pending');
+                state.viewMode = mode;
+            }
+        });
+        assert.deepEqual(emptyLeadingColumn, { cards: 3, active: ['custom:B'] },
+            'an empty visible board must include the nearest non-empty column before first paint instead of mounting a blank white shell');
         const startRead = async mode => {
             await page.evaluate(mode => {
                 const { state } = kanbanLoadingTest;
@@ -179,32 +241,42 @@ runtime = runtime.slice(0, startup) + `
                 tmSwitchViewMode(mode);
             }, mode);
             await page.waitForFunction(() => typeof kanbanLoadingTest.releaseRead === 'function');
-            const shell = await page.evaluate(() => {
+            await page.waitForFunction(() => kanbanLoadingTest.state.modal.hasAttribute('data-tm-board-scope-pending'));
+            await page.waitForTimeout(220);
+            const retained = await page.evaluate(mode => {
                 const modal = kanbanLoadingTest.state.modal;
                 return {
                     mode: modal.dataset.tmRenderMode,
-                    tabs: Array.from(modal.querySelectorAll('[data-tm-board-loading] [role=tab]'), el => el.textContent),
-                    titles: Array.from(modal.querySelectorAll('.tm-kanban-col-title-text'), el => el.textContent),
-                    blocked: !!modal.querySelector('.tm-kanban-card,.tm-inline-loading-overlay,.tm-main-stage--view-switch-pending,.tm-skeleton-block'),
-                    overlay: kanbanLoadingTest.loadOptions.showInlineLoading,
+                    targetPending: modal.getAttribute('data-tm-view-switch-pending') === mode,
+                    hasCards: !!modal.querySelector('.tm-kanban-card'),
+                    hasBoardLoadingShell: !!modal.querySelector('[data-tm-board-loading]'),
+                    readOnly: __tmGetBoardSnapshotWriteError()?.code,
+                    topbarOnly: kanbanLoadingTest.loadOptions.loadingStyleKind === 'topbar',
                 };
-            });
-            assert.equal(shell.mode, mode);
-            assert.ok(shell.tabs.length >= 3, JSON.stringify(shell));
-            assert.deepEqual(shell.tabs, shell.titles);
-            assert.deepEqual(shell.tabs.slice(0, 3), mode === 'comboBoard' ? ['A', 'B', 'C'] : ['Doc 0', 'Doc 1', 'Doc 2']);
-            assert.equal(shell.blocked, false);
-            assert.equal(shell.overlay, false);
+            }, mode);
+            assert.notEqual(retained.mode, mode, 'the old full-screen shell must remain while the target read is pending');
+            assert.equal(retained.targetPending, true);
+            assert.equal(retained.hasCards, true, 'keep the outgoing board background/content visible during the read');
+            assert.equal(retained.hasBoardLoadingShell, false, 'do not mount an empty intermediate board shell');
+            assert.equal(retained.readOnly, 'BOARD_SNAPSHOT_READ_ONLY');
+            assert.equal(retained.topbarOnly, true);
         };
-        const finishOnThirdTab = async () => {
+        const finishOnThirdTab = async mode => {
+            await page.evaluate(() => kanbanLoadingTest.releaseRead(true));
+            await page.waitForFunction(mode => {
+                const modal = kanbanLoadingTest.state.modal;
+                return modal.dataset.tmRenderMode === mode && !!modal.querySelector('.tm-kanban-card')
+                    && !modal.querySelector('[data-tm-board-loading]');
+            }, mode);
             const key = await page.evaluate(() => {
-                const tab = kanbanLoadingTest.state.modal.querySelectorAll('.tm-kanban-board-nav__item')[2];
+                const modal = kanbanLoadingTest.state.modal;
+                const tabs = modal.querySelectorAll('.tm-kanban-board-nav__item');
+                const tab = tabs[Math.min(2, tabs.length - 1)];
+                if (!tab) throw new Error('the loaded board must expose at least one navigation tab');
                 tab.click();
-                kanbanLoadingTest.releaseRead(true);
                 return tab.dataset.tmKanbanColKey;
             });
-            await page.waitForFunction(() => !!kanbanLoadingTest.state.modal.querySelector('.tm-kanban-card'));
-            const selected = await page.evaluate(() => {
+            await page.waitForFunction(key => {
                 const body = kanbanLoadingTest.state.modal.querySelector('.tm-body--kanban');
                 const rect = body.getBoundingClientRect();
                 const center = rect.left + rect.width / 2;
@@ -212,18 +284,16 @@ runtime = runtime.slice(0, startup) + `
                     const box = col.getBoundingClientRect();
                     return box.left < center && box.right > center;
                 });
-                return { tab: body.querySelector('[aria-selected=true]')?.dataset.tmKanbanColKey,
-                    column: visible?.dataset.colKey, cards: !!visible?.querySelector('.tm-kanban-card'),
-                    loading: body.hasAttribute('data-tm-board-loading') };
-            });
-            assert.deepEqual(selected, { tab: key, column: key, cards: true, loading: false });
+                return body.querySelector('[aria-selected=true]')?.dataset.tmKanbanColKey === key
+                    && visible?.dataset.colKey === key && !!visible.querySelector('.tm-kanban-card');
+            }, key);
         };
         await startRead('comboBoard');
-        await finishOnThirdTab();
+        await finishOnThirdTab('comboBoard');
         await startRead('kanban');
-        await finishOnThirdTab();
+        await finishOnThirdTab('kanban');
         await startRead('comboBoard');
-        await finishOnThirdTab();
+        await finishOnThirdTab('comboBoard');
         await startRead('kanban');
         await page.evaluate(() => {
             const release = kanbanLoadingTest.releaseRead;
@@ -232,9 +302,22 @@ runtime = runtime.slice(0, startup) + `
         });
         await page.waitForFunction(() => kanbanLoadingTest.state.modal.dataset.tmRenderMode === 'comboBoard'
             && typeof kanbanLoadingTest.releaseRead === 'function');
-        await finishOnThirdTab();
+        await finishOnThirdTab('comboBoard');
+        await page.evaluate(() => {
+            kanbanLoadingTest.releaseRead = null;
+            tmSwitchViewMode('kanban');
+        });
+        await page.waitForFunction(() => typeof kanbanLoadingTest.releaseRead === 'function', null, { polling: 10 });
+        await page.evaluate(() => {
+            const release = kanbanLoadingTest.releaseRead;
+            kanbanLoadingTest.releaseRead = null;
+            release(false);
+        });
+        await page.waitForFunction(() => kanbanLoadingTest.state.modal.dataset.tmRenderMode === 'comboBoard'
+            && typeof kanbanLoadingTest.releaseRead === 'function');
+        await finishOnThirdTab('comboBoard');
         await startRead('kanban');
-        await finishOnThirdTab();
+        await finishOnThirdTab('kanban');
         await startRead('comboBoard');
         await page.evaluate(() => {
             const release = kanbanLoadingTest.releaseRead;

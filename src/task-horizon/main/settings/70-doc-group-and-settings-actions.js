@@ -2971,6 +2971,7 @@
             SettingsStore.data.groupMode = 'none';
         }
         await SettingsStore.save();
+        state.groupByHeadingName = false;
         state.groupByDocName = SettingsStore.data.groupByDocName;
         state.groupByTaskName = SettingsStore.data.groupByTaskName;
         state.groupByTime = SettingsStore.data.groupByTime;
@@ -3357,6 +3358,7 @@
     }
 
     window.toggleGroupByTime = async function(checked) {
+        state.groupByHeadingName = false;
         state.groupByTime = !!checked;
         if (state.groupByTime) {
             // 开启按时间分组时，需要将其他分组标志位设置为 false
@@ -3388,7 +3390,9 @@
         __tmRefreshSettingsProjectionView('settings-group-by-time');
     };
 
-    window.toggleGroupByDocName = async function(checked) {
+    window.toggleGroupByDocName = async function(checked, byHeadingName = false) {
+        const hadHeadingContext = state.groupByDocName && (state.groupByHeadingName || SettingsStore.data.docH2SubgroupEnabled !== false);
+        state.groupByHeadingName = !!checked && byHeadingName === true;
         state.groupByDocName = !!checked;
         if (state.groupByDocName) {
             // 开启按文档分组时，需要将其他分组标志位设置为 false
@@ -3398,7 +3402,7 @@
             state.quadrantEnabled = false;
             SettingsStore.data.groupByTime = false;
             SettingsStore.data.groupByDocName = true;
-            SettingsStore.data.groupMode = 'doc';
+            SettingsStore.data.groupMode = state.groupByHeadingName ? 'headingName' : 'doc';
             SettingsStore.data.quadrantConfig = SettingsStore.data.quadrantConfig || {};
             SettingsStore.data.quadrantConfig.enabled = false;
         } else {
@@ -3417,10 +3421,12 @@
         __tmPersistGlobalViewProfileFromCurrentState();
         try { SettingsStore.syncToLocal(); } catch (e) {}
         await SettingsStore.save();
+        if (state.groupByHeadingName && !hadHeadingContext) return loadSelectedDocuments();
         __tmRefreshSettingsProjectionView('settings-group-by-doc');
     };
 
     window.toggleGroupByTaskName = async function(checked) {
+        state.groupByHeadingName = false;
         state.groupByTaskName = !!checked;
         if (state.groupByTaskName) {
             state.groupByDocName = false;
@@ -3443,6 +3449,7 @@
     };
 
     window.toggleQuadrantGroup = async function(checked) {
+        state.groupByHeadingName = false;
         state.quadrantEnabled = !!checked;
         if (state.quadrantEnabled) {
             state.groupByDocName = false;
@@ -3478,17 +3485,20 @@
         }
         if (typeof __tmShortcuts !== 'undefined' && __tmShortcuts.context()) {
             const groupMode = __tmNormalizeGroupModeValue(m);
+            const hadHeadingContext = state.groupByDocName && (state.groupByHeadingName || SettingsStore.data.docH2SubgroupEnabled !== false);
             __tmShortcuts.updateContext({ groupMode });
             __tmApplyGroupModeToRuntime(groupMode);
-            __tmRefreshSettingsProjectionView('shortcut-group-mode');
             __tmShortcutSidebar.refresh();
+            if (state.groupByHeadingName && !hadHeadingContext) return loadSelectedDocuments();
+            __tmRefreshSettingsProjectionView('shortcut-group-mode');
             return;
         }
-        if (m === 'doc') return toggleGroupByDocName(true);
+        if (m === 'doc' || m === 'headingName') return toggleGroupByDocName(true, m === 'headingName');
         if (m === 'time') return toggleGroupByTime(true);
         if (m === 'task') return toggleGroupByTaskName(true);
         if (m === 'quadrant') return toggleQuadrantGroup(true);
         // 只修改当前视图状态，不修改设置开关
+        state.groupByHeadingName = false;
         state.groupByDocName = false;
         // 切换到不分组时，设置 state.groupByTaskName 为 false
         // 但不修改 SettingsStore.data.groupByTaskName，以保留设置开关的状态

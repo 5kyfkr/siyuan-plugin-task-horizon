@@ -134,7 +134,7 @@ assert.match(settings, /updateDocTitleEmbeddedTaskFocusEnabled[\s\S]*\{ scope: t
 const batchTaskRead = segment(
     services,
     'async getTasksByIds(ids)',
-    'async getTaskById(id)',
+    'async getTaskById(',
 );
 assert.match(batchTaskRead, /const chunkSize = 300/, 'embedded task lookup must split large ID lists into bounded batches');
 assert.match(batchTaskRead, /task\.id IN \(\$\{idList\}\)/, 'embedded task lookup must query all IDs in each batch');

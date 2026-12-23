@@ -900,6 +900,13 @@ async function testSetDoneIngressSerialization() {
     ]);
     assert.deepEqual(requestedStates, [true, false, true],
         'serialized completion ingress must preserve every captured checkbox intent in order');
+    context.__tmSetDoneFromUi = async () => false;
+    assert.equal(await context.window.tmSetDone('task-1', true, null, { wait: true }), false,
+        'an awaited failed completion must reach the caller so optimistic UI state can roll back');
+    const completion = { outcome: 'committed', recurring: true, completionId: 'completion-1' };
+    context.__tmSetDoneFromUi = async () => completion;
+    assert.equal(await context.window.tmSetDone('task-1', true, null, { wait: true, returnReceipt: true }), completion,
+        'calendar recurrence completion must receive the committed history receipt');
 }
 
 function testDoneOverrideSurvivesStaleReload() {

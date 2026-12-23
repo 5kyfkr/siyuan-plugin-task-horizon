@@ -66,7 +66,6 @@ async function run() {
     let lastOperation;
     const execute = (id, data = {}) => context.__tmExecuteTaskCompletion(lastOperation = { id, data: { taskId: IDS.firstTask,
         done: true, previousDone: false, completedAt: '2026-10-21T09:00:00.123+08:00', ...data } });
-    const initialAttrs = { ...host.attrs.get(IDS.firstTask), 'custom-task-repeat-history': '' };
     const before = transactionCount();
     const initialTask = await context.__tmReadTaskMutationBaseline();
     assert.equal(initialTask.customStatus, 'todo');
@@ -85,31 +84,13 @@ async function run() {
     assert.equal(lastOperation.data.committedPatch.done, false, 'a duplicate must acknowledge the current round instead of publishing its stale optimistic check');
     assert.equal(lastOperation.data.committedPatch.completionTime, '2026-10-22');
     assert.equal(transactionCount() - before, 1);
-    const records = () => [...host.storage.keys()].filter(path => path.startsWith('recurring-transitions-v1/'));
-    assert.equal(records().length, 1, 'one independently synced file per committed transition');
-    const converged = await host.call('taskHorizonReconcileRecurringTransitions');
-    assert.deepEqual(Array.from(converged.data.taskIDs), [IDS.firstTask],
-        'a document that already contains the synced transition still refreshes linked reminders');
-    assert.equal((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs.length, 0,
-        'the converged reminder refresh is acknowledged once');
-    host.attrs.set(IDS.firstTask, { ...initialAttrs });
-    const replay = await host.call('taskHorizonReconcileRecurringTransitions');
-    assert.equal(replay.ok, true, JSON.stringify(replay));
-    assert.deepEqual(Array.from(replay.data.taskIDs), [IDS.firstTask]);
-    assert.equal((await context.__tmReadTaskMutationBaseline()).completionTime, '2026-10-22');
-    assert.equal((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs.length, 0);
-    assert.equal(records().length, 1, 'replay must not create another event');
-    const completedAttrs = { ...host.attrs.get(IDS.firstTask) };
+    const journalFiles = () => [...host.storage.keys()].filter(path => path.startsWith('recurring-transitions-v1/'));
+    assert.deepEqual(journalFiles(), [], 'recurrence completion must not create a sidecar journal');
+    await assert.rejects(host.call('taskHorizonReconcileRecurringTransitions'), /RPC should be bound/);
     const undo = await execute('real-undo', { done: false, restoreCompletionId: 'real-completion' });
     assert.equal(undo.task.completionTime, '2026-10-21');
     assert.equal(undo.task.repeatHistory.length, 0);
-    assert.equal(records().length, 2, 'undo has its own record');
-    host.attrs.set(IDS.firstTask, completedAttrs);
-    const undoReplay = await host.call('taskHorizonReconcileRecurringTransitions');
-    assert.deepEqual(Array.from(undoReplay.data.taskIDs), [IDS.firstTask]);
-    assert.equal((await context.__tmReadTaskMutationBaseline()).repeatHistory.length, 0);
-    assert.equal((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs.length, 0,
-        'repeated reconciliation must not reapply an undone completion');
+    assert.deepEqual(journalFiles(), [], 'undo must not create a sidecar journal');
     host.failTransactionOnce();
     const localsBefore = local.length;
     await assert.rejects(execute('failed-write'));
@@ -122,8 +103,7 @@ async function run() {
     const afterConflict = await context.__tmReadTaskMutationBaseline();
     assert.equal(afterConflict.completionTime, '2026-11-01');
     assert.equal(afterConflict.repeatHistory.length, 0);
-    assert.equal((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs.length, 0, 'changed dates must not be overwritten');
-    assert.equal(records().length, 2, 'failed or conflicting mutations must not be journaled');
+    assert.deepEqual(journalFiles(), [], 'failed or conflicting mutations must not create a sidecar journal');
     // Hold the next round in the actual document and release it through the settings action.
     context.Date = class extends Date {
         constructor(...args) { super(...(args.length ? args : [2026, 9, 21, 12])); }
@@ -192,7 +172,6 @@ async function run() {
         assert.equal(context.__tmProjectFollowTaskContext(current).nextDate, expected);
         const result = await finish('again-' + day, current.repeatState.occurrenceId);
         assert.equal(result.completion.nextDates.completionTime, expected);
-        await host.call('taskHorizonReconcileRecurringTransitions');
         current = await context.__tmReadTaskMutationBaseline();
         assert.equal(current.completionTime, expected);
         assert.equal(current.done, false);
@@ -236,7 +215,6 @@ async function run() {
     }
     assert.equal(context.__tmProjectFollowTaskContext(saved).nextDate, '2027-01-07');
     await finish('second-thursday', saved.repeatState.occurrenceId);
-    await host.call('taskHorizonReconcileRecurringTransitions');
     const january = await context.__tmReadTaskMutationBaseline();
     assert.equal(january.completionTime, '2027-01-07');
     assert.equal(january.repeatState.occurrenceCount, 3);
@@ -297,7 +275,7 @@ async function testReminderDeletionMarkers() {
     console.log('task and nested reminder deletion markers passed');
 }
 
-async function testPostponementAndRetention() {
+async function testPostponementAndReminderDeletionRetention() {
     const nextCleanup = Date.parse('2028-01-01T00:00:00+08:00');
     const cutoff = Date.parse('2027-01-01T00:00:00+08:00');
     let clock = nextCleanup - 1;
@@ -308,53 +286,46 @@ async function testPostponementAndRetention() {
         static now() { return clock; }
     }
     const setTimeout = (fn, ms) => { tick = fn; delay = ms; return 1; };
-    const host = createHarness({ Date: ClockDate, setTimeout });
+    const host = createHarness({ Date: ClockDate, setTimeout, failReminderMarker: true });
     await host.start();
     const taskID = IDS.firstTask;
     const mutate = (patch, options) => host.call('taskHorizonMutateTask', { action: 'patch', taskID, patch, options });
     const rule = { enabled: true, type: 'weekly', trigger: 'due', anchorDate: '2026-10-19', weekdays: [1, 3, 5] };
     assert.equal((await mutate({ repeatRule: rule, startDate: '2026-10-19', completionTime: '2026-10-21' })).data.outcome, 'committed');
-    const before = { ...host.attrs.get(taskID) };
     const shifted = await mutate({ repeatRule: { ...rule, weekdays: [1, 5] },
         completionTime: '2026-10-23', repeatState: { occurrenceCount: 1 } },
         { allowSystem: true, source: 'tomato-reminder-dialog' });
     assert.equal(shifted.data.outcome, 'committed');
-    const paths = [...host.storage.keys()].filter(name => name.startsWith('recurring-transitions-v1/'));
-    assert.equal(paths.length, 1);
-    host.attrs.set(taskID, { ...before });
-    assert.deepEqual(Array.from((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs), [taskID]);
     const current = (await host.call('taskHorizonGetTask', taskID)).data;
     assert.equal(current.completionTime, '2026-10-23');
     assert.equal(current.startDate, '2026-10-19');
     assert.equal(current.repeatRule.anchorDate, rule.anchorDate);
     assert.deepEqual(Array.from(current.repeatRule.weekdays), [1, 5], 'sync preserves the merged multi-date rule');
-    const transition = JSON.parse(host.storage.get(paths[0]));
-    host.storage.set(paths[0], JSON.stringify({ ...transition, at: cutoff - 1 }));
-    host.attrs.set(taskID, { ...before });
-    assert.deepEqual(Array.from((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs), [taskID],
-        'a record between annual cutoffs still replays before the new year');
-    assert.equal(JSON.parse(host.storage.get(paths[0])).taskID, taskID);
-    const retention = 'recurring-history-retention-v1.json';
+    assert.deepEqual([...host.storage.keys()].filter(name => name.startsWith('recurring-transitions-v1/')), []);
+
+    const retention = 'reminder-deletion-retention-v1.json';
+    const initialCutoff = Date.parse('2026-01-01T00:00:00+08:00');
+    const expiredPath = `reminder-deletion-outbox-v1/${taskID}--expired.json`;
+    const keepPath = `reminder-deletion-outbox-v1/${taskID}--at_cutoff.json`;
+    host.storage.set(expiredPath, JSON.stringify({ at: initialCutoff - 1 }));
+    host.storage.set(keepPath, JSON.stringify({ at: cutoff }));
     await host.startMaintenance();
     assert.equal(delay, 1, 'schedule the next check at Beijing midnight rather than the next UTC day');
     assert.deepEqual(JSON.parse(host.storage.get(retention)), { year: 2027 });
+    assert.equal(host.storage.has('recurring-history-retention-v1.json'), false, 'recurring history has no retention marker');
+    assert.deepEqual(JSON.parse(host.storage.get(expiredPath)), {}, 'expired reminder deletions are cleared in place');
+    assert.equal(JSON.parse(host.storage.get(keepPath)).at, cutoff, 'a reminder deletion exactly at the cutoff is retained');
     clock = nextCleanup;
-    host.attrs.set(taskID, { ...before });
-    assert.deepEqual(Array.from((await host.call('taskHorizonReconcileRecurringTransitions')).data.taskIDs), []);
-    assert.equal(JSON.parse(host.storage.get(paths[0])).taskID, taskID, 'ordinary sync does not clear old records');
-    const keepPath = `recurring-transitions-v1/${taskID}--transition_at_cutoff.json`;
-    host.storage.set(keepPath, JSON.stringify({ ...transition, at: cutoff }));
     await tick();
-    assert.deepEqual(JSON.parse(host.storage.get(paths[0])), {}, 'expired transition is cleared in place');
-    assert.equal(JSON.parse(host.storage.get(keepPath)).at, cutoff, 'a transition exactly at the cutoff is retained');
     assert.deepEqual(JSON.parse(host.storage.get(retention)), { year: 2028 });
-    const restarted = createHarness({ Date: ClockDate, setTimeout, storage: host.storage });
-    const latePath = `recurring-transitions-v1/${taskID}--transition_synced_late.json`;
-    host.storage.set(latePath, JSON.stringify({ ...transition, at: cutoff - 1 }));
+    assert.equal(JSON.parse(host.storage.get(keepPath)).at, cutoff, 'the new cutoff keeps reminder deletions from the previous year');
+    const restarted = createHarness({ Date: ClockDate, setTimeout, storage: host.storage, failReminderMarker: true });
+    const latePath = `reminder-deletion-outbox-v1/${taskID}--synced_late.json`;
+    host.storage.set(latePath, JSON.stringify({ at: cutoff - 1 }));
     await restarted.start();
     await restarted.startMaintenance();
     assert.equal(JSON.parse(host.storage.get(latePath)).at, cutoff - 1, 'a completed year is not swept again after restart');
-    console.log('postponement replay and in-place transition retention passed');
+    console.log('postponement merge and reminder deletion retention passed');
 }
 
 async function testDeletionRestartRetry() {
@@ -366,16 +337,16 @@ async function testDeletionRestartRetry() {
     assert.equal(deleted.data.outcome, 'committed');
     const path = `reminder-deletion-outbox-v1/${IDS.singleTask}--legacy.json`;
     const queued = JSON.parse(host.storage.get(path));
-    const restarted = createHarness({ storage: host.storage });
+    const restarted = createHarness({ storage: host.storage, setTimeout: () => 1 });
     await restarted.start();
-    await restarted.call('taskHorizonReconcileRecurringTransitions');
+    await restarted.startMaintenance();
     const uploaded = restarted.apiCalls.find(call => call.pathname === '/api/file/putFile');
     assert.deepEqual(JSON.parse(uploaded.body.text), { deleted: true, at: queued.at });
     assert.deepEqual(JSON.parse(host.storage.get(path)), {});
-    await restarted.call('taskHorizonReconcileRecurringTransitions');
+    await restarted.startMaintenance();
     assert.equal(restarted.apiCalls.filter(call => call.pathname === '/api/file/putFile').length, 1);
     console.log('persistent reminder deletion retry passed');
 }
 
-run().then(testReminderDeletionMarkers).then(testPostponementAndRetention).then(testDeletionRestartRetry)
+run().then(testReminderDeletionMarkers).then(testPostponementAndReminderDeletionRetention).then(testDeletionRestartRetry)
     .catch(error => { console.error(error); process.exitCode = 1; });

@@ -52,11 +52,12 @@ function harness() {
         Date, Map, Set, Promise,
         SettingsStore: { data: { currentGroupId: 'all' } },
         state: { taskTree: [entry(docA), entry(docB)], allDocuments: [], __tmLoadedDocIdsForTasks: [docA, docB] },
-        __tmTaskIndexSaveTimer: null, __tmTaskIndexSaveInFlight: false, __tmTaskIndexSaveGeneration: 0,
+        __tmTaskIndexSaveTimer: null, __tmTaskIndexSaveInFlight: false, __tmTaskIndexSaveGeneration: 0, __tmTaskIndexStoreRevision: 0,
         __tmTaskIndexFirstDirtyAt: 0, __tmTaskIndexLastCheckpointAt: 0,
         __tmTaskIndexPendingDocs: new Map(), __tmTaskIndexStoreCache: { docs: {} },
         __tmTaskIndexStoreLoadPromise: null,
         __TM_TASK_INDEX_MAX_DOCS: 1200, __TM_TASK_INDEX_MAX_SINGLE_DOC_BYTES: 100000,
+        __TM_TASK_INDEX_VERSION: 8,
         TASK_INDEX_FILE_PATH: 'index.json', disk: { docs: {} }, writeError: false, readHook: null,
         setTimeout(fn) { const id = ++timerId; timers.set(id, fn); return id; },
         clearTimeout(id) { timers.delete(id); },
@@ -91,7 +92,8 @@ function harness() {
     vm.runInContext([
         '__tmComputeTaskIndexCheckpointDelay', '__tmTaskIndexEntryIsNewerOrEqual',
         '__tmRememberTaskIndexEntriesForCheckpoint', '__tmCaptureTaskIndexFallback', '__tmSchedulePersistTaskIndex',
-        '__tmMergeTaskIndexEntries', '__tmPersistTaskIndexEntries', '__tmInvalidateTaskIndexStoreCache',
+        '__tmMergeTaskIndexEntries', '__tmPublishTaskIndexStore', '__tmPublishVerifiedTaskIndexRepairs',
+        '__tmPersistTaskIndexEntries', '__tmInvalidateTaskIndexStoreCache',
     ].map(extract).join('\n'), ctx);
     return {
         ctx, timers, writes, builds, rewarm,
@@ -181,11 +183,14 @@ test('failed writes retain requests and do not publish unconfirmed values', asyn
     h.ctx.writeError = true;
     await h.flush();
     assert.equal(h.ctx.__tmTaskIndexStoreCache, cache);
+    assert.equal(h.ctx.__tmTaskIndexStoreRevision, 0, 'failed writes must not interrupt readers');
     assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 1);
     h.ctx.writeError = false;
     h.ctx.__tmSchedulePersistTaskIndex({ docIds: [docA] });
     await h.flush();
     assert.deepEqual(Object.keys(h.ctx.disk.docs).sort(), [docA, docC]);
+    assert.equal(h.ctx.__tmTaskIndexStoreRevision, 1);
+    assert.equal(h.ctx.__tmTaskIndexStoreOrigin, 'save');
 });
 
 test('a failed index read preserves pending documents without writing', async () => {
@@ -218,6 +223,21 @@ test('a newer request arriving during a write survives the previous completion',
     await tick();
     assert.equal(h.ctx.__tmTaskIndexPendingDocs.size, 2);
     assert.equal(h.timers.size, 1);
+});
+
+test('a verified repair is reusable in memory before the delayed disk checkpoint', () => {
+    const h = harness();
+    const repaired = { ...entry(docC), inTaskTree: true, taskCount: 1,
+        blocks: [{ id: '20261115000000-c000002', root_id: docC, updated: '20261115000002', hash: 'proof', blockSort: '1' }] };
+    assert.equal(h.ctx.__tmPublishVerifiedTaskIndexRepairs(new Map([[docC, repaired]])), true);
+    assert.equal(h.ctx.__tmTaskIndexStoreCache.docs[docC], repaired);
+    assert.equal(h.ctx.__tmTaskIndexStoreRevision, 1);
+    assert.equal(h.ctx.__tmTaskIndexStoreOrigin, 'save');
+    assert.equal(h.writes.length, 0, 'memory reuse must not wait for or perform the disk write');
+
+    assert.equal(h.ctx.__tmPublishVerifiedTaskIndexRepairs(new Map([[docC, { ...repaired, docUpdated: '20261115000000' }]])), false,
+        'a late older repair cannot roll back the verified entry');
+    assert.equal(h.ctx.__tmTaskIndexStoreCache.docs[docC], repaired);
 });
 
 test('a task change during the file write cannot confirm or clear the older projection', async () => {

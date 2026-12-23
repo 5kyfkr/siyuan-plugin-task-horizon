@@ -42,7 +42,7 @@ assert.equal(
 
 assert.match(
     interactionSource,
-    /const hasRenderedEndpoint[\s\S]*resolveCollapsedProxyTaskId\(id, endpointDocId\)[\s\S]*visibleTaskIds\.has\(proxyTaskId\)/,
+    /const hasRenderedEndpoint[\s\S]*resolveCollapsedProxyTaskId\(id, endpointDocId\)[\s\S]*nodesById\.has\(proxyTaskId\)/,
     'global edge filtering must retain hidden endpoints that have a visible collapsed proxy',
 );
 assert.match(

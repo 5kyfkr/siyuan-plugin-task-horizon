@@ -61,12 +61,8 @@ const context = vm.createContext({
     __TM_CUSTOM_ORDER_SORT_FIELD: '__customOrder',
     __tmParseVersionNumber: (value) => Number(value) || 0,
     __tmGetCustomFieldDefs: () => customFieldDefs,
-    __tmBuildCustomFieldColumnKey: (fieldId) => `customField:${String(fieldId || '').trim()}`,
-    __tmParseCustomFieldColumnKey: (key) => {
-        const raw = String(key || '').trim();
-        return raw.startsWith('customField:') ? raw.slice('customField:'.length) : '';
-    },
-    __tmGetTaskCustomFieldValue: (task, fieldId) => task?.customFieldValues?.[fieldId] ?? '',
+    __TM_CUSTOM_FIELD_COLUMN_PREFIX: 'cf:',
+    __tmGetTaskCustomFieldValue: (task, fieldId) => task?.customFieldValues?.[fieldId],
     __tmGetStatusOptions: (options) => Array.isArray(options) ? options : [],
     __tmGetDefaultUndoneStatusId: (options) => String(options?.[0]?.id || ''),
     __tmRuleUsesDocFlowSort: () => false,
@@ -83,6 +79,8 @@ const context = vm.createContext({
 
 const model = fs.readFileSync(path.join(__dirname, '../src/task-horizon/main/task-runtime/50-task-model-and-repeat-utils.js'), 'utf8');
 vm.runInContext(sliceSource('function __tmParseTimeToTs(', 'function __tmShouldUseBestSubtaskTimeForSort(', model), context);
+vm.runInContext(sliceSource('function __tmNormalizeCustomFieldId(', 'function __tmNormalizeCustomFieldAttrName('), context);
+vm.runInContext(sliceSource('function __tmBuildCustomFieldColumnKey(', 'function __tmNormalizePriorityCustomFieldDelta('), context);
 vm.runInContext(sliceSource('function __tmIsCustomDateValue(', 'function __tmNormalizeCustomFieldDef('), context);
 const ruleManagerSource = sliceSource(
     'const RuleManager = {',
@@ -94,11 +92,11 @@ const RuleManager = context.ruleManager;
 const fieldMap = new Map(
     Array.from(RuleManager.getAvailableFields(), (field) => [field.value, field]),
 );
-assert.equal(fieldMap.get('customField:notes')?.type, 'text');
-assert.equal(fieldMap.get('customField:notes')?.customFieldId, 'notes');
-assert.equal(fieldMap.get('customField:stage')?.type, 'select');
-assert.equal(fieldMap.get('customField:tags')?.type, 'select');
-assert.equal(fieldMap.get('customField:tags')?.multi, true);
+assert.equal(fieldMap.get('cf:notes')?.type, 'text');
+assert.equal(fieldMap.get('cf:notes')?.customFieldId, 'notes');
+assert.equal(fieldMap.get('cf:stage')?.type, 'select');
+assert.equal(fieldMap.get('cf:tags')?.type, 'select');
+assert.equal(fieldMap.get('cf:tags')?.multi, true);
 assert.equal(fieldMap.get('pinned')?.type, 'boolean');
 
 const pinTasks = [
@@ -138,9 +136,9 @@ pinTasks[5].pinned = true;
 assert.deepEqual(applyIds(pinRule), [...pinnedIds.slice(1), 'normal'], 'pinning must add tasks to the filter');
 
 const sortFieldIds = new Set(Array.from(RuleManager.getSortFields(), (field) => field.value));
-assert.equal(sortFieldIds.has('customField:notes'), true);
-assert.equal(sortFieldIds.has('customField:stage'), true);
-assert.equal(sortFieldIds.has('customField:tags'), true);
+assert.equal(sortFieldIds.has('cf:notes'), true);
+assert.equal(sortFieldIds.has('cf:stage'), true);
+assert.equal(sortFieldIds.has('cf:tags'), true);
 
 assert.deepEqual(
     Array.from(RuleManager.getOperators('text'), (operator) => operator.value),
@@ -154,10 +152,10 @@ const tasks = [
     { id: 'project2', customFieldValues: { notes: '项目2' } },
     { id: 'empty', customFieldValues: { notes: '' } },
 ];
-const filterIds = (operator, value) => Array.from(
+const filterIds = (operator, value, field = 'cf:notes') => Array.from(
     RuleManager.applyRuleFilter(tasks, {
         id: 'custom-text-filter',
-        conditions: [{ field: 'customField:notes', operator, value }],
+        conditions: [{ field, operator, value }],
     }),
     (task) => task.id,
 );
@@ -171,6 +169,18 @@ assert.deepEqual(filterIds('not_in', 'Alpha 10,项目2'), ['alpha2', 'project10'
 assert.deepEqual(filterIds('=', ''), ['empty']);
 assert.deepEqual(filterIds('is_empty', ''), ['empty']);
 assert.deepEqual(filterIds('is_not_empty', ''), ['alpha10', 'alpha2', 'project10', 'project2']);
+
+// Cleared fields and packed snapshots omit the key rather than storing ''.
+for (const values of [{}, undefined, { notes: null }]) {
+    tasks.at(-1).customFieldValues = values;
+    assert.deepEqual(filterIds('contains', 'ALPHA', 'customField:notes'), ['alpha10', 'alpha2']);
+    assert.deepEqual(filterIds('contains', 'ALPHA'), ['alpha10', 'alpha2']);
+    assert.deepEqual(filterIds('not_contains', 'ALPHA'), ['project10', 'project2', 'empty']);
+    assert.deepEqual(filterIds('=', ''), ['empty']);
+    assert.deepEqual(filterIds('!=', ''), ['alpha10', 'alpha2', 'project10', 'project2']);
+    assert.deepEqual(filterIds('is_empty', ''), ['empty']);
+}
+tasks.at(-1).customFieldValues = { notes: '' };
 
 const filterFieldIds = (sourceTasks, field, operator) => Array.from(
     RuleManager.applyRuleFilter(sourceTasks, {
@@ -220,7 +230,7 @@ const sortIds = (sourceTasks, field, order) => Array.from(
     }),
     (task) => task.id,
 );
-const delivery = 'customField:delivery';
+const delivery = 'cf:delivery';
 const deliveries = [
     { id: 'A', startDate: '2026-12-22', customFieldValues: { delivery: '2026-12-15' } },
     { id: 'B', startDate: '2026-12-10', completionTime: '2026-12-21', customFieldValues: { delivery: '2026-12-20' } },
@@ -253,7 +263,8 @@ assert.deepEqual(matchDate('range_today', '', dst, march8), ['2026-03-08']);
 assert.deepEqual(matchDate('after_today', '', dst, march8), ['2026-03-09']);
 assert.deepEqual(matchDate('=', '1970-01-01', dst), ['1970-01-01']);
 
-const ascending = sortIds(tasks, 'customField:notes', 'asc');
+const ascending = sortIds(tasks, 'cf:notes', 'asc');
+assert.deepEqual(sortIds(tasks, 'customField:notes', 'asc'), ascending);
 assert.ok(ascending.indexOf('alpha2') < ascending.indexOf('alpha10'));
 assert.ok(ascending.indexOf('project2') < ascending.indexOf('project10'));
 assert.equal(ascending.at(-1), 'empty');

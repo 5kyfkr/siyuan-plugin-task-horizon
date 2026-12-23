@@ -833,7 +833,8 @@
             await __tmMapReadLimited(docEntries, async ([docId, tidSet]) => {
                 let snapshot = null;
                 try {
-                    snapshot = options.prefetchedOrders?.get(docId)
+                    const prefetched = options.prefetchedOrders?.get(docId);
+                    snapshot = prefetched
                         || await this.getDocEnhanceSnapshot(docId, headingLevel, {
                             needH2, needFlow, forceFresh,
                             // The requested task set can be smaller than the document.
@@ -857,7 +858,9 @@
                     }
                 });
                 // Mobile order reads already yield to the browser through fetch.
-                if (!useBlockOrder) await new Promise((resolve) => setTimeout(resolve, 0));
+                if (!useBlockOrder) {
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                }
             }, Number(perfTuning.docEnhanceFetchConcurrency) || 3, isCurrent);
             if (!isCurrent()) return { h2ContextMap, taskFlowRankMap };
             if (needFlow) {
@@ -1205,20 +1208,32 @@
                 `;
                 try {
                     const res = await this.call('/api/query/sql', { stmt: sql });
+                    if (res?.readFailure || res?.truncated || res?.queryLimit?.truncated) {
+                        return { map, queryTime: Date.now() - startedAt, unavailable: true, readFailure: true };
+                    }
                     if (!res || res.code !== 0 || !Array.isArray(res.data)) {
                         unavailable = true;
-                        if (res?.readFailure) return { map, queryTime: Date.now() - startedAt, unavailable: true, readFailure: true };
                         continue;
                     }
                     res.data.forEach((row) => {
                         const docId = String(row?.doc_id || '').trim();
                         if (!docId || !map.has(docId)) return;
+                        // This aggregate can be the sole count proof for an index read.
+                        // Never certify an absent count or a cut-off fingerprint as zero.
+                        const rawCount = String(row?.task_count ?? '').trim();
+                        const taskCount = Number(rawCount);
+                        const fingerprints = String(row?.task_fingerprint || '').split(',').filter(Boolean);
+                        if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(taskCount)
+                            || fingerprints.length !== taskCount || map.get(docId).exists) {
+                            unavailable = true;
+                            return;
+                        }
                         map.set(docId, {
                             exists: true,
                             docUpdated: String(row?.doc_updated || '').trim(),
-                            taskCount: Math.max(0, Math.round(Number(row?.task_count || 0) || 0)),
+                            taskCount,
                             taskUpdated: String(row?.task_updated || '').trim(),
-                            taskFingerprint: String(row?.task_fingerprint || '').split(',').filter(Boolean).sort().join(','),
+                            taskFingerprint: fingerprints.sort().join(','),
                         });
                     });
                 } catch (e) {
@@ -1356,25 +1371,7 @@
                     ${docSelectSql}
 
                     -- 自定义属性
-                    attr.custom_priority,
-                    attr.duration,
-                    attr.duration_source,
-                    attr.remark,
-                    attr.start_date,
-                    attr.completion_time,
-                    attr.task_complete_at,
-                    attr.milestone,
-                    attr.custom_time,
-                    attr.custom_status,
-                    attr.pinned,
-                    attr.custom_all_day_bottom,
-                    attr.repeat_rule,
-                    attr.repeat_state,
-                    attr.repeat_history,
-                    attr.tomato_minutes,
-                    attr.tomato_hours,
-                    attr.tomato_count,
-                    attr.tomato_estimate_count
+                    ${__tmGetTaskInlineAttrSpecs().map(spec => 'attr.' + spec.alias).join(', ')}
 
                 FROM blocks AS task
 
@@ -1707,25 +1704,7 @@
                     t.doc_name,
                     t.doc_path,
                     t.doc_updated,
-                    attr.custom_priority,
-                    attr.duration,
-                    attr.duration_source,
-                    attr.remark,
-                    attr.start_date,
-                    attr.completion_time,
-                    attr.task_complete_at,
-                    attr.milestone,
-                    attr.custom_time,
-                    attr.custom_status,
-                    attr.pinned,
-                    attr.custom_all_day_bottom,
-                    attr.repeat_rule,
-                    attr.repeat_state,
-                    attr.repeat_history,
-                    attr.tomato_minutes,
-                    attr.tomato_hours,
-                    attr.tomato_count,
-                    attr.tomato_estimate_count
+                    ${__tmGetTaskInlineAttrSpecs().map(spec => 'attr.' + spec.alias).join(', ')}
                 FROM tasks t
                 ${parentTaskJoinSql}
                 LEFT JOIN attr ON attr.block_id = t.id
@@ -1885,7 +1864,7 @@
             return taskIds.map((id) => rowMap.get(id)).filter(Boolean);
         },
 
-        async getTaskById(id) {
+        async getTaskById(id, options = {}) {
             const tid = String(id || '').trim();
             if (!/^[0-9]+-[a-zA-Z0-9]+$/.test(tid)) return null;
             const attrScalarSelectSql = __tmBuildTaskInlineAttrScalarSelectSql('task.id', '                    ');
@@ -1951,7 +1930,7 @@
             if (res.code === 0 && res.data && res.data.length > 0) {
                 const row = { ...res.data[0] };
                 try { await __tmApplyTaskAttrHostOverrides([row]); } catch (e) {}
-                try { await __tmAttachCustomFieldAttrsToTasks([row]); } catch (e) {}
+                try { await __tmAttachCustomFieldAttrsToTasks([row], { forceFresh: options?.forceFresh === true }); } catch (e) {}
                 return row;
             }
             return null;
@@ -3095,7 +3074,7 @@
             return blockIds.map((blockId) => impactMap.get(blockId)).filter(Boolean);
         },
 
-        async getOtherBlocksByIds(ids) {
+        async getOtherBlocksByIds(ids, { strictScope = false } = {}) {
             const list = Array.from(new Set((ids || []).map(x => String(x || '').trim()).filter(Boolean)));
             if (list.length === 0) return [];
             const quoted = list.map(id => `'${id.replace(/'/g, "''")}'`).join(',');
@@ -3128,6 +3107,7 @@
             `;
             const res = await this.call('/api/query/sql', { stmt: sql });
             if (res.code === 0 && Array.isArray(res.data)) return res.data;
+            if (strictScope) throw new Error(res.msg || __tmT("task.failedToLoadTasks"));
             return [];
         },
 
@@ -3139,7 +3119,6 @@
 
     function __tmTaskReadSettingsSignature() {
         return JSON.stringify([
-            SettingsStore?.data?.settingsUpdatedAt || 0,
             SettingsStore?.data?.legacyWin7CompatMode === true,
             __tmGetTaskInlineAttrSpecs(),
             typeof __tmGetCustomFieldDefs === 'function' ? __tmGetCustomFieldDefs() : [],
@@ -3150,14 +3129,20 @@
         return {
             generation: __tmTaskReadGeneration,
             settings: __tmTaskReadSettingsSignature(),
+            settingsUpdatedAt: SettingsStore?.data?.settingsUpdatedAt || 0,
             store: globalThis.__tmTaskStore?.captureRead?.(Array.isArray(docIds) ? docIds : []) || null,
         };
     }
 
+    function __tmTaskReadStaleReason(token) {
+        if (!token || token.generation !== __tmTaskReadGeneration) return 'read-generation';
+        if (token.settings !== __tmTaskReadSettingsSignature()) return 'read-settings';
+        return token.store && globalThis.__tmTaskStore?.isReadCurrent?.(token.store) !== true ? 'store-revision' : '';
+    }
+
     function __tmIsTaskReadTokenCurrent(token) {
-        return !!token && token.generation === __tmTaskReadGeneration
-            && token.settings === __tmTaskReadSettingsSignature()
-            && (!token.store || globalThis.__tmTaskStore?.isReadCurrent?.(token.store) === true);
+        // Ordinary query results and in-flight sharing still expire on every settings save.
+        return token?.settingsUpdatedAt === (SettingsStore?.data?.settingsUpdatedAt || 0) && !__tmTaskReadStaleReason(token);
     }
 
     function __tmBuildTaskReadRequestKey(method, args, token) {
@@ -3367,6 +3352,8 @@
 
     function __tmGuardBackendWrite(name, fn) {
         return function(...args) {
+            const blocked = globalThis.__tmGetBoardSnapshotWriteError?.();
+            if (blocked) return Promise.reject(blocked);
             if (__tmIsTaskWriterGuardEnabled() && !__tmIsInTaskWriterContext()) {
                 let stack = '';
                 try { stack = String(new Error().stack || '').trim(); } catch (e) { stack = ''; }
@@ -3385,6 +3372,8 @@
 
     function __tmGuardRawApiWrite(name, fn) {
         return function(...args) {
+            const blocked = globalThis.__tmGetBoardSnapshotWriteError?.();
+            if (blocked) return Promise.reject(blocked);
             if (__tmIsTaskWriterGuardEnabled()
                 && __tmBackendAdapterCallDepth <= 0
                 && !__tmIsInTaskWriterContext()) {
@@ -3710,6 +3699,8 @@
     }
 
     async function __tmExecuteTaskCommandGateway(input, label = __tmT("task.taskWrite")) {
+        const blocked = globalThis.__tmGetBoardSnapshotWriteError?.();
+        if (blocked) throw blocked;
         const command = (input && typeof input === 'object') ? input : {};
         const gateway = await __tmCallTaskHorizonKernelRpc('taskHorizonMutateTask', command);
         __tmRequireKernelGatewayForTaskMutation(gateway, label);
@@ -4848,6 +4839,7 @@
         showCompletedTasks: true,
         excludeCompletedTasks: false,
         groupByDocName: true,
+        groupByHeadingName: false,
         groupByTaskName: false,
         groupByTime: false,
         collapsedTaskIds: new Set(),
@@ -4945,6 +4937,13 @@
     function __tmApplySiyuanSyncStatus(value = {}) {
         const next = __tmNormalizeSiyuanSyncStatus(value);
         state.siyuanSyncStatus = next;
+        if (next === 'syncing') {
+            state.__tmSyncEpoch = (state.__tmSyncEpoch || 0) + 1;
+            state.__tmSnapshotWarmController?.abort('sync');
+        } else if (state.__tmSnapshotWarmAfterSync) {
+            state.__tmSnapshotWarmAfterSync = false;
+            __tmScheduleWarmTaskSnapshotStore();
+        }
         const statusEl = state.modal?.querySelector?.('[data-tm-siyuan-sync-status]');
         if (!(statusEl instanceof HTMLElement)) return next;
         statusEl.dataset.tmSiyuanSyncStatus = next;
@@ -4952,6 +4951,34 @@
     }
     const __tmSiyuanSyncStatusHandler = (event) => __tmApplySiyuanSyncStatus(event?.detail);
     try { window.addEventListener(__TM_SIYUAN_SYNC_STATUS_EVENT, __tmSiyuanSyncStatusHandler); } catch (e) {}
+
+    // A sync may start and finish before the failed read returns. Never delay a successful read.
+    function __tmCaptureLoadSync() {
+        const epoch = state.__tmSyncEpoch;
+        const syncing = __tmSnapshotWarmSyncing();
+        return { syncing, overlapped: () => syncing || epoch !== state.__tmSyncEpoch || __tmSnapshotWarmSyncing() };
+    }
+
+    async function __tmWaitForLoadSync(isCurrent) {
+        const start = Date.now();
+        // Poll only on failure: the host may already be syncing at startup, with no start event.
+        // Require one quiet interval, also covering back-to-back syncs and a late toolbar update.
+        let quiet = false;
+        while (!__tmRuntimeCleanupRequested && isCurrent()) {
+            if (Date.now() - start >= 120000) return false;
+            const busy = __tmSnapshotWarmSyncing();
+            if (!busy && quiet) return true;
+            quiet = !busy;
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        return false;
+    }
+
+    async function __tmReadViewSettings() {
+        await __tmEnsureSettingsLoaded();
+        // SettingsStore reports transport failures without rejecting its shared promise.
+        if (SettingsStore.loaded === false && SettingsStore.loadError) throw new Error('settings-read-failed');
+    }
 
     const __TM_SIMPLE_MUTATION_TYPES = new Set([
         'contentPatch',
@@ -6485,24 +6512,22 @@
 
         const suppliedListId = String(payload.targetChildListId || '').trim();
         if (suppliedListId) {
-            return { listId: suppliedListId, createAtomically: false };
-        }
-        const existingListId = String(await API.getChildListIdOfTask(targetTaskId) || '').trim();
-        if (existingListId) {
-            if (String(payload.targetChildListId || '').trim() !== existingListId) {
-                payload.targetChildListId = existingListId;
-            }
-            return { listId: existingListId, createAtomically: false };
+            return { listId: suppliedListId };
         }
 
+        // The kernel inspects the live tree before using this ID to create a list.
+        // Keep it separate from the confirmed target, including on retries.
         if (!String(payload.requestedChildListId || '').trim()) {
-            payload.requestedChildListId = __tmCreateQueuedMoveScaffoldId();
+            try {
+                payload.requestedChildListId = __tmCreateQueuedMoveScaffoldId();
+            } catch (error) {
+                // Older clients can still move into an existing list without ID generation.
+                const listId = String(await API.getChildListIdOfTask(targetTaskId) || '').trim();
+                if (!listId) throw error;
+                return { listId };
+            }
         }
-        const requestedListId = String(payload.requestedChildListId || '').trim();
-        if (String(payload.targetChildListId || '').trim() !== requestedListId) {
-            payload.targetChildListId = requestedListId;
-        }
-        return { listId: requestedListId, createAtomically: true };
+        return { listId: String(payload.requestedChildListId).trim() };
     }
 
     async function __tmPrepareMoveOutdentMutationData(op) {
@@ -7393,6 +7418,7 @@
                 const taskId = String(taskIds[index] || item?.placement?.taskId || '').trim();
                 if (!taskId) return;
                 const moveOp = __tmBuildQueuedBatchMoveItemOp(op, taskId, snapshots[index], index);
+                moveOp.data.targetChildListId = item.placement.parentListId;
                 __tmCommitQueuedOp(moveOp, item);
             });
             return;
@@ -8137,7 +8163,29 @@
         return Array.from(keys).sort();
     }
 
+    function __tmIsBoardScopePending() {
+        return !!state.modal?.hasAttribute?.('data-tm-board-scope-pending');
+    }
+
+    function __tmGetBoardSnapshotWriteError() {
+        const preview = state.__tmBoardSnapshotPreview;
+        if (!state.modal?.isConnected || (!preview && !__tmIsBoardScopePending())) return null;
+        return Object.assign(new Error(__tmT(preview?.failed ? 'task.boardPreviewRefreshFailed' : 'task.boardPreviewRefreshing')), {
+            code: 'BOARD_SNAPSHOT_READ_ONLY',
+        });
+    }
+    globalThis.__tmGetBoardSnapshotWriteError = __tmGetBoardSnapshotWriteError;
+    globalThis.__tmRejectBoardSnapshotWrite = () => {
+        const error = __tmGetBoardSnapshotWriteError();
+        if (!error) return null;
+        const rejected = Promise.reject(error);
+        rejected.catch(() => null);
+        return rejected;
+    };
+
     function __tmEnqueueQueuedOp(definition, options = {}) {
+        const previewRejection = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (previewRejection) return previewRejection;
         const def = (definition && typeof definition === 'object') ? definition : {};
         const laneKeys = __tmResolveQueuedMutationLaneKeys(def);
         const op = {
@@ -8578,6 +8626,8 @@
     }
 
     function __tmMutationSetDone(taskId, done, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const tid = String(taskId || '').trim();
         if (!tid) return Promise.resolve(false);
         if (typeof __tmQueueSetDoneTask !== 'function') {
@@ -8645,6 +8695,8 @@
     }
 
     function __tmMutationDeleteTask(taskId, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const tid = String(taskId || '').trim();
         if (!tid) return Promise.reject(new Error(__tmT("kernel.noTaskFound")));
         if (typeof __tmEnqueueQueuedOp !== 'function') {
@@ -11283,14 +11335,17 @@
             '.tm-body--kanban .tm-kanban-card[data-id] .tm-task-content-clickable',
         ].join(',');
         const items = root.matches?.(selectors) ? [root] : root.querySelectorAll(selectors);
+        const titleStyleBatch = {};
+        let lastTarget = null;
         items.forEach((el) => {
-            if (!(el instanceof HTMLElement)) return;
+            if (!(el instanceof HTMLElement) || el === lastTarget) return;
             const owner = el.closest('tr[data-id], .tm-kanban-card[data-id], .tm-checklist-item[data-id]');
             const tid = String(owner?.getAttribute?.('data-id') || '').trim();
             if (!tid) return;
             const target = el.matches?.('.tm-checklist-title')
                 ? (el.querySelector?.('.tm-checklist-title-button > span') || el)
                 : el;
+            lastTarget = target; // Both the checklist wrapper and its span can match.
             target.classList.toggle('tm-task-scheduled-today', __tmHasTaskScheduledToday(tid));
             // Fresh markup already includes its priority title style. A
             // scoped set excludes reused branches that still need updates.
@@ -11298,9 +11353,14 @@
                 || options.preserveRenderedTitleStyle instanceof Set && options.preserveRenderedTitleStyle.has(el)) return;
             const task = globalThis.__tmTaskBoundary?.getTask?.(tid) || null;
             if (target !== el) el.style.removeProperty('color');
-            if (task && target instanceof HTMLElement) __tmApplyTaskTitleOpacityToElement(target, task);
+            if (task && target instanceof HTMLElement) __tmApplyTaskTitleOpacityToElement(target, task, null, titleStyleBatch);
             else target.style.removeProperty('color');
         });
+    }
+
+    function __tmMarkFreshTaskTitles(modal, rootEl = modal) {
+        __tmApplyTodayScheduledTaskNameMarks(modal, { rootEl, preserveRenderedTitleStyle: true });
+        __tmScheduleTodayScheduledTaskNameMarksRefresh(modal, false, rootEl, { alreadyApplied: true });
     }
 
     function __tmGetPriorityTitleOpacityRanges(config = null) {
@@ -11335,22 +11395,29 @@
     }
 
     function __tmResolveTaskTitleOpacity(taskLike, config = null) {
-        const task = (taskLike && typeof taskLike === 'object') ? taskLike : null;
-        if (!task) return null;
-        const ranges = __tmGetPriorityTitleOpacityRanges(config);
-        if (!ranges.length) return null;
+        return __tmMatchPriorityTitleRange(taskLike, __tmGetPriorityTitleOpacityRanges(config))?.opacity ?? null;
+    }
+
+    function __tmMatchPriorityTitleRange(task, ranges) {
+        if (!task || typeof task !== 'object' || !ranges.length) return null;
         let score = Number(task.priorityScore ?? Number.NaN);
         if (!Number.isFinite(score)) {
             try { score = Number(__tmEnsureTaskPriorityScore(task)); } catch (e) { score = Number.NaN; }
         }
         if (!Number.isFinite(score)) return null;
-        const sorted = ranges.slice().sort((a, b) => {
-            const spanA = (Number.isFinite(a.maxScore) ? a.maxScore : score) - (Number.isFinite(a.minScore) ? a.minScore : score);
-            const spanB = (Number.isFinite(b.maxScore) ? b.maxScore : score) - (Number.isFinite(b.minScore) ? b.minScore : score);
-            return spanA - spanB || a.index - b.index;
-        });
-        const hit = sorted.find((row) => score >= row.minScore && score <= row.maxScore);
-        return hit ? hit.opacity : null;
+        // Ranges are in settings order: the first wins a tie. Open ends use the score itself.
+        let hit = null;
+        let width = Infinity;
+        for (const row of ranges) {
+            if (score < row.minScore || score > row.maxScore) continue;
+            const span = (Number.isFinite(row.maxScore) ? row.maxScore : score)
+                - (Number.isFinite(row.minScore) ? row.minScore : score);
+            if (!hit || span < width) {
+                hit = row;
+                width = span;
+            }
+        }
+        return hit;
     }
 
     function __tmRelativeLuminanceFromRgba(rgba, fallback = 1) {
@@ -11391,7 +11458,7 @@
     }
 
     function __tmGetReadablePriorityTitleColor(color, opacity, batch = null) {
-        const darkMode = __tmIsDarkMode();
+        const darkMode = batch?.darkMode ?? __tmIsDarkMode();
         const normalized = __tmNormalizeHexColor(color, '');
         if (!normalized) return String(color || '').trim();
         const fg = __tmParseCssColorToRgba(normalized);
@@ -11423,27 +11490,21 @@
         // and settings previews resolve the current configuration independently.
         const ranges = batch ? (batch.ranges ??= __tmGetPriorityTitleOpacityRanges(config))
             : __tmGetPriorityTitleOpacityRanges(config);
-        if (!ranges.length) return null;
-        let score = Number(task.priorityScore ?? Number.NaN);
-        if (!Number.isFinite(score)) {
-            try { score = Number(__tmEnsureTaskPriorityScore(task)); } catch (e) { score = Number.NaN; }
-        }
-        if (!Number.isFinite(score)) return null;
-        const sorted = ranges.slice().sort((a, b) => {
-            const spanA = (Number.isFinite(a.maxScore) ? a.maxScore : score) - (Number.isFinite(a.minScore) ? a.minScore : score);
-            const spanB = (Number.isFinite(b.maxScore) ? b.maxScore : score) - (Number.isFinite(b.minScore) ? b.minScore : score);
-            return spanA - spanB || a.index - b.index;
-        });
-        const hit = sorted.find((row) => score >= row.minScore && score <= row.maxScore);
+        const hit = __tmMatchPriorityTitleRange(task, ranges);
         if (!hit) return null;
-        const opacity = __tmIsDarkMode() ? Math.max(0.82, Number(hit.opacity) || 1) : hit.opacity;
-        const color = task.done === true ? '' : __tmGetReadablePriorityTitleColor(hit.color, opacity, batch);
+        const dark = batch ? (batch.darkMode ??= __tmIsDarkMode()) : __tmIsDarkMode();
+        const opacity = dark ? Math.max(0.82, Number(hit.opacity) || 1) : hit.opacity;
+        if (task.done === true) return { opacity, color: '' };
+        // Contrast correction depends on the range and theme, not the exact score.
+        const colors = batch && (batch.colors ??= new Map());
+        if (colors && !colors.has(hit)) colors.set(hit, __tmGetReadablePriorityTitleColor(hit.color, opacity, batch));
+        const color = colors ? colors.get(hit) : __tmGetReadablePriorityTitleColor(hit.color, opacity);
         return { opacity, color };
     }
 
-    function __tmApplyTaskTitleOpacityToElement(el, taskLike, config = null) {
+    function __tmApplyTaskTitleOpacityToElement(el, taskLike, config = null, batch = null) {
         if (!(el instanceof HTMLElement)) return false;
-        const visual = __tmResolveTaskTitleVisual(taskLike, config);
+        const visual = __tmResolveTaskTitleVisual(taskLike, config, batch);
         const opacity = visual?.opacity;
         const color = visual?.color;
         try {
@@ -14074,18 +14135,20 @@
         const modal = modalEl instanceof Element ? modalEl : state.modal;
         if (!(modal instanceof Element)) return;
         const root = rootEl instanceof Element ? rootEl : modal;
-        const appliedDay = String(state.todayScheduledTaskIdsDay || '');
+        const day = __tmGetTodayDateKey();
         const alreadyApplied = options.alreadyApplied === true && state.todayScheduledSourceReady === true
-            && appliedDay === __tmGetTodayDateKey();
+            && state.todayScheduledTaskIdsDay === day;
         Promise.resolve().then(async () => {
             let result = null;
             try {
                 result = await __tmLoadTodayScheduledTaskIds(force);
             } catch (e) {}
-            if (!modal.isConnected) return;
             if (!modal.isConnected || (root !== modal && !root.isConnected)) return;
-            if (alreadyApplied && result?.changed === false && appliedDay === __tmGetTodayDateKey()) return;
-            __tmApplyTodayScheduledTaskNameMarks(modal, { rootEl: root });
+            const sameDay = day === __tmGetTodayDateKey();
+            if (alreadyApplied && result?.changed === false && sameDay) return;
+            __tmApplyTodayScheduledTaskNameMarks(modal, {
+                rootEl: root, preserveRenderedTitleStyle: options.alreadyApplied === true && sameDay,
+            });
         }).catch(() => null);
     }
 
@@ -19336,6 +19399,9 @@ if (!state.homepageOpen) return;
             collapsedChanged = await __tmSyncRemoteCollapsedSessionStateIfNeeded({ rerender: false }) === true;
         } catch (e) {}
         if (hadPendingData && !dataRefreshed && __tmHasAutoRefreshPendingSync()) return false;
+        if (typeof __tmVerifyUnloadedTaskIndex === 'function') {
+            __tmScheduleIdleTask(() => __tmVerifyUnloadedTaskIndex().catch(() => {}), 1500);
+        }
         const shouldCommit = hadPendingView || dataRefreshed || collapsedChanged || !!state.viewRefreshPending;
         if (!shouldCommit) {
             try { __tmScheduleReminderTaskNameMarksRefresh(state.modal, true); } catch (e) {}
@@ -21978,6 +22044,36 @@ if (!state.homepageOpen) return;
         }).map((entry) => entry.bucket);
     }
 
+    // 单文档保留“按标题”的选择，但沿用“按文档”的展示及标题块操作。
+    function __tmIsHeadingMergeTab() {
+        return state.activeDocId === 'all' || __tmIsDocTabCustomGroupActiveId(state.activeDocId);
+    }
+
+    // 汇总行没有唯一的文档或标题块，不能作为新建、移动或重命名的目标。
+    function __tmGetHeadingNameKey(task) {
+        return 'heading_name_' + encodeURIComponent(__tmNormalizeHeadingText(task?.h2)).replace(/'/g, '%27');
+    }
+
+    function __tmGetHeadingNameLabel(task) {
+        return __tmNormalizeHeadingText(task?.h2) || __tmT("calendar.no", { value1: __tmGetTaskHeadingColumnLabel() });
+    }
+
+    function __tmBuildDocHeadingNameBuckets(tasks, extraHeadings = []) {
+        const headingLevel = __tmNormalizeHeadingLevel(SettingsStore.data.taskHeadingLevel || 'h2');
+        const groups = new Map();
+        const ensure = (task) => {
+            const key = __tmGetHeadingNameKey(task);
+            if (!groups.has(key)) {
+                const label = __tmGetHeadingNameLabel(task);
+                groups.set(key, { key, label, headingLevel, items: [] });
+            }
+            return groups.get(key);
+        };
+        tasks.forEach(task => ensure(task).items.push(task));
+        extraHeadings.forEach(ensure);
+        return Array.from(groups.values());
+    }
+
     let __tmKanbanColsHtmlCache = null;
 
     function __tmHashStringFNV1a(seed, value) {
@@ -22019,7 +22115,13 @@ if (!state.homepageOpen) return;
         feed(options.activeDocId);
         feed(options.isDark ? 1 : 0);
         feed(options.isGloballyLocked ? 1 : 0);
+        // A cache hit reuses inline title styles without a second DOM styling pass.
+        const scoreConfig = SettingsStore.data.priorityScoreConfig;
+        if (scoreConfig?.titleOpacityEnabled === true) {
+            feed(JSON.stringify([scoreConfig.titleOpacityRanges, SettingsStore.data.themeConfig]));
+        }
         feed(options.groupByDocName ? 1 : 0);
+        feed(options.groupByHeadingName ? 1 : 0);
         feed(options.groupByTaskName ? 1 : 0);
         feed(options.groupByTime ? 1 : 0);
         feed(options.quadrantEnabled ? 1 : 0);
@@ -25823,7 +25925,7 @@ if (!state.homepageOpen) return;
         const toggle = `<span class="tm-group-toggle${isCollapsed ? ' tm-group-toggle--collapsed' : ''}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;margin-right:0;display:inline-flex;align-items:center;justify-content:center;width:16px;">${__tmRenderToggleIcon(16, isCollapsed ? 0 : 90, 'tm-group-toggle-icon')}</span>`;
         if (!entity) {
             const createBtnHtml = row?.kind === 'h2' ? __tmBuildHeadingGroupCreateBtnHtml(row.docId, row.headingId, __tmT("task.newTaskUnderThisHeading")) : '';
-            const labelHtml = row?.kind === 'h2'
+            const labelHtml = row?.kind === 'h2' || row?.kind === 'heading-name'
                 ? __tmRenderHeadingLevelIconLabel(row?.label || '', row?.headingLevel || SettingsStore.data.taskHeadingLevel || 'h2')
                 : esc(row?.label || '');
             return `<tr class="tm-group-row tm-timeline-row" data-group-kind="${esc(row?.kind || '')}" data-group-key="${esc(row?.key || '')}"><td colspan="${Number(timelineColumnCount) || 1}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky${row?.kind === 'h2' ? ' tm-group-sticky--heading' : ''}">${toggle}<span class="tm-group-label" style="color:${labelColor};">${labelHtml}</span><span class="tm-badge tm-badge--count">${Number(row?.count) || 0}</span>${createBtnHtml}</div></td></tr>`;
@@ -28034,9 +28136,9 @@ return true;
                 const durationSum = String(row.durationSum || '').trim();
                 return `<tr class="tm-group-row tm-timeline-row" data-group-key="${esc(row.key)}"><td colspan="${timelineColumnCount}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">${esc(row.label || '')}</span><span class="tm-badge tm-badge--count">${Number(row.count) || 0}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}</div></td></tr>`;
             }
-                if (row.kind === 'h2') {
-                    return __tmRenderTimelineRangeGroupRowHtml(row, timelineColumnCount);
-                }
+            if (row.kind === 'h2' || row.kind === 'heading-name') {
+                return __tmRenderTimelineRangeGroupRowHtml(row, timelineColumnCount);
+            }
             if (row.kind === 'quadrant') {
                 const durationSum = String(row.durationSum || '').trim();
                 const colorMap = { red: 'var(--tm-quadrant-red)', yellow: 'var(--tm-quadrant-yellow)', blue: 'var(--tm-quadrant-blue)', green: 'var(--tm-quadrant-green)' };
@@ -28150,6 +28252,7 @@ return true;
                     if (r.kind === 'doc') labelColor = String(r.labelColor || 'var(--tm-group-doc-label-color)');
                     else if (r.kind === 'task') labelColor = String(r.labelColor || 'var(--tm-primary-color)');
                     else if (r.kind === 'time') labelColor = String(r.labelColor || 'var(--tm-text-color)');
+                    else if (r.kind === 'heading-name') labelColor = r.labelColor;
                     else if (r.kind === 'quadrant') {
                         const colorMap = { red: 'var(--tm-quadrant-red)', yellow: 'var(--tm-quadrant-yellow)', blue: 'var(--tm-quadrant-blue)', green: 'var(--tm-quadrant-green)' };
                         labelColor = colorMap[String(r.color || '')] || 'var(--tm-text-color)';
@@ -28872,8 +28975,7 @@ return true;
             roots.filter((root) => root.isConnected).forEach((root) => {
                 try { __tmApplyReminderTaskNameMarks(modal, { rootEl: root }); } catch (e) {}
                 try { __tmScheduleReminderTaskNameMarksRefresh(modal, false, root); } catch (e) {}
-                try { __tmApplyTodayScheduledTaskNameMarks(modal, { rootEl: root }); } catch (e) {}
-                try { __tmScheduleTodayScheduledTaskNameMarksRefresh(modal, false, root); } catch (e) {}
+                try { __tmMarkFreshTaskTitles(modal, root); } catch (e) {}
                 try { __tmBindFloatingTooltipsAfterLocalRerender(modal, root); } catch (e) {}
                 try { globalThis.__tmSyncChecklistWrappedTitleClasses?.(root); } catch (e) {}
             });
@@ -29745,8 +29847,7 @@ return true;
         try { __tmRefreshChecklistSelectionInPlace(modal, 'checklist-rerender'); } catch (e) {}
         try { __tmApplyReminderTaskNameMarks(modal); } catch (e) {}
         try { __tmScheduleReminderTaskNameMarksRefresh(modal); } catch (e) {}
-        try { __tmApplyTodayScheduledTaskNameMarks(modal); } catch (e) {}
-        try { __tmScheduleTodayScheduledTaskNameMarksRefresh(modal); } catch (e) {}
+        try { __tmMarkFreshTaskTitles(modal, nextBody); } catch (e) {}
         __tmBindFloatingTooltipsAfterLocalRerender(modal);
         const restore = () => {
             try {
@@ -29855,29 +29956,34 @@ return true;
     // Reuse unchanged branches without serializing or recreating their cards.
     // The renderer still decides membership, order, counts and changed markup.
     function __tmTryRefreshKanbanColumns(modalEl, taskIds = [], options = {}) {
+        const reject = () => false;
         const modal = modalEl instanceof Element ? modalEl : state.modal;
         const mode = String(state.viewMode || 'kanban');
         const ids = new Set((Array.isArray(taskIds) ? taskIds : []).map((id) => String(id || '').trim()).filter(Boolean));
         const docIds = new Set((Array.isArray(options.docIds) ? options.docIds : []).map((id) => String(id || '').trim()).filter(Boolean));
-        if (!(modal instanceof Element) || !['kanban', 'comboBoard'].includes(state.viewMode)) return false;
-        if (!ids.size && !docIds.size) return false;
-        if (typeof state.renderKanbanBodyHtml !== 'function') return false;
+        if (!(modal instanceof Element) || !['kanban', 'comboBoard'].includes(state.viewMode)) return reject('board-view-unavailable');
+        const columnKeys = new Set(Array.isArray(options.columnKeys) ? options.columnKeys : []);
+        if (!ids.size && !docIds.size && !columnKeys.size && !options.previousColumns) return reject('empty-patch');
+        if (typeof state.renderKanbanBodyHtml !== 'function') return reject('board-renderer-unavailable');
         if (options.__tmQueuedCommit !== true && globalThis.__tmIsViewDomCommitBlocked?.(mode)) {
             const gate = __tmGetViewScrollGate(mode);
             const pendingScope = gate?.pendingCommit?.__tmKanbanScope;
             const scope = pendingScope?.modal === modal ? pendingScope : {
-                modal, ids: new Set(), parents: new Set(), docIds: new Set(), full: !!gate?.pendingCommit,
+                modal, ids: new Set(), parents: new Set(), docIds: new Set(), columnKeys: new Set(), full: !!gate?.pendingCommit,
             };
             if (!scope.full) {
+                scope.previousColumns ||= options.previousColumns;
                 ids.forEach((id) => scope.ids.add(id));
                 docIds.forEach((id) => scope.docIds.add(id));
+                columnKeys.forEach((key) => scope.columnKeys.add(key));
                 (Array.isArray(options.parentTaskIds) ? options.parentTaskIds : []).forEach((id) => scope.parents.add(id));
-                if (scope.ids.size + scope.parents.size + scope.docIds.size > 1000) {
-                    scope.full = true; scope.ids.clear(); scope.parents.clear(); scope.docIds.clear();
+                if (scope.ids.size + scope.parents.size + scope.docIds.size + scope.columnKeys.size > 1000) {
+                    scope.full = true; scope.ids.clear(); scope.parents.clear(); scope.docIds.clear(); scope.columnKeys.clear();
                 }
             }
             const commit = () => {
-                const nextOptions = { ...options, parentTaskIds: Array.from(scope.parents), docIds: Array.from(scope.docIds), __tmQueuedCommit: true };
+                const nextOptions = { ...options, parentTaskIds: Array.from(scope.parents), docIds: Array.from(scope.docIds),
+                    columnKeys: Array.from(scope.columnKeys), previousColumns: scope.previousColumns, __tmQueuedCommit: true };
                 if (!scope.full && __tmTryRefreshKanbanColumns(modal, Array.from(scope.ids), nextOptions)) return true;
                 return __tmRerenderKanbanInPlace(modal, nextOptions);
             };
@@ -29889,15 +29995,17 @@ return true;
         }
         const body = modal.querySelector('.tm-body.tm-body--kanban');
         // The first task also removes the document-level action outside the columns.
-        if (body?.classList?.contains('tm-body--kanban-empty-doc')) return false;
+        if (body?.classList?.contains('tm-body--kanban-empty-doc')) return reject('empty-doc-actions');
         const board = body?.querySelector('.tm-kanban');
-        if (!(board instanceof HTMLElement)) return false;
+        if (!(board instanceof HTMLElement)) return reject('board-not-mounted');
         const columns = Array.from(board.children).filter((column) => column.matches('.tm-kanban-col'));
         const currentKeys = columns.map((column) => String(column.getAttribute('data-col-key') || '').trim());
-        if (!columns.length || currentKeys.some((key) => !key) || new Set(currentKeys).size !== columns.length) {
-            return false;
+        const existingColumnKeys = new Set(currentKeys);
+        if (!columns.length || currentKeys.some((key) => !key) || existingColumnKeys.size !== columns.length) {
+            return reject('mounted-column-keys');
         }
-        const sourceKeys = new Set();
+        if (Array.from(columnKeys).some(key => !existingColumnKeys.has(key))) return reject('missing-target-column');
+        const sourceKeys = new Set(columnKeys);
         const matchedIds = new Set();
         const mountedLimits = new Map();
         const mountedIdsByColumn = new Map();
@@ -29934,9 +30042,13 @@ return true;
                 const id = String(card.getAttribute('data-id') || '').trim();
                 const task = docIds.size ? globalThis.__tmTaskBoundary?.getTask?.(id) : null;
                 const inDocumentScope = docIds.size > 0 && (!task || docIds.has(String(task.root_id || task.docId || '').trim()));
-                reuseCards.set(id, { node: card, columnKey: currentKeys[index],
-                    sub: card.classList.contains('tm-kanban-card--sub'),
-                    count: 1 + Array.from(card.querySelectorAll('.tm-kanban-card[data-id]')).filter((node) => !node.hidden && !node.closest('[data-tm-kanban-subtasks-list][hidden]')).length });
+                const nested = card.querySelectorAll('.tm-kanban-card[data-id]');
+                // Reusing an entire branch would hide a reorder of its children.
+                if (!nested.length || !(options.previousColumns || columnKeys.has(currentKeys[index]))) {
+                    reuseCards.set(id, { node: card, columnKey: currentKeys[index],
+                        sub: card.classList.contains('tm-kanban-card--sub'),
+                        count: 1 + Array.from(nested).filter((node) => !node.hidden && !node.closest('[data-tm-kanban-subtasks-list][hidden]')).length });
+                }
                 if (!ids.has(id) && !inDocumentScope) return;
                 if (inDocumentScope) dirtyIds.add(id);
                 sourceKeys.add(currentKeys[index]);
@@ -29949,10 +30061,13 @@ return true;
             });
         });
         dirtyIds.forEach((id) => reuseCards.delete(id));
+        const checkedPreview = options.reason === 'board-snapshot-refresh' && !options.__tmQueuedCommit
+            && (mode === 'comboBoard' || !!options.previousColumns?.size);
         const columnPatch = {
-            taskIds: ids, docIds, columnKeys: sourceKeys, mountedLimits, mountedIdsByColumn,
-            reuseCards, reuseEnabled: true,
-            existingColumnKeys: new Set(currentKeys), handled: false,
+            taskIds: ids, docIds, columnKeys: sourceKeys, mountedLimits, mountedIdsByColumn, checkedPreview,
+            reuseCards, reuseEnabled: true, previousColumns: options.previousColumns,
+            preserveWindow: options.preserveWindow === true,
+            existingColumnKeys, handled: false,
         };
         let refreshJob = null;
         let staged = null;
@@ -29962,41 +30077,52 @@ return true;
                 refreshJob.initialColumnLimits = new Map(mountedLimits);
             }
             const html = state.renderKanbanBodyHtml({ columnPatch });
+            columnPatch.previousColumns = null;
             // Progressive continuations render fresh cards, never placeholders.
             columnPatch.reuseEnabled = false;
-            if (!columnPatch.handled) return false;
+            if (!columnPatch.handled) return reject('patch-renderer-unhandled');
             // A changed column layout needs the regular renderer and navigation.
             if (currentKeys.length !== columnPatch.resultColumnKeys.length
                 || currentKeys.some((key, index) => key !== columnPatch.resultColumnKeys[index])) {
-                return false;
+                return reject('column-layout-changed');
             }
             const missingTaskIds = Array.from(ids).filter((id) => !matchedIds.has(id) && !columnPatch.matchedTaskIds.has(id)
                 && globalThis.__tmRuntimeState?.isPendingDeletedTaskId?.(id) !== true);
             // Completion-hidden tasks need no DOM placement. Keep fallback for
             // unknown IDs and unresolved visible/created tasks, which can still
             // require new columns or a structural reconciliation.
+            // Only a same-preview comparison checked both old and new membership,
+            // including deferred lanes, descendants and hidden progress contributors.
+            const checkedProjection = checkedPreview && missingTaskIds.length
+                ? new Set((state.filteredTasks || []).map(task => task.id)) : null;
             const unknownTaskIds = missingTaskIds.filter((id) => {
                 const task = globalThis.__tmTaskBoundary?.getTask?.(id);
+                if (checkedProjection && task && state.flatTasks?.[id] && !checkedProjection.has(id)) {
+                    return false;
+                }
                 return !task || globalThis.__tmTaskProjectionEngine?.isKanbanTaskVisibleByCompletion?.(task, state.showCompletedTasks) !== false;
             });
-            if (unknownTaskIds.length) return false;
+            if (unknownTaskIds.length) return reject('unmatched-tasks');
             staged = __tmBuildElementFromHtml(`<div>${html}</div>`);
-        } catch (e) { return false; }
-        if (!(staged instanceof HTMLElement)) return false;
+        } catch (e) { return reject('patch-render-error'); }
+        if (!(staged instanceof HTMLElement)) return reject('patch-html-invalid');
         const replacements = Array.from(staged.children).map((next) => ({
             next, current: columns[currentKeys.indexOf(next.getAttribute('data-col-key'))],
         }));
-        if (!replacements.length && ((docIds.size && !ids.size) || (!matchedIds.size && !columnPatch.matchedTaskIds.size))) {
+        if (!replacements.length && !columnKeys.size && ((docIds.size && !ids.size) || (!matchedIds.size && !columnPatch.matchedTaskIds.size))) {
             try { __tmScheduleProgressiveViewRender(mode, refreshJob); } catch (e) {}
             return true;
         }
         if (!replacements.length || replacements.some(({ current, next }) => !current || !next.matches('.tm-kanban-col'))) {
-            return false;
+            return reject('patch-target-invalid');
+        }
+        if (Array.from(columnKeys).some(key => !replacements.some(({ next }) => next.dataset.colKey === key))) {
+            return reject('missing-rendered-column');
         }
         const reuseIds = Array.from(staged.querySelectorAll('[data-tm-kanban-reuse]'))
             .map((node) => node.getAttribute('data-tm-kanban-reuse'));
-        if (new Set(reuseIds).size !== reuseIds.length) return false;
-        if (reuseIds.some((id) => !reuseCards.get(id)?.node?.isConnected)) return false;
+        if (new Set(reuseIds).size !== reuseIds.length) return reject('duplicate-card-reuse');
+        if (reuseIds.some((id) => !reuseCards.get(id)?.node?.isConnected)) return reject('card-reuse-detached');
         const bodyLeft = body.scrollLeft;
         let changed = 0;
         replacements.forEach(({ current, next }) => {
@@ -30259,20 +30385,18 @@ return true;
             return false;
         }
         try { __tmBindKanbanPan(modal); } catch (e) {}
-        try { __tmScheduleKanbanBottomNavAvoidance(modal); } catch (e) {}
         try { __tmRefreshKanbanDetailInPlace(modal, { scrollSnapshot: detailScrollSnapshot, source: 'kanban-rerender-in-place' }); } catch (e) {}
         try { __tmApplyReminderTaskNameMarks(modal); } catch (e) {}
         try { __tmScheduleReminderTaskNameMarksRefresh(modal); } catch (e) {}
-        try { __tmApplyTodayScheduledTaskNameMarks(modal, { rootEl: nextBody, preserveRenderedTitleStyle: true }); } catch (e) {}
-        try { __tmScheduleTodayScheduledTaskNameMarksRefresh(modal, false, nextBody, { alreadyApplied: true }); } catch (e) {}
+        try { __tmMarkFreshTaskTitles(modal, nextBody); } catch (e) {}
         try { __tmSyncKanbanHeadingModeSegmentedUi(modal); } catch (e) {}
         __tmBindFloatingTooltipsAfterLocalRerender(modal);
         const restore = () => {
             try {
                 const nextBodyEl = modal.querySelector('.tm-body.tm-body--kanban');
-                if (nextBodyEl === nextBody && !(loadingBoardKey && __tmRestoreLoadingBoardTab(nextBody, loadingBoardKey))) {
-                    nextBodyEl.scrollLeft = bodyLeft;
-                }
+                if (nextBodyEl !== nextBody) return;
+                if (bodyLeft) __tmSyncKanbanSnapMetrics(nextBody);
+                if (!(loadingBoardKey && __tmRestoreLoadingBoardTab(nextBody, loadingBoardKey))) nextBodyEl.scrollLeft = bodyLeft;
             } catch (e) {}
             try {
                 modal.querySelectorAll('.tm-kanban-col').forEach((col) => {

@@ -142,8 +142,7 @@ assert.equal(
     '75min',
     'minute display format must convert the selected Tomato hour attribute without reading the minute attribute',
 );
-assert.match(source, /refreshedSourceIds[\s\S]*recurringSourceTaskId[\s\S]*merged\.delete/, 'refreshing a recurring source task must replace stale virtual instances in the summary cache');
-assert.match(source, /const previousById = new Map\(\);[\s\S]*previousById\.get\(id\)/, 'summary refresh must preserve previously resolved display metadata without retaining stale recurring instances');
+assert.match(source, /Object.assign\(ctx, scope, \{ readToken, summaryTasks: tasks,.*summaryH2ResolvedIds: new Set/, 'a new summary snapshot replaces old tasks, repeat instances and heading metadata atomically');
 assert.match(source, /class="tm-summary-toolbar"/, 'summary filters must expose a scoped toolbar for plugin appearance');
 assert.match(source, /const isMobileSummary = __tmIsRuntimeMobileClient\(\)/, 'desktop Dock mobile controls must not force a full-screen summary');
 assert.match(source, /tm-summary-modal\$\{isMobileSummary \? ' tm-modal--mobile' : ''\}/, 'mobile summaries must opt into the shared full-screen modal state');
@@ -158,13 +157,18 @@ assert.doesNotMatch(source, /type="date"/, 'all summary date ranges must use the
 assert.match(source, /window\.tmOpenTaskTimeHub\('', anchor, \{[\s\S]*draft: true, groupRange: true/, 'date filtering must never save task changes');
 assert.doesNotMatch(filters, /_report/, 'reports should not duplicate the time presets');
 
-const bulkLoader = segment('async function __tmSummaryLoadTasksByDocs', 'async function __tmSummaryLoadTasksByDocFallback');
-const fallbackLoader = segment('async function __tmSummaryLoadTasksByDocFallback', 'async function __tmSummaryEnsureH2Contexts');
+const bulkLoader = segment('async function __tmSummaryLoadTasksByDocs', 'async function __tmReadCompleteTaskRows');
+const fallbackLoader = segment('async function __tmReadCompleteTaskRows', 'async function __tmSummaryEnsureH2Contexts');
 assert.doesNotMatch(`${bulkLoader}\n${fallbackLoader}`, /fetchH2Contexts/, 'opening the summary must not load heading context eagerly');
 assert.match(source, /function __tmSummaryEnsureH2Contexts[\s\S]*groupBy[\s\S]*!== 'h2'[\s\S]*API\.fetchH2Contexts/, 'heading context must load only when grouping by heading');
-assert.match(source, /ctx\.summaryH2ResolvedIds\.has\(id\)[\s\S]*t\.h2 =/, 'filtered task reloads must preserve already-resolved heading context');
-assert.equal((source.match(/__tmExpandSourceEntryDocIds\(/g) || []).length, 1, 'summary opening must expand each configured document scope in one shared pass');
-assert.match(source, /Promise\.all\(groups\.map[\s\S]*Promise\.all\(entries\.map/, 'independent summary document scopes must expand concurrently');
+assert.match(source, /!refresh && ctx\.readToken && __tmIsTaskReadTokenCurrent\(ctx\.readToken\)\) return false/, 'filtering the same version must reuse task rows and heading metadata');
+const groupScope = segment('async function __tmSummaryBuildGroupScope', 'function __tmSummaryStatusName');
+assert.doesNotMatch(groupScope, /state\.(flatTasks|taskTree)|__tmExpandSourceEntryDocIds/, 'summary membership must not depend on the view or duplicate source expansion');
+assert.match(groupScope, /__tmResolveCompleteTaskGroupScopes\(groups, false\)/, 'the global summary must expand document sources, not the parents of referenced blocks');
+const loader = fs.readFileSync(path.join(root, 'src/task-horizon/main/task-runtime/53c-document-loader-runtime.js'), 'utf8');
+assert.match(loader, /function __tmResolveCompleteTaskGroupScopes[\s\S]*Promise\.all\(groups[\s\S]*__tmResolveCompleteTaskDocIds\(gid, false, includeOtherBlocks\)/, 'each named group must use the shared complete resolver concurrently');
+assert.match(loader, /function __tmResolveCompleteTaskDocIds[\s\S]*__tmResolveDocGroupFreshIds\(__tmBuildDocGroupLoaderContext\(\{\s*groupId, includeQuickAddDoc, completeScope: true/, 'shared reads must bypass view limits and stale scope caches');
+assert.match(loader, /function __tmResolveDocGroupFreshIds[\s\S]*Promise\.all\([\s\S]*__tmExpandSourceEntryDocIds\(entry,/, 'sources must still expand concurrently');
 assert.match(source, /const __TM_SUMMARY_FILTER_STORAGE_KEY = 'tm_summary_filter'/, 'summary filters must use a dedicated Task Horizon local storage key');
 assert.match(source, /function __tmSummaryLoadSavedFilter[\s\S]*Storage\.get\(__TM_SUMMARY_FILTER_STORAGE_KEY/, 'opening the summary must load the previous filter');
 assert.match(source, /function __tmSummarySaveFilter[\s\S]*Storage\.set\(__TM_SUMMARY_FILTER_STORAGE_KEY/, 'summary filter changes must persist locally');

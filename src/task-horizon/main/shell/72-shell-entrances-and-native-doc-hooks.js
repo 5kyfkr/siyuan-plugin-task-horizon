@@ -1906,15 +1906,15 @@
         }
         let changed = false;
         targets.forEach((target) => {
-            const before = priorityKeys.map((key) => String(target.getAttribute(key) ?? '')).join('\n');
             priorityKeys.forEach((key) => {
-                try { target.removeAttribute(key); } catch (e) {}
+                const next = key === writeKey && value ? value : null;
+                if (target.getAttribute(key) === next) return;
+                try {
+                    if (next === null) target.removeAttribute(key);
+                    else target.setAttribute(key, next);
+                    changed = true;
+                } catch (e) {}
             });
-            if (value) {
-                try { target.setAttribute(writeKey, value); } catch (e) {}
-            }
-            const after = priorityKeys.map((key) => String(target.getAttribute(key) ?? '')).join('\n');
-            if (before !== after) changed = true;
         });
         return changed;
     }

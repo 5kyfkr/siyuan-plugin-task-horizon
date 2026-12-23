@@ -29,7 +29,9 @@ function createHarness(options = {}) {
         classList: { contains: () => false },
         querySelector: () => columnBody,
     });
-    const modal = Object.assign(new FakeElement(), { querySelector: () => body });
+    const modal = Object.assign(new FakeElement(), {
+        querySelector: selector => selector === '[data-tm-board-loading]' ? null : body,
+    });
     const context = vm.createContext({
         console, Map, Set, Symbol,
         Element: FakeElement, HTMLElement: FakeElement,

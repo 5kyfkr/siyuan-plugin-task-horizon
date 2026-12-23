@@ -43,12 +43,12 @@ function segment(source, startText, endText) {
 
 const snapshotFirstPaint = segment(
     loaderRuntime,
-    'if (preferFastFirstPaint && !skipSnapshotFirstPaint && !skipRender',
+    'if (allowVerifiedFirstPaint && preferFastFirstPaint && !skipSnapshotFirstPaint && !skipRender',
     'const canUseTaskIndex =',
 );
 const restoreIndex = snapshotFirstPaint.indexOf('restoreViewState?.(');
 const projectionIndex = snapshotFirstPaint.indexOf("__tmRecomputeTaskProjection({ reason: 'document-loader' })");
-const renderIndex = snapshotFirstPaint.indexOf('renderLoadedState()');
+const renderIndex = snapshotFirstPaint.indexOf("renderLoadedState('verified-snapshot')");
 
 assert.ok(restoreIndex >= 0, 'snapshot first paint must restore the cached view metadata');
 assert.ok(projectionIndex > restoreIndex,

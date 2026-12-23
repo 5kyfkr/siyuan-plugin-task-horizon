@@ -51,62 +51,8 @@ function pluginHarness() {
     return { context, plugin, handlers, reloads, emit, settled };
 }
 
-test('recurring sync reconciliation retries when shared transition files arrive late', async () => {
-    const h = pluginHarness();
-    const delays = [];
-    const reconciled = [];
-    const contextRefreshes = [];
-    let calls = 0;
-    h.context.setTimeout = (callback, delayMs) => {
-        delays.push(delayMs);
-        callback();
-        return delays.length;
-    };
-    h.plugin.kernel = { rpc: { call: { taskHorizonReconcileRecurringTransitions: async () => {
-        calls += 1;
-        return calls === 1
-            ? { ok: true, data: { taskIDs: [] } }
-            : { ok: true, data: { taskIDs: ['task-1'] } };
-    } } } };
-    h.plugin.requestSyncedDataReload = async (...args) => { reconciled.push(args); };
-    h.context.__tomatoReminder = { taskContextChanged: async (...args) => { contextRefreshes.push(args); } };
-
-    await h.plugin.reconcileSyncedRecurringTransitions();
-
-    assert.equal(calls, 2, 'an initially empty transition read should be retried');
-    assert.deepEqual(delays, [700]);
-    assert.equal(reconciled.length, 1);
-    assert.equal(reconciled[0][0], 'sync-merge-result');
-    assert.equal(reconciled[0][1].suppressStorageWrites, true);
-    assert.equal(contextRefreshes.length, 1);
-    assert.equal(contextRefreshes[0][0], 'task-1');
-});
-
-test('plugin-storage sync rechecks a recurring journal that arrived after sync-end', async () => {
-    const h = pluginHarness();
-    h.context.setTimeout = callback => { callback(); return 1; };
-    let journalReady = false;
-    let reconcileCalls = 0;
-    let contextRefreshes = 0;
-    h.plugin.kernel = { rpc: { call: { taskHorizonReconcileRecurringTransitions: async () => {
-        reconcileCalls += 1;
-        return journalReady
-            ? { ok: true, data: { taskIDs: ['task-1'] } }
-            : { ok: true, data: { taskIDs: [] } };
-    } } } };
-    h.plugin.requestSyncedDataReload = async () => true;
-    h.context.__tomatoReminder = { taskContextChanged: async () => { contextRefreshes += 1; } };
-
-    h.emit('sync-end');
-    await h.plugin._recurringSyncFlight;
-    assert.equal(reconcileCalls, 3, 'sync-end performs the bounded delayed reads');
-    journalReady = true;
-
-    await h.plugin.onDataChanged('sync');
-    await h.plugin._recurringSyncFlight;
-
-    assert.equal(reconcileCalls, 4, 'the plugin-storage change causes a fresh read after its payload arrives');
-    assert.equal(contextRefreshes, 1);
+test('sync hooks do not run recurring transition reconciliation', () => {
+    assert.doesNotMatch(index, /reconcileSyncedRecurringTransitions|taskHorizonReconcileRecurringTransitions|_recurringSyncFlight/);
 });
 
 test('foreground sync with no incoming changes never loads documents', async () => {
@@ -115,6 +61,70 @@ test('foreground sync with no incoming changes never loads documents', async () 
     h.emit('sync-end');
     await h.settled();
     assert.equal(h.reloads.length, 0);
+});
+
+test('sync retries only failed reminder deletions, without replaying task edits or reloading documents', async () => {
+    const { createHarness, IDS } = require('./kernel-contract.test.js');
+    const options = { failReminderMarker: true, setTimeout: () => 1 };
+    const host = createHarness(options);
+    await host.start();
+    await host.startMaintenance();
+    const taskID = IDS.firstTask;
+    const attr = 'custom-tomato-reminder';
+    host.blocks.get(taskID).box = 'box';
+    host.attrs.set(taskID, { ...host.attrs.get(taskID), [attr]: JSON.stringify({ reminderGeneration: 'old' }) });
+    const cleared = await host.call('taskHorizonConfigureTaskReminder', { action: 'apply', operation: 'clear', taskID });
+    assert.equal(cleared.ok, true);
+    const outbox = `reminder-deletion-outbox-v1/${taskID}--old.json`;
+    const { at } = JSON.parse(host.storage.get(outbox));
+    assert.ok(Number.isFinite(at));
+    const storageKeys = [...host.storage.keys()];
+    const replacement = JSON.stringify({ reminderGeneration: 'replacement' });
+    host.attrs.set(taskID, { ...host.attrs.get(taskID), [attr]: replacement });
+    const h = pluginHarness();
+    const retries = [];
+    const taskHorizonRetryReminderDeletions = (...args) => {
+        const retry = host.call('taskHorizonRetryReminderDeletions', ...args);
+        retries.push(retry);
+        return retry;
+    };
+    h.plugin.kernel = { rpc: { call: { taskHorizonRetryReminderDeletions } } };
+    const uploads = () => host.apiCalls.filter(c => c.pathname === '/api/file/putFile');
+    const before = host.apiCalls.length;
+    options.failReminderMarker = false;
+    h.emit('sync-start');
+    h.emit('sync-fail');
+    assert.equal(retries.length, 0);
+    h.emit('sync-end');
+    h.emit('sync-end');
+    await Promise.all(retries);
+    assert.deepEqual(JSON.parse(host.storage.get(outbox)), {}, 'retry must finish without a restart');
+    assert.equal(uploads().length, 2, 'one failure and one successful delivery');
+    assert.ok(uploads()[1].body.path.endsWith(`/${taskID}--old.json`));
+    assert.deepEqual(JSON.parse(uploads()[1].body.text), { deleted: true, at });
+    assert.deepEqual([...host.storage.keys()], storageKeys);
+    assert.deepEqual(host.apiCalls.slice(before).map(c => c.pathname), ['/api/file/putFile']);
+    assert.equal(h.reloads.length, 0);
+
+    const incoming = `reminder-deletion-outbox-v1/${taskID}--incoming.json`;
+    const late = `reminder-deletion-outbox-v1/${taskID}--late.json`;
+    host.storage.set(incoming, JSON.stringify({ at }));
+    const firstSync = h.plugin.onDataChanged('sync');
+    host.storage.set(late, JSON.stringify({ at })); // arrived after the first directory listing
+    await Promise.all([firstSync, h.plugin.onDataChanged('sync')]);
+    await Promise.all(retries);
+    assert.deepEqual(JSON.parse(host.storage.get(incoming)), {}, 'newly synced outbox entries are retried too');
+    assert.deepEqual(JSON.parse(host.storage.get(late)), {}, 'a sync during a retry must not strand a newer deletion');
+    const keys = host.storage.keys.bind(host.storage);
+    let scans = 0;
+    host.storage.keys = () => { scans++; return keys(); };
+    h.emit('sync-end');
+    await Promise.all(retries);
+    assert.equal(scans, 0, 'an idle sync must not rescan the cleared outbox');
+    assert.equal(uploads().length, 4, 'successful deliveries must not be replayed');
+    assert.equal(host.attrs.get(taskID)[attr], replacement, 'an obsolete deletion must not clear a new reminder');
+    assert.equal(h.reloads.length, 1);
+    assert.equal(h.reloads[0].suppressStorageWrites, true);
 });
 
 test('actual document sync reloads once with startup auto-open disabled', async () => {

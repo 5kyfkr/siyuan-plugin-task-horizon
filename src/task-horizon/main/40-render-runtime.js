@@ -19,7 +19,7 @@
         }
     }
 
-    function render() {
+    function render(options) {
         if (state.__tmRenderInFlight === true) {
             state.__tmRenderQueued = true;
             return;
@@ -49,6 +49,181 @@
 
     function __tmRenderCalendarRightSideDockToggleIcon() {
         return '<svg class="tm-calendar-right-side-dock-toggle__icon" viewBox="0 0 256 256" width="16" height="16" aria-hidden="true" style="display:block;fill:currentColor;flex:0 0 auto;"><g transform="translate(256 0) scale(-1 1)"><path fill="currentColor" stroke="none" d="M216,36H40A20,20,0,0,0,20,56V200a20,20,0,0,0,20,20H216a20,20,0,0,0,20-20V56A20,20,0,0,0,216,36ZM44,104H72v20H44ZM72,60V80H44V60ZM44,148H72v48H44Zm168,48H96V60H212Z"></path></g></svg>';
+    }
+
+    function __tmRenderDocQuickSelect(docGroupMenuOptions, showAdaptiveTabDocGroupQuickSelect = false) {
+        return __tmRenderTopbarSelect({
+            id: 'tmTopbarDocQuickSelect',
+            label: __tmT("kernel.documents"),
+            options: docGroupMenuOptions,
+            className: `tm-topbar-doc-quick-select${showAdaptiveTabDocGroupQuickSelect ? ' tm-topbar-doc-quick-select--tab-adaptive' : ''}`,
+            tooltip: __tmT("task.switchDocumentGroup")
+        });
+    }
+
+    function __tmRenderRuleAndGroupSelectors(ruleMenuOptions, groupModeMenuOptions) {
+        const currentRule = state.currentRule && state.filterRules.find(rule => rule.id === state.currentRule);
+        const filteredCount = __tmGetFilteredTaskDerivedState().rootTasks.length;
+        return `
+            <div class="tm-rule-selector">
+                <span class="tm-rule-label bc-field__label">${__tmT("task.rules2")}</span>
+                ${__tmRenderTopbarSelect({ id: 'tmTopbarRuleSelect', label: __tmT("task.rules"), options: ruleMenuOptions })}
+            </div>
+            ${currentRule ? `<div class="tm-rule-display"><span class="tm-rule-stats">${__tmT("task.tasks2", { filteredCount: filteredCount })}</span></div>` : ''}
+            <div class="tm-rule-selector">
+                <span class="tm-rule-label bc-field__label">${__tmT("task.grouping")}</span>
+                ${__tmRenderTopbarSelect({ id: 'tmTopbarGroupModeSelect', label: __tmT("task.group"), options: groupModeMenuOptions })}
+            </div>`;
+    }
+
+    // The combo board may have loaded a different document tree while tabs were hidden.
+    // Rebuild the items from the active scope, not the scroll host and its listeners.
+    function __tmRenderDocTabItems(renderMode) {
+        const currentRule = state.currentRule && state.filterRules.find(rule => rule.id === state.currentRule);
+        const globalNewTaskDocId = String(SettingsStore.data.newTaskDocId || '').trim();
+        const currentGroupId = SettingsStore.data.currentGroupId || 'all';
+        const docsForTabs = __tmSortDocEntriesForTabs(state.taskTree || [], currentGroupId);
+        const activeDocId = String(state.activeDocId || '').trim();
+        const filteredDocIdSet = new Set((Array.isArray(state.filteredDocIdsForTabs) ? state.filteredDocIdsForTabs : []).map((id) => String(id || '').trim()).filter(Boolean));
+        const docTabsArchiveMode = state.docTabsArchiveMode === true;
+        const docTaskStateCache = new Map();
+        const docTabsFilterRule = __tmGetArchiveModeFilterRule(currentRule, docTabsArchiveMode);
+        const hasContentFilter = __tmHasActiveDocTabContentFilter(docTabsFilterRule);
+        const visibleDocs = docsForTabs
+            .filter((doc) => {
+                const docId = String(doc?.id || '').trim();
+                if (docId && activeDocId && activeDocId !== 'all' && docId === activeDocId) return true;
+                const shouldShowByTaskState = __tmDocShouldShowInDocTabs(doc, { rule: currentRule, archiveMode: docTabsArchiveMode, groupId: currentGroupId, docStateCache: docTaskStateCache });
+                if (!shouldShowByTaskState) return false;
+                if (filteredDocIdSet.size || hasContentFilter) return filteredDocIdSet.has(docId);
+                return shouldShowByTaskState;
+            })
+            .filter(doc => !globalNewTaskDocId || doc.id !== globalNewTaskDocId);
+        const docTabGroupedView = __tmBuildDocTabGroupedView(visibleDocs, {
+            currentGroupId,
+            activeDocId,
+            allDocsForTabs: docsForTabs,
+            currentRule,
+            archiveMode: docTabsArchiveMode,
+            filteredDocIdSet,
+            filterRule: docTabsFilterRule,
+            hasContentFilter,
+            docStateCache: docTaskStateCache,
+            globalNewTaskDocId,
+        });
+        const customTabGroups = Array.isArray(docTabGroupedView?.groups) ? docTabGroupedView.groups : [];
+        const docTabsToRender = Array.isArray(docTabGroupedView?.normalDocs) ? docTabGroupedView.normalDocs : visibleDocs;
+        const archivedDocCount = docsForTabs.filter((doc) => __tmDocShouldShowInDocTabs(doc, { rule: currentRule, archiveMode: true, groupId: currentGroupId, docStateCache: docTaskStateCache })).length;
+        const showOtherBlocksTab = !docTabsArchiveMode && currentGroupId !== 'all' && Array.isArray(state.otherBlocks) && state.otherBlocks.length > 0;
+
+        const docTabsArchiveButtonPosition = String(SettingsStore.data.docTabsArchiveButtonPosition || '').trim() === 'before-all' ? 'before-all' : 'after-docs';
+        const docTabsArchiveButtonHtml = `<div
+            class="tm-doc-tab tm-doc-tab--archive ${docTabsArchiveMode ? 'active' : ''}"
+            data-tm-click-action="toggle-archive"
+            data-tm-keydown-action="toggle-archive"
+            role="button"
+            tabindex="0"
+            aria-label="${docTabsArchiveMode ? __tmT("task.exitArchiveTabs") : __tmT("task.viewArchiveTabs")}"
+            aria-pressed="${docTabsArchiveMode ? 'true' : 'false'}"
+            ${__tmBuildTooltipAttrs(docTabsArchiveMode ? __tmT("task.exitArchiveTabs") : __tmT("task.viewArchiveTabs2", { value1: archivedDocCount ? ` (${archivedDocCount})` : '' }), { side: 'bottom', ariaLabel: false })}>
+            ${__tmRenderLucideIcon('archive', '', { size: 14 })}
+        </div>`;
+        const shellTarget = state.modal;
+        // Tab tint and tooltip are secondary to the board. Compute them from
+        // the current tree after first paint, never reuse a previous tab's score.
+        const deferTabMetrics = __tmPreferLiveBoardFilter(renderMode);
+        const tabDecoration = (docId, expectedTip, expectedPid) => {
+            const expected = expectedTip ? __tmT("task.expectedProgress", { expectedTip }) : '';
+            const compute = () => {
+                const metrics = globalThis.__tmGetProcrastinationMetricsForDoc?.(docId);
+                const style = globalThis.__tmBuildDocProcrastinationStyle?.(metrics) || '';
+                const tip = [expected, globalThis.__tmFormatProcrastinationTip?.(metrics)].filter(Boolean).join('\n');
+                return { style, tip };
+            };
+            if (!deferTabMetrics) return compute();
+            __tmScheduleIdleTask(() => {
+                if (state.modal !== shellTarget || !shellTarget.isConnected) return;
+                const tab = document.getElementById(expectedPid)?.closest('.tm-doc-tab');
+                if (!tab || !shellTarget.contains(tab) || tab.dataset.tmDocId !== docId) return;
+                const { style, tip } = compute();
+                if (style) tab.style.cssText += ';' + style;
+                __tmApplyTooltipAttrsToElement(tab, tip, { side: 'bottom', ariaLabel: false });
+            }, 500);
+            return { style: '', tip: expected };
+        };
+        return `
+            ${docTabsArchiveButtonPosition === 'before-all' ? docTabsArchiveButtonHtml : ''}
+            <div class="tm-doc-tab tm-doc-tab--all ${state.activeDocId === 'all' ? 'active' : ''}" data-tm-click-action="all-docs" data-tm-contextmenu-action="all-docs">${docTabsArchiveMode ? __tmT("task.allArchived") : __tmT("calendar.all")}</div>
+            ${(() => {
+                const id = String(SettingsStore.data.newTaskDocId || '').trim();
+                if (__tmIsDocExcludedInGroup(id, currentGroupId)) return '';
+                if (!id || id === '__dailyNote__') return '';
+                if (docTabsArchiveMode) return '';
+                const docName = __tmGetDocDisplayName(id, __tmT("kernel.untitledDocument"));
+                const isActive = state.activeDocId === id;
+                const c = __tmGetDocColorHex(id, __tmIsDarkMode());
+                const expectedMeta = __tmGetCachedDocExpectedMeta(id);
+                const expectedPercent = __tmComputeDocExpectedProgressPercent(expectedMeta);
+                const expectedTip = __tmFormatDocExpectedProgressTip(expectedMeta);
+                const expectedPid = `tm-doc-expected-special-${id}`;
+                const { style: procrastinationStyle, tip } = tabDecoration(id, expectedTip, expectedPid);
+                setTimeout(() => __tmUpdateDocTabProgress(id, '', expectedPid), 0);
+                return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(id)}" style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}" data-tm-contextmenu-action="document" ondragenter="tmDocTabDragEnter(event)" ondragleave="tmDocTabDragLeave(event)" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '${id}')" data-tm-click-action="document"${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}><div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div><div class="tm-doc-tab-text">${__tmRenderDocIcon(id, { fallbackText: '📥', size: 14 })}<span>${esc(docName)}</span></div></div>`;
+            })()}
+            ${showOtherBlocksTab ? (() => {
+                const isActive = __tmIsOtherBlockTabId(state.activeDocId);
+                const c = __tmGetDocColorHex(__TM_OTHER_BLOCK_TAB_ID, __tmIsDarkMode());
+                return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(__TM_OTHER_BLOCK_TAB_ID)}" style="--tm-doc-color:${esc(c)}" data-tm-click-action="document" data-tm-contextmenu-action="document">🧩 ${esc(__TM_OTHER_BLOCK_TAB_NAME)}</div>`;
+            })() : ''}
+            ${customTabGroups.map((entry) => {
+                const group = entry?.group || {};
+                const groupId = String(entry?.id || group.id || '').trim();
+                if (!groupId) return '';
+                const isActive = !!entry?.active;
+                const groupNameText = String(entry?.name || group.name || '').trim() || __tmT("task.untitledTabGroup");
+                const label = groupNameText;
+                const c = typeof __tmGetDocTabCustomGroupColor === 'function'
+                    ? __tmGetDocTabCustomGroupColor(group)
+                    : 'var(--tm-primary-color)';
+                return `<div class="tm-doc-tab tm-doc-tab--custom-group ${isActive ? 'active' : ''}"
+                    data-tm-doc-tab-group-id="${esc(groupId)}"
+                    style="--tm-doc-color:${esc(c)};--tm-doc-tab-group-color:${esc(c)}"
+                    data-tm-click-action="document-tab-group"
+                    data-tm-contextmenu-action="document-tab-group">
+                    <div class="tm-doc-tab-text"><span class="tm-doc-tab-label">${esc(label)}</span><button type="button" class="tm-doc-tab-group-caret" data-tm-click-action="document-tab-group-menu" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.expandtabGroups")}" aria-expanded="false">${__tmRenderLucideIcon('caret-right', '', { size: 12 })}</button></div>
+                </div>`;
+            }).join('')}
+            ${docTabsToRender.map(doc => {
+                const isActive = state.activeDocId === doc.id;
+                const c = __tmGetDocColorHex(doc.id, __tmIsDarkMode());
+                const pid = `tm-doc-prog-${doc.id}`;
+                const expectedPid = `tm-doc-expected-${doc.id}`;
+                const docName = __tmGetDocDisplayName(doc, doc.name || __tmT("kernel.untitledDocument"));
+                const expectedMeta = __tmGetCachedDocExpectedMeta(doc.id);
+                const expectedPercent = __tmComputeDocExpectedProgressPercent(expectedMeta);
+                const expectedTip = __tmFormatDocExpectedProgressTip(expectedMeta);
+                const { style: procrastinationStyle, tip } = tabDecoration(doc.id, expectedTip, expectedPid);
+                // 预设宽度（如果缓存有值，直接渲染，减少闪烁）
+                const cachedPercent = __tmDocProgressCache?.get(doc.id) || 0;
+                // 调度异步更新
+                setTimeout(() => __tmUpdateDocTabProgress(doc.id, pid, expectedPid), 0);
+                const iconHtml = __tmRenderDocIcon(doc, { size: 14 });
+                return `<div class="tm-doc-tab ${isActive ? 'active' : ''}"
+                    data-tm-doc-id="${esc(doc.id)}"
+                    style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}"
+                    data-tm-contextmenu-action="document"
+                    ondragenter="tmDocTabDragEnter(event)"
+                    ondragleave="tmDocTabDragLeave(event)"
+                    ondragover="tmDocTabDragOver(event)"
+                    ondrop="tmDocTabDrop(event, '${doc.id}')"
+                    data-tm-click-action="document"
+                    ${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}>
+                    <div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div>
+                    <div class="tm-doc-tab-bg" id="${pid}" style="width:${cachedPercent}%"></div>
+                    <div class="tm-doc-tab-text">${iconHtml}<span>${esc(docName)}</span></div>
+                </div>`;
+            }).join('')}
+            ${docTabsArchiveButtonPosition === 'after-docs' ? docTabsArchiveButtonHtml : ''}`;
     }
 
     function __tmRenderNow(renderCleanup = {}) {
@@ -163,6 +338,7 @@
             const status = String(colEl.getAttribute('data-status') || '').trim();
             if (status) return `status:${status}`;
             const kind = String(colEl.getAttribute('data-kind') || '').trim();
+            if (kind === 'heading-name') return colEl.getAttribute('data-col-key') || '';
             const time = String(colEl.getAttribute('data-time') || '').trim();
             if (kind === 'time' || time) return `time:${time || kind}`;
             const quadrant = String(colEl.getAttribute('data-quadrant') || '').trim();
@@ -391,53 +567,14 @@
 
         const { totalTasks, doneTasks, queryTime } = state.stats;
         const todoTasks = totalTasks - doneTasks;
-        const filteredCount = __tmGetFilteredTaskDerivedState().rootTasks.length;
-
-        const currentRule = state.currentRule ?
-            state.filterRules.find(r => r.id === state.currentRule) : null;
-
-        const globalNewTaskDocId = String(SettingsStore.data.newTaskDocId || '').trim();
         const currentGroupId = SettingsStore.data.currentGroupId || 'all';
-        const docsForTabs = __tmSortDocEntriesForTabs(state.taskTree || [], currentGroupId);
-        const activeDocId = String(state.activeDocId || '').trim();
-        const filteredDocIdSet = new Set((Array.isArray(state.filteredDocIdsForTabs) ? state.filteredDocIdsForTabs : []).map((id) => String(id || '').trim()).filter(Boolean));
         const docTabsArchiveMode = state.docTabsArchiveMode === true;
-        const docTaskStateCache = new Map();
-        const docTabsFilterRule = __tmGetArchiveModeFilterRule(currentRule, docTabsArchiveMode);
-        const hasContentFilter = __tmHasActiveDocTabContentFilter(docTabsFilterRule);
-        const visibleDocs = docsForTabs
-            .filter((doc) => {
-                const docId = String(doc?.id || '').trim();
-                if (docId && activeDocId && activeDocId !== 'all' && docId === activeDocId) return true;
-                const shouldShowByTaskState = __tmDocShouldShowInDocTabs(doc, { rule: currentRule, archiveMode: docTabsArchiveMode, groupId: currentGroupId, docStateCache: docTaskStateCache });
-                if (!shouldShowByTaskState) return false;
-                if (filteredDocIdSet.size || hasContentFilter) return filteredDocIdSet.has(docId);
-                return shouldShowByTaskState;
-            })
-            .filter(doc => !globalNewTaskDocId || doc.id !== globalNewTaskDocId);
-        const docTabGroupedView = __tmBuildDocTabGroupedView(visibleDocs, {
-            currentGroupId,
-            activeDocId,
-            allDocsForTabs: docsForTabs,
-            currentRule,
-            archiveMode: docTabsArchiveMode,
-            filteredDocIdSet,
-            filterRule: docTabsFilterRule,
-            hasContentFilter,
-            docStateCache: docTaskStateCache,
-            globalNewTaskDocId,
-        });
-        const customTabGroups = Array.isArray(docTabGroupedView?.groups) ? docTabGroupedView.groups : [];
-        const docTabsToRender = Array.isArray(docTabGroupedView?.normalDocs) ? docTabGroupedView.normalDocs : visibleDocs;
-        const archivedDocCount = docsForTabs.filter((doc) => __tmDocShouldShowInDocTabs(doc, { rule: currentRule, archiveMode: true, groupId: currentGroupId, docStateCache: docTaskStateCache })).length;
-        const showOtherBlocksTab = !docTabsArchiveMode && currentGroupId !== 'all' && Array.isArray(state.otherBlocks) && state.otherBlocks.length > 0;
 
         // 获取文档分组信息
         const docGroups = SettingsStore.data.docGroups || [];
         const currentGroup = docGroups.find(g => g.id === currentGroupId);
         const isNotebookGroup = !!String(currentGroup?.notebookId || '').trim();
         const groupName = currentGroupId === 'all' ? __tmT("task.allDocuments") : (currentGroup ? __tmResolveDocGroupName(currentGroup) : __tmT("task.unknownGroup"));
-        const hasTaskModeOption = !!(SettingsStore.data.groupByTaskName || state.groupByTaskName);
         const hostInfo = globalThis.__tmRuntimeHost?.getInfo?.() || null;
         const isMobile = __tmIsMobileDevice();
         const isRuntimeMobile = hostInfo?.runtimeMobileClient ?? __tmIsRuntimeMobileClient();
@@ -456,7 +593,11 @@
         const comboBoardMode = __tmIsCustomBoardShellContext(renderMode);
         const docTabsHidden = __tmIsCustomBoardShellContext(renderMode)
             || (docTabsAutoHide ? state.docTabsAutoVisible !== true : !!state.docTabsHidden);
-        const isKanbanRenderMode = renderMode === 'kanban' || renderMode === 'comboBoard';
+        // Only the first empty fullscreen shell is transient. A real empty
+        // result, a view switch or a warm reopen still needs the normal board.
+        const openingKanban = (renderMode === 'kanban' || renderMode === 'comboBoard') && isRuntimeMobile && !isDockHost && !prevModalSnapshot
+            && state.__tmOpenManagerInFlight?.active === true && !__tmHasTaskDataReadyForUi();
+        const isKanbanRenderMode = !openingKanban && (renderMode === 'kanban' || renderMode === 'comboBoard');
         const taskCheckboxCircleStyleEnabled = SettingsStore.data.taskCheckboxCircleStyleEnabled === true;
         const docTabsClass = [
             docTabsHidden ? 'tm-doc-tabs--hidden' : '',
@@ -473,18 +614,6 @@
         const addDocTabsTitle = __tmT('task.addDocumentTab');
         const docTabsPinTitle = docTabsPinned ? __tmT("task.cancelpinTheTabBar") : __tmT("task.pinTheTabBar");
         const docTabsPinIcon = docTabsPinned ? 'push-pin-slash' : 'push-pin';
-        const docTabsArchiveButtonPosition = String(SettingsStore.data.docTabsArchiveButtonPosition || '').trim() === 'before-all' ? 'before-all' : 'after-docs';
-        const docTabsArchiveButtonHtml = `<div
-                            class="tm-doc-tab tm-doc-tab--archive ${docTabsArchiveMode ? 'active' : ''}"
-                            data-tm-click-action="toggle-archive"
-                            data-tm-keydown-action="toggle-archive"
-                            role="button"
-                            tabindex="0"
-                            aria-label="${docTabsArchiveMode ? __tmT("task.exitArchiveTabs") : __tmT("task.viewArchiveTabs")}"
-                            aria-pressed="${docTabsArchiveMode ? 'true' : 'false'}"
-                            ${__tmBuildTooltipAttrs(docTabsArchiveMode ? __tmT("task.exitArchiveTabs") : __tmT("task.viewArchiveTabs2", { value1: archivedDocCount ? ` (${archivedDocCount})` : '' }), { side: 'bottom', ariaLabel: false })}>
-                            ${__tmRenderLucideIcon('archive', '', { size: 14 })}
-                        </div>`;
         const isSplitPane = false; // 使用CSS容器查询处理分屏模式
         const isLandscape = !!(isMobile && (() => { try { return !!window.matchMedia?.('(orientation: landscape)')?.matches; } catch (e) { return false; } })());
         const isDesktopNarrow = !!(!isMobile && (() => { try { return !!window.matchMedia?.('(max-width: 768px)')?.matches; } catch (e) { return false; } })());
@@ -593,41 +722,7 @@
                     action: `applyFilterRule('${escSq(String(rule?.id || '').trim())}')`
                 }))
         ];
-        const quadrantBoardMode = state.viewMode === 'kanban' && __tmGetKanbanBoardMode() === 'quadrant';
-        const groupModeMenuOptions = [
-            {
-                value: 'none',
-                label: __tmT("task.noGrouping"),
-                selected: (!state.groupByDocName && !state.groupByTaskName && !state.groupByTime && (!state.quadrantEnabled || quadrantBoardMode)),
-                action: `tmSwitchGroupMode('none')`
-            },
-            {
-                value: 'doc',
-                label: __tmT("task.byDocument"),
-                selected: state.groupByDocName,
-                action: `tmSwitchGroupMode('doc')`
-            },
-            {
-                value: 'time',
-                label: __tmT("task.byTime"),
-                selected: state.groupByTime,
-                action: `tmSwitchGroupMode('time')`
-            },
-            ...(hasTaskModeOption ? [{
-                value: 'task',
-                label: __tmT("task.byTaskName"),
-                selected: state.groupByTaskName,
-                action: `tmSwitchGroupMode('task')`
-            }] : [])
-        ];
-        if (!quadrantBoardMode) {
-            groupModeMenuOptions.splice(3, 0, {
-                value: 'quadrant',
-                label: __tmT("task.quadrants"),
-                selected: state.quadrantEnabled,
-                action: `tmSwitchGroupMode('quadrant')`
-            });
-        }
+        const groupModeMenuOptions = __tmBuildGroupModeMenuOptions();
         const kanbanModeMenuOptions = __tmBuildKanbanModeMenuOptions();
         const {
             showCalendarSideDock,
@@ -673,6 +768,7 @@
             multiSelectActionDisabledAttr,
             multiSelectBarHtml,
         } = __tmBuildRenderSceneContext({
+            openingKanban,
             bodyAnimClass,
             tableAvailableWidth,
             isMobile,
@@ -804,13 +900,8 @@
                                 ${comboBoardMode ? __tmRenderCustomBoardSetTopbar() : ''}
                                 ${(useCompactTopbarBrand || comboBoardMode) ? '' : `<span class="tm-manager-title-label" data-tm-click-action="brand-title">${__tmT("common.taskManager")}</span>`}
                             </div>
-                            ${!comboBoardMode && (showInlineDocGroupQuickSelect || showAdaptiveTabDocGroupQuickSelect) ? __tmRenderTopbarSelect({
-                                id: 'tmTopbarDocQuickSelect',
-                                label: __tmT("kernel.documents"),
-                                options: docGroupMenuOptions,
-                                className: `tm-topbar-doc-quick-select${showAdaptiveTabDocGroupQuickSelect ? ' tm-topbar-doc-quick-select--tab-adaptive' : ''}`,
-                                tooltip: __tmT("task.switchDocumentGroup")
-                            }) : ''}
+                            ${!comboBoardMode && (showInlineDocGroupQuickSelect || showAdaptiveTabDocGroupQuickSelect)
+                                ? __tmRenderDocQuickSelect(docGroupMenuOptions, showAdaptiveTabDocGroupQuickSelect) : ''}
                             ${isMobile && renderMode === 'timeline' && !showTimelineFloatingToolbar ? timelineSidebarToggleButtonHtml : ''}
                             ${showDesktopNarrowTimelineTopbar ? timelineInlineToolbarGroupHtml : ''}
                         </div>
@@ -824,18 +915,7 @@
                             </div>
                             ` : ''}
 
-                            ${!comboBoardMode ? `
-                            <div class="tm-rule-selector">
-                                <span class="tm-rule-label bc-field__label">${__tmT("task.rules2")}</span>
-                                ${__tmRenderTopbarSelect({ id: 'tmTopbarRuleSelect', label: __tmT("task.rules"), options: ruleMenuOptions })}
-                            </div>
-                            ${currentRule ? `<div class="tm-rule-display"><span class="tm-rule-stats">${__tmT("task.tasks2", { filteredCount: filteredCount })}</span></div>` : ''}
-                            ` : ''}
-                            ${!comboBoardMode ? `<div class="tm-rule-selector">
-                                <span class="tm-rule-label bc-field__label">${__tmT("task.grouping")}</span>
-                                ${__tmRenderTopbarSelect({ id: 'tmTopbarGroupModeSelect', label: __tmT("task.group"), options: groupModeMenuOptions })}
-                            </div>` : ''}
-
+                            ${!comboBoardMode ? __tmRenderRuleAndGroupSelectors(ruleMenuOptions, groupModeMenuOptions) : ''}
                         </div>
 
                         <div class="tm-topbar-right">
@@ -908,96 +988,7 @@
                      ondragover="tmDocTabDragOver(event)"
                      ondrop="tmDocTabDrop(event, '')">
                     <div class="tm-doc-tabs-scroll" style="display:flex; gap:8px; flex:1; padding:4px 0;" data-tm-contextmenu-action="doc-tabs-blank" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '')">
-                        ${docTabsArchiveButtonPosition === 'before-all' ? docTabsArchiveButtonHtml : ''}
-                        <div class="tm-doc-tab tm-doc-tab--all ${state.activeDocId === 'all' ? 'active' : ''}" data-tm-click-action="all-docs" data-tm-contextmenu-action="all-docs">${docTabsArchiveMode ? __tmT("task.allArchived") : __tmT("calendar.all")}</div>
-                        ${(() => {
-                            const id = String(SettingsStore.data.newTaskDocId || '').trim();
-                            if (__tmIsDocExcludedInGroup(id, currentGroupId)) return '';
-                            if (!id || id === '__dailyNote__') return '';
-                            if (docTabsArchiveMode) return '';
-                            const docName = __tmGetDocDisplayName(id, __tmT("kernel.untitledDocument"));
-                            const isActive = state.activeDocId === id;
-                            const c = __tmGetDocColorHex(id, __tmIsDarkMode());
-                            const expectedMeta = __tmGetCachedDocExpectedMeta(id);
-                            const expectedPercent = __tmComputeDocExpectedProgressPercent(expectedMeta);
-                            const expectedTip = __tmFormatDocExpectedProgressTip(expectedMeta);
-                            const expectedPid = `tm-doc-expected-special-${id}`;
-                            const procrastinationMetrics = typeof globalThis.__tmGetProcrastinationMetricsForDoc === 'function'
-                                ? globalThis.__tmGetProcrastinationMetricsForDoc(id)
-                                : null;
-                            const procrastinationStyle = typeof globalThis.__tmBuildDocProcrastinationStyle === 'function'
-                                ? globalThis.__tmBuildDocProcrastinationStyle(procrastinationMetrics)
-                                : '';
-                            const procrastinationTip = typeof globalThis.__tmFormatProcrastinationTip === 'function'
-                                ? globalThis.__tmFormatProcrastinationTip(procrastinationMetrics)
-                                : '';
-                            const tip = [expectedTip ? __tmT("task.expectedProgress", { expectedTip: expectedTip }) : '', procrastinationTip].filter(Boolean).join('\n');
-                            setTimeout(() => __tmUpdateDocTabProgress(id, '', expectedPid), 0);
-                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(id)}" style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}" data-tm-contextmenu-action="document" ondragenter="tmDocTabDragEnter(event)" ondragleave="tmDocTabDragLeave(event)" ondragover="tmDocTabDragOver(event)" ondrop="tmDocTabDrop(event, '${id}')" data-tm-click-action="document"${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}><div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div><div class="tm-doc-tab-text">${__tmRenderDocIcon(id, { fallbackText: '📥', size: 14 })}<span>${esc(docName)}</span></div></div>`;
-                        })()}
-                        ${showOtherBlocksTab ? (() => {
-                            const isActive = __tmIsOtherBlockTabId(state.activeDocId);
-                            const c = __tmGetDocColorHex(__TM_OTHER_BLOCK_TAB_ID, __tmIsDarkMode());
-                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}" data-tm-doc-id="${esc(__TM_OTHER_BLOCK_TAB_ID)}" style="--tm-doc-color:${esc(c)}" data-tm-click-action="document" data-tm-contextmenu-action="document">🧩 ${esc(__TM_OTHER_BLOCK_TAB_NAME)}</div>`;
-                        })() : ''}
-                        ${customTabGroups.map((entry) => {
-                            const group = entry?.group || {};
-                            const groupId = String(entry?.id || group.id || '').trim();
-                            if (!groupId) return '';
-                            const isActive = !!entry?.active;
-                            const groupNameText = String(entry?.name || group.name || '').trim() || __tmT("task.untitledTabGroup");
-                            const label = groupNameText;
-                            const c = typeof __tmGetDocTabCustomGroupColor === 'function'
-                                ? __tmGetDocTabCustomGroupColor(group)
-                                : 'var(--tm-primary-color)';
-                            return `<div class="tm-doc-tab tm-doc-tab--custom-group ${isActive ? 'active' : ''}"
-                                data-tm-doc-tab-group-id="${esc(groupId)}"
-                                style="--tm-doc-color:${esc(c)};--tm-doc-tab-group-color:${esc(c)}"
-                                data-tm-click-action="document-tab-group"
-                                data-tm-contextmenu-action="document-tab-group">
-                                <div class="tm-doc-tab-text"><span class="tm-doc-tab-label">${esc(label)}</span><button type="button" class="tm-doc-tab-group-caret" data-tm-click-action="document-tab-group-menu" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.expandtabGroups")}" aria-expanded="false">${__tmRenderLucideIcon('caret-right', '', { size: 12 })}</button></div>
-                            </div>`;
-                        }).join('')}
-                        ${docTabsToRender.map(doc => {
-                            const isActive = state.activeDocId === doc.id;
-                            const c = __tmGetDocColorHex(doc.id, __tmIsDarkMode());
-                            const pid = `tm-doc-prog-${doc.id}`;
-                            const expectedPid = `tm-doc-expected-${doc.id}`;
-                            const docName = __tmGetDocDisplayName(doc, doc.name || __tmT("kernel.untitledDocument"));
-                            const expectedMeta = __tmGetCachedDocExpectedMeta(doc.id);
-                            const expectedPercent = __tmComputeDocExpectedProgressPercent(expectedMeta);
-                            const expectedTip = __tmFormatDocExpectedProgressTip(expectedMeta);
-                            const procrastinationMetrics = typeof globalThis.__tmGetProcrastinationMetricsForDoc === 'function'
-                                ? globalThis.__tmGetProcrastinationMetricsForDoc(doc.id)
-                                : null;
-                            const procrastinationStyle = typeof globalThis.__tmBuildDocProcrastinationStyle === 'function'
-                                ? globalThis.__tmBuildDocProcrastinationStyle(procrastinationMetrics)
-                                : '';
-                            const procrastinationTip = typeof globalThis.__tmFormatProcrastinationTip === 'function'
-                                ? globalThis.__tmFormatProcrastinationTip(procrastinationMetrics)
-                                : '';
-                            const tip = [expectedTip ? __tmT("task.expectedProgress", { expectedTip: expectedTip }) : '', procrastinationTip].filter(Boolean).join('\n');
-                            // 预设宽度（如果缓存有值，直接渲染，减少闪烁）
-                            const cachedPercent = __tmDocProgressCache?.get(doc.id) || 0;
-                            // 调度异步更新
-                            setTimeout(() => __tmUpdateDocTabProgress(doc.id, pid, expectedPid), 0);
-                            const iconHtml = __tmRenderDocIcon(doc, { size: 14 });
-                            return `<div class="tm-doc-tab ${isActive ? 'active' : ''}"
-                                data-tm-doc-id="${esc(doc.id)}"
-                                style="--tm-doc-color:${esc(c)};${esc(procrastinationStyle)}"
-                                data-tm-contextmenu-action="document"
-                                ondragenter="tmDocTabDragEnter(event)"
-                                ondragleave="tmDocTabDragLeave(event)"
-                                ondragover="tmDocTabDragOver(event)"
-                                ondrop="tmDocTabDrop(event, '${doc.id}')"
-                                data-tm-click-action="document"
-                                ${__tmBuildTooltipAttrs(tip, { side: 'bottom', ariaLabel: false })}>
-                                <div class="tm-doc-tab-expected${expectedPercent == null ? '' : ' is-visible'}" id="${expectedPid}" style="width:${expectedPercent || 0}%"></div>
-                                <div class="tm-doc-tab-bg" id="${pid}" style="width:${cachedPercent}%"></div>
-                                <div class="tm-doc-tab-text">${iconHtml}<span>${esc(docName)}</span></div>
-                            </div>`;
-                        }).join('')}
-                        ${docTabsArchiveButtonPosition === 'after-docs' ? docTabsArchiveButtonHtml : ''}
+                        ${__tmRenderDocTabItems(renderMode)}
                     </div>
                     ${docTabsCanMultirow ? `
                     <div class="tm-doc-tabs-actions">
@@ -2037,14 +2028,19 @@
             __tmPruneMountedManagerShells(finalMountRoot, keepMountedShell);
         } catch (e) {}
         finalMountRoot.appendChild(state.modal);
-        // Share the phase output but keep the sidebar's lastAt separate from the total.
+        if (openingKanban) {
+            // Manager actions (including close) are already bound. The loader
+            // owns the skeleton and will mount the actual board and sidebar once.
+            __tmSyncInlineLoadingOverlay(state.modal);
+            return;
+        }
         __tmShortcutSidebar.mount(state.modal, {
             scrollTop: savedShortcutScrollTop,
             widthHint: prevMountRoot === finalMountRoot ? savedShortcutWidth : 0,
         });
-        // Lane backgrounds paint synchronously and need a connected, sized
-        // board. Initial/reload renders build the shell off-document above.
-        try { if (isKanbanRenderMode) __tmBindKanbanPan(state.modal); } catch (e) {}
+        if (isKanbanRenderMode) {
+            try { __tmBindKanbanPan(state.modal); } catch (e) {}
+        }
         try { if (renderMode === 'checklist') globalThis.__tmSyncChecklistWrappedTitleClasses?.(state.modal); } catch (e) {}
         try {
             if (isKanbanRenderMode || renderMode === 'whiteboard') {
@@ -2077,7 +2073,6 @@
             state.searchBarSelectAfterRender = true;
             try { window.__tmFocusInlineSearchBar?.({ selectText: selectSearchText }); } catch (e) {}
         }
-        try { if (isKanbanRenderMode) __tmScheduleKanbanBottomNavAvoidance(state.modal); } catch (e) {}
         // A full render replaces the kanban scroll host. Resume the current progressive job
         // against the new DOM so mode/settings refreshes cannot strand deferred columns.
         try {
@@ -2202,11 +2197,12 @@
                 }
             }
         } catch (e) {}
+        const marksModal = state.modal;
         const bindDeferredTaskNameMarks = () => {
-            try { __tmApplyReminderTaskNameMarks(state.modal); } catch (e) {}
-            try { __tmScheduleReminderTaskNameMarksRefresh(state.modal); } catch (e) {}
-            try { __tmApplyTodayScheduledTaskNameMarks(state.modal); } catch (e) {}
-            try { __tmScheduleTodayScheduledTaskNameMarksRefresh(state.modal); } catch (e) {}
+            if (state.modal !== marksModal || marksModal?.getAttribute('data-tm-render-mode') !== currentRenderMode) return;
+            try { __tmApplyReminderTaskNameMarks(marksModal); } catch (e) {}
+            try { __tmScheduleReminderTaskNameMarksRefresh(marksModal); } catch (e) {}
+            try { __tmMarkFreshTaskTitles(marksModal); } catch (e) {}
         };
         if (!deferSnapshotLayoutWork(bindDeferredTaskNameMarks, 220)) {
             bindDeferredTaskNameMarks();
@@ -2490,8 +2486,8 @@
                     const isKanbanSnapHost = !!(kbBody instanceof HTMLElement && __tmIsKanbanColumnSnapMode(kbBody));
                     const applyHorizontal = (options = {}) => {
                         try {
-                            if (kbBody) {
-                                __tmSyncKanbanSnapMetrics(kbBody, { force: true });
+                            if (kbBody && (loadingBoardKey || kanbanLeft || !isKanbanSnapHost)) {
+                                __tmSyncKanbanSnapMetrics(kbBody);
                                 if (loadingBoardKey && __tmRestoreLoadingBoardTab(kbBody, loadingBoardKey)) return;
                                 kbBody.scrollLeft = kanbanLeft;
                                 if (options.snap !== false) {
@@ -3079,6 +3075,7 @@
         const status = String(colEl.getAttribute('data-status') || '').trim();
         if (status) return `status:${status}`;
         const kind = String(colEl.getAttribute('data-kind') || '').trim();
+        if (kind === 'heading-name') return colEl.getAttribute('data-col-key') || '';
         const time = String(colEl.getAttribute('data-time') || '').trim();
         if (kind === 'time' || time) return `time:${time || kind}`;
         const quadrant = String(colEl.getAttribute('data-quadrant') || '').trim();
@@ -4679,7 +4676,7 @@
         return true;
     }
 
-    function __tmScheduleKanbanBoardNavInitialSync(bodyEl) {
+    function __tmScheduleKanbanBoardNavInitialSync(bodyEl, retry = true) {
         if (!(bodyEl instanceof HTMLElement)) return false;
         if (!__tmIsKanbanColumnSnapMode(bodyEl)) return false;
         const sync = (options = {}) => {
@@ -4691,6 +4688,7 @@
             try { __tmSyncKanbanBoardNav(bodyEl, { force: true }); } catch (e) {}
         };
         sync({ immediate: true });
+        if (!retry) return true;
         try { requestAnimationFrame(() => requestAnimationFrame(sync)); } catch (e) {}
         try { setTimeout(sync, 80); } catch (e) {}
         try { setTimeout(sync, 220); } catch (e) {}
@@ -6345,12 +6343,28 @@
         const modal = modalEl instanceof Element ? modalEl : state.modal;
         if (!modal) return;
         const bodyEl = modal.querySelector('.tm-body.tm-body--kanban');
-        __tmBindKanbanLaneAppearance(bodyEl);
         if (!bodyEl) return;
+        const headersOnly = bodyEl.hasAttribute('data-tm-board-loading');
+        const deferLayout = !headersOnly && modal.classList.contains('tm-modal--mobile')
+            && !modal.classList.contains('tm-modal--dock') && !modal.closest('[data-tm-host-mode="dock"]');
         try { __tmStartKanbanBootWindow(bodyEl); } catch (e) {}
-        try { __tmSyncKanbanSnapMetrics(bodyEl); } catch (e) {}
         try { __tmBindKanbanSnapSettle(bodyEl); } catch (e) {}
-        try { __tmScheduleKanbanBoardNavInitialSync(bodyEl); } catch (e) {}
+        const finishLayout = () => {
+            if (state.modal !== modal || !bodyEl.isConnected || !modal.contains(bodyEl)) return;
+            const snap = __tmIsKanbanColumnSnapMode(bodyEl);
+            if (snap) __tmScheduleKanbanBoardNavInitialSync(bodyEl, !deferLayout);
+            else __tmSyncKanbanSnapMetrics(bodyEl);
+            if (!headersOnly) {
+                __tmBindKanbanLaneAppearance(bodyEl);
+                __tmScheduleKanbanBottomNavAvoidance(modal);
+            }
+        };
+        if (deferLayout) {
+            // CSS supplies the fullscreen column width for the first frame.
+            // Buttons and gestures are already live; only measurement/paint waits.
+            bodyEl.classList.add('tm-body--kanban-snap');
+            __tmScheduleAfterNextPaint(finishLayout);
+        } else finishLayout();
         try { __tmBindKanbanBoardNavSwipe(bodyEl); } catch (e) {}
         try { __tmBindKanbanHostGestureIsolation(bodyEl); } catch (e) {}
         if (String(bodyEl.dataset?.tmKanbanPanBound || '') === '1') return;
@@ -6597,6 +6611,7 @@
         };
 
         __tmKanbanClearSurfaceDragOver();
+        if (kind === 'heading-name') return; // 同名标题没有唯一的目标块。
         let id = '';
         try { id = String(ev.dataTransfer.getData('text/plain') || '').trim(); } catch (e) {}
         if (!id) id = String(state.__tmKanbanDragId || '').trim();
@@ -7535,6 +7550,9 @@
         task.completionTime = isValidValue(task.completionTime) ? String(task.completionTime) : (isValidValue(task.completion_time) ? String(task.completion_time) : '');
         task.taskCompleteAt = isValidValue(task.taskCompleteAt) ? String(task.taskCompleteAt) : (isValidValue(task.task_complete_at) ? String(task.task_complete_at) : '');
         task.startDate = isValidValue(task.startDate) ? String(task.startDate) : (isValidValue(task.start_date) ? String(task.start_date) : '');
+        task.dateMode = (task.dateMode || task.date_mode || task['custom-task-date-mode']) === 'rollup' ? 'rollup' : 'manual';
+        task.date_mode = task.dateMode;
+        task.durationSource = String(task.durationSource ?? task.duration_source ?? '').trim();
         const taskDateColorAttrValue = typeof __tmReadTaskMetaAttrValue === 'function'
             ? __tmReadTaskMetaAttrValue(task, 'taskDateColor')
             : '';
@@ -7595,7 +7613,7 @@
         task.allDayBottom = __tmParseTaskLooseBoolean(allDayBottom0);
         task.custom_all_day_bottom = task.allDayBottom ? '1' : '';
 
-        const meta = taskId ? MetaStore.get(taskId) : null;
+        const meta = taskId && !opts.receiptOnly ? MetaStore.get(taskId) : null;
         if (meta) {
             if (!hasLoadedMetaAttrField('pinned') && 'pinned' in meta) {
                 const ms = meta.pinned;
@@ -8711,6 +8729,8 @@
     }
 
     function __tmEnsureEditableTaskLike(taskOrId, actionLabel = __tmT("task.thisOperation")) {
+        const blocked = globalThis.__tmGetBoardSnapshotWriteError?.();
+        if (blocked) { hint(blocked.message, 'warning'); return false; }
         const tid = String(taskOrId || '').trim();
         const task = (taskOrId && typeof taskOrId === 'object')
             ? taskOrId

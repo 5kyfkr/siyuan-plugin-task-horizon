@@ -233,7 +233,7 @@
     function __tmResolveCalendarCachedTaskForDetail(taskId, options = {}) {
         const rawId = String(taskId || '').trim();
         if (!rawId) return null;
-        const cacheTasks = Array.isArray(window.__tmCalendarAllTasksCache?.tasks) ? window.__tmCalendarAllTasksCache.tasks : [];
+        const cacheTasks = globalThis.__tmGetCalendarTaskDateWindow?.()?.tasks || window.__tmCalendarAllTasksCache?.tasks || [];
         if (!cacheTasks.length) return null;
         const opts = (options && typeof options === 'object') ? options : {};
         const aliases = new Set([rawId]);
@@ -372,23 +372,16 @@
         const opts = (options && typeof options === 'object') ? options : {};
         const forceRefreshScope = opts.forceRefreshScope === true;
         const includeQuickAddDoc = opts.includeQuickAddDoc !== false;
-        if (typeof resolveDocIdsFromGroups !== 'function') return Promise.resolve([]);
-        if (forceRefreshScope) {
-            return Promise.resolve().then(() => resolveDocIdsFromGroups({
-                groupId: 'all',
-                includeQuickAddDoc,
-                forceRefreshScope,
-            }));
-        }
+        // Use the same complete, read-only scope for both date windows and full
+        // fallback. The board's persisted scope may intentionally omit old tabs.
+        const resolve = () => __tmResolveCompleteTaskDocIds('all', includeQuickAddDoc, false);
+        if (forceRefreshScope) return resolve();
         const key = `all|quick:${includeQuickAddDoc ? 1 : 0}`;
         const host = __tmCalendarTaskLoadHost;
         let current = null;
         try { current = host?.__tmCalendarTaskDocIdsResolveState || null; } catch (e) {}
         if (current?.promise && current.key === key) return current.promise;
-        const run = Promise.resolve().then(() => resolveDocIdsFromGroups({
-            groupId: 'all',
-            includeQuickAddDoc,
-        })).then((ids) => Array.isArray(ids) ? ids.slice() : []);
+        const run = Promise.resolve().then(resolve);
         const tracked = run.finally(() => {
             try {
                 if (host?.__tmCalendarTaskDocIdsResolveState?.promise === tracked) {
@@ -406,8 +399,8 @@
         const storeRevision = Number(globalThis.__tmTaskStore?.revision?.() || 0) || 0;
         const key = `${String(cache?.key || '').trim()}|${Number(cache?.ts || 0) || 0}|${storeRevision}|${list.length}`;
         const previous = globalThis.__tmCalendarTaskDateIndex;
-        if (previous && previous.key === key && previous.tasks === list && Array.isArray(previous.entries)) {
-            return { tasks: list, hit: true, indexedCount: previous.entries.length };
+        if (previous && previous.key === key && previous.tasks === list && Array.isArray(previous.maxEnds) && Array.isArray(previous.entries)) {
+            return { ...previous, hit: true };
         }
         const toTs = (value) => {
             const key0 = __tmNormalizeDateOnly(value);
@@ -432,15 +425,24 @@
             entries.push({ task, startTs: intervalStartTs, endTs });
         });
         entries.sort((a, b) => a.startTs - b.startTs);
-        const index = { key, tasks: list, entries };
+        // Old rows dominate multi-year calendars. Skip whole runs by end
+        // date without dropping spanning tasks or unbounded check-ins.
+        const blockSize = 128;
+        const maxEnds = [];
+        for (let i = 0; i < entries.length; i += blockSize) {
+            let maxEnd = 0;
+            for (let j = i; j < Math.min(entries.length, i + blockSize); j++) maxEnd = Math.max(maxEnd, entries[j].endTs);
+            maxEnds.push(maxEnd);
+        }
+        const index = { key, tasks: list, entries, blockSize, maxEnds };
         globalThis.__tmCalendarTaskDateIndex = index;
-        return { tasks: list, hit: false, indexedCount: entries.length };
+        return { ...index, hit: false };
     }
 
     function __tmGetCalendarTaskDateCandidates(tasks, rangeStartTs, rangeEndTs) {
         const indexed = __tmGetCalendarTaskDateIndex(tasks);
-        const entries = indexed.entries || globalThis.__tmCalendarTaskDateIndex?.entries || [];
-        if (!entries.length || !rangeEndTs) return { tasks: indexed.tasks, hit: indexed.hit, indexedCount: entries.length };
+        const { entries, maxEnds, blockSize } = indexed;
+        if (!rangeEndTs) return { tasks: indexed.tasks, hit: indexed.hit, indexedCount: entries.length };
         let low = 0;
         let high = entries.length;
         while (low < high) {
@@ -449,9 +451,11 @@
             else high = mid;
         }
         const out = [];
-        for (let i = 0; i < low; i += 1) {
-            const entry = entries[i];
-            if (entry.endTs > rangeStartTs) out.push(entry.task);
+        for (let i = 0; i < low; i += blockSize) {
+            if (maxEnds[i / blockSize] <= rangeStartTs) continue;
+            for (let j = i; j < Math.min(low, i + blockSize); j++) {
+                if (entries[j].endTs > rangeStartTs) out.push(entries[j].task);
+            }
         }
         return { tasks: out, hit: indexed.hit, indexedCount: entries.length };
     }
@@ -607,10 +611,19 @@
                 return __tmCalendarTaskFullLoadPromise;
             }
         }
+        // A store hydration alone does not invalidate SQL results. An external
+        // source change does, including one during scope or heading resolution.
+        const version = globalThis.__tmTaskStore?.sourceVersion?.();
+        const changed = () => version !== globalThis.__tmTaskStore?.sourceVersion?.();
+        const retry = () => {
+            if (opts.retriedSourceChange) throw new Error(__tmT("calendar.failedToReadTaskDates"));
+            return __tmLoadAllTasksForCalendarCache({ ...opts, forceFresh: true, forceRefreshScope: true, retriedSourceChange: true });
+        };
         const allDocIds = await __tmResolveCalendarTaskDocIdsShared({
             includeQuickAddDoc: true,
             forceRefreshScope: opts.forceRefreshScope === true,
         });
+        if (changed()) return retry();
         const docKey = allDocIds.slice().sort().join(',');
         const key = `${limit}|${docKey}`;
         const prev = window.__tmCalendarAllTasksCache;
@@ -689,6 +702,7 @@
                 const representedDocs = new Set(storeTasks.map(task => task.root_id || task.docId));
                 if (storeTasks.length > 0 && allDocIds.every(id => representedDocs.has(id))) {
                     await globalThis.__tmProjectVisibility?.prepareTaskHeadings(storeTasks);
+                    if (changed() || storeRevision !== (Number(globalThis.__tmTaskStore?.revision?.()) || 0)) return null;
                     const out = [];
                     storeTasks.forEach((task) => __tmAppendCalendarTaskAndRepeatHistory(out, task));
                     window.__tmCalendarAllTasksCache = {
@@ -703,6 +717,10 @@
                 }
             }
             try { await MetaStore.load?.(); } catch (e) {}
+            if (changed()) return null;
+            if (version && !prev && !await __tmFlushSqlTransactionsSafe('calendar-source-change')) {
+                throw new Error(__tmT("calendar.failedToReadTaskDates"));
+            }
             const res = await API.getTasksByDocuments(allDocIds, limit, {
                 doneOnly: false,
                 forceFresh,
@@ -716,30 +734,36 @@
                 // serial 24-document chunk loop for a cold all-scope read.
                 disableChunkedQuery: true,
             });
-            if (opts.failOnTruncation === true && res?.limitReached) {
+            if (changed()) return null;
+            const truncated = !!(res?.truncated || res?.queryLimit?.truncated || res?.limitReached || res?.limitReachedDocIds?.length);
+            if (opts.failOnTruncation === true && truncated) {
                 throw new Error(__tmT("calendar.taskCountExceedsTheReadLimit"));
             }
-            if (!Array.isArray(res?.tasks)) throw new Error(__tmT("calendar.failedToReadTaskDates"));
+            if (res?.stale || res?.cancelled || res?.readFailure || !Array.isArray(res?.tasks)) {
+                throw new Error(__tmT("calendar.failedToReadTaskDates"));
+            }
             const tasks = res.tasks;
             await globalThis.__tmProjectVisibility?.prepareTaskHeadings(tasks);
+            if (changed()) return null;
             const out = __tmNormalizeCalendarTaskRows(tasks);
             window.__tmCalendarAllTasksCache = {
                 key,
                 ts: Date.now(),
                 tasks: out,
-                complete: !res?.limitReached,
+                complete: !truncated,
                 source: 'sql',
                 storeRevision: Number(globalThis.__tmTaskStore?.revision?.() || 0) || 0,
             };
             return out;
         })();
+        // Release both shared locks before retrying, or the retry awaits itself.
         let tracked = run.finally(() => {
             if (__tmCalendarTaskFullLoadPromise === tracked) {
                 __tmCalendarTaskFullLoadPromise = null;
                 __tmCalendarTaskFullLoadRequireComplete = false;
             }
             __tmClearCalendarTaskSharedLoadState(tracked);
-        });
+        }).then(tasks => tasks === null || changed() ? retry() : tasks);
         __tmCalendarTaskFullLoadPromise = tracked;
         __tmCalendarTaskFullLoadRequireComplete = requireComplete;
         __tmSetCalendarTaskSharedLoadState({ key, scopeKey: key, anyScope: true, promise: tracked });
@@ -1098,8 +1122,103 @@
 
     window.tmBuildCalendarCheckinTaskDateEvents = __tmBuildCalendarCheckinTaskDateEvents;
 
+    // Only the last main calendar window holds detail rows. Its documents are
+    // complete (including undated children), but it is never a global task source.
+    let __tmCalendarTaskDateWindow = null;
+    let __tmCalendarTaskDateWindowRequest = 0;
+    globalThis.__tmGetCalendarTaskDateWindow = () => {
+        const current = __tmCalendarTaskDateWindow;
+        if (!current) return null;
+        if (window.__tmCalendarAllTasksCache?.complete || Date.now() - current.ts > 300000
+            || current.revision !== globalThis.__tmTaskStore?.revision?.()
+            || current.settings !== SettingsStore.data.settingsUpdatedAt || current.generation !== __tmTaskReadGeneration) {
+            __tmCalendarTaskDateWindow = null;
+            return null;
+        }
+        return current;
+    };
+
+    // A compact row can rule out a document, never stand in for its task details.
+    // Unbounded recurrence, rollups and local overlays may contribute dates that
+    // are not apparent from the two stored endpoints. Keep those documents.
+    function __tmCalendarIndexMayMatch(row, start, end, historyBefore, pendingDates) {
+        if (row.repeatHistory || (row.repeatRule && row.repeatRule.enabled !== false)
+            || row.dateMode === 'rollup' || pendingDates.has(row.id)) return true;
+        const meta = MetaStore.get(row.id);
+        if (meta?.repeatHistory?.length || (meta?.repeatRule && meta.repeatRule.enabled !== false)) return true;
+        const from = __tmNormalizeDateOnly(row.startDate);
+        const to = __tmNormalizeDateOnly(row.completionTime);
+        if ((!from && row.startDate) || (!to && row.completionTime)) return true;
+        if (!from && !to) return false;
+        const first = from && to ? (from < to ? from : to) : from || to;
+        const last = from && to ? (from > to ? from : to) : from || to;
+        if (first >= end || last < start) return false;
+        // The list requests history for outstanding tasks, not just this month.
+        if (historyBefore && last < historyBefore && row.done && __tmIsCalendarTaskDoneSync(row)) {
+            const live = __tmGetCalendarFlatTaskByIdSync(row.id);
+            return !!live && !__tmIsCalendarTaskDoneSync(live);
+        }
+        return true;
+    }
+
+    async function __tmReadCalendarTaskDateWindow(start, end, historyBefore) {
+        // Don't wait for a cold index file or compete with the shared full reader.
+        const store = __tmTaskIndexStoreCache;
+        if (!store || !start || !end || start >= end || __tmTaskIndexReadBusy()
+            || window.__tmCalendarAllTasksCache?.complete || __tmGetCalendarTaskSharedLoadState()?.promise) return null;
+        const scopeToken = __tmCaptureTaskReadToken();
+        const ids = await __tmResolveCalendarTaskDocIdsShared({ includeQuickAddDoc: true });
+        if (!__tmIsTaskReadTokenCurrent(scopeToken)) throw new Error('calendar scope changed');
+        if (ids.length <= __TM_TASK_INDEX_REPAIR_BATCH_SIZE || __tmCalendarTaskStoreScopeMatches(ids)) return null;
+        const token = __tmCaptureTaskReadToken(ids);
+        const current = () => store === __tmTaskIndexStoreCache
+            && __tmIsTaskReadTokenCurrent(token) && !__tmTaskIndexReadBusy();
+        const plan = __tmPlanTaskIndexRead(store, ids, { queryLimit: __TM_TASK_INDEX_QUERY_LIMIT });
+        if (!plan) return null;
+        await MetaStore.load?.();
+        const pending = __tmBuildVisibleDateFallbackTaskIdSet();
+        for (const [id, doc] of plan.docs) {
+            if (doc.tasks.some(row => __tmCalendarIndexMayMatch(row, start, end, historyBefore, pending))) plan.reload.add(id);
+        }
+        // Broad windows are cheaper as one ordinary full read, reusable by other consumers.
+        if (plan.reload.size * 2 >= ids.length) return null;
+        const revisions = await __tmVerifyTaskIndexRead(plan);
+        if (!revisions || !current()) throw new Error('calendar index changed');
+        const selected = [];
+        for (const id of plan.reload) {
+            const meta = revisions.get(id);
+            if (meta.taskCount) selected.push(id);
+            else plan.docs.set(id, { id, docUpdated: meta.docUpdated, tasks: [] });
+        }
+        if (!selected.length) return [];
+        if (selected.length * 2 >= ids.length) return null;
+        const result = await API.getTasksByDocuments(selected, __TM_TASK_INDEX_QUERY_LIMIT, {
+            doneOnly: false, forceFresh: true, skipParentTaskJoin: false, customFieldIds: [], disableChunkedQuery: true,
+        });
+        if (!current() || !Array.isArray(result?.tasks) || result.readFailure || result.stale || result.cancelled
+            || result.truncated || result.queryLimit?.truncated || result.limitReached || result.limitReachedDocIds?.length) {
+            throw new Error('calendar index read failed');
+        }
+        // Verify the exact physical rows AND the excluded documents before projecting.
+        const replacements = new Map(selected.map(id => [id, { id, docUpdated: revisions.get(id).docUpdated, tasks: [] }]));
+        for (const row of result.tasks) {
+            const doc = replacements.get(row?.root_id);
+            if (!doc || !row.hash || !row.updated) throw new Error('calendar index row incomplete');
+            doc.tasks.push(row);
+        }
+        for (const [id, doc] of replacements) {
+            if (doc.tasks.length !== revisions.get(id).taskCount) throw new Error('calendar index count changed');
+        }
+        await globalThis.__tmProjectVisibility?.prepareTaskHeadings(result.tasks);
+        const proof = await __tmCheckTaskIndexRevisions(ids, ids.map(id => replacements.get(id) || plan.docs.get(id)), 1500);
+        if (!current() || proof.status !== 'unchanged') throw new Error('calendar index changed');
+        return __tmNormalizeCalendarTaskRows(result.tasks);
+    }
+
     window.tmQueryCalendarTaskDateEvents = async function(rangeStart, rangeEnd, options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
+        const mainWindow = opts.viewType && opts.calendar !== 'side' && !Array.isArray(opts.docIds);
+        const request = mainWindow ? ++__tmCalendarTaskDateWindowRequest : 0;
         // Keep cache completeness alongside the projected array. Calendar
         // source refreshes must not treat a partial first-paint snapshot as an
         // authoritative replacement for events already on screen.
@@ -1128,7 +1247,7 @@
         const startKey = __tmNormalizeDateOnly(rangeStart);
         const endKey = __tmNormalizeDateOnly(rangeEnd);
         const forceFreshUntil = Number(globalThis.__tmCalendarTaskDateForceFreshUntil || 0) || 0;
-        const forceFresh = opts.forceFresh === true || (forceFreshUntil > Date.now());
+        const forceFresh = opts.forceFresh === true || opts.force === true || (forceFreshUntil > Date.now());
         const toTs = (k) => {
             const kk = String(k || '').trim();
             if (!kk) return 0;
@@ -1277,6 +1396,9 @@
                 const s0 = __tmNormalizeDateOnly(t?.startDate);
                 const e0 = __tmNormalizeDateOnly(t?.completionTime);
                 if (!s0 && !e0) continue;
+                // Historical rows are requested solely for today's overdue
+                // section. Never discard an open task or a visible span.
+                if (opts.listHistoryBefore && done && s0 < opts.listHistoryBefore && e0 < opts.listHistoryBefore) continue;
                 const milestoneRaw = t?.milestone;
                 const isMilestone = typeof milestoneRaw === 'boolean'
                     ? milestoneRaw
@@ -1449,7 +1571,26 @@
         let fullLoadError = '';
         try {
             Object.assign(opts, { forceFresh, maxAgeMs: 8000 });
+            // Completeness here is for the requested event window only. Never publish
+            // a range as the global task cache used by the sidebar or search.
+            if (!forceFresh && mainWindow && !opts.forceRefreshScope && (!opts.requireCompleteCache || opts.listHistoryBefore)) {
+                try {
+                    const rows = await __tmReadCalendarTaskDateWindow(startKey, endKey, opts.listHistoryBefore);
+                    if (rows) {
+                        if (request === __tmCalendarTaskDateWindowRequest) {
+                            __tmCalendarTaskDateWindow = { tasks: rows, ts: Date.now(), generation: __tmTaskReadGeneration,
+                                revision: globalThis.__tmTaskStore?.revision?.(), settings: SettingsStore.data.settingsUpdatedAt };
+                        }
+                        const indexed = __tmGetCalendarTaskDateCandidates(rows, rangeStartTs, rangeEndTs);
+                        return markTaskDateQueryResult(buildTaskDateEventsFromTasks(indexed.tasks, docsToGroup), true, 'index-window');
+                    }
+                } catch (e) {
+                    opts.forceFresh = true;
+                    opts.forceRefreshScope = true;
+                }
+            }
             filtered = await __tmLoadAllTasksForCalendarCache(opts);
+            if (request && request === __tmCalendarTaskDateWindowRequest) __tmCalendarTaskDateWindow = null;
         } catch (e) {
             fullLoadError = String(e?.message || e || '').trim();
             if (opts.throwOnError === true) {
@@ -1746,7 +1887,9 @@
         let task = options?.taskSnapshot || __tmGetCalendarFlatTaskByIdSync(tid);
         if (!task) {
             try {
-                task = window.__tmCalendarAllTasksCache?.tasks?.find((item) => String(item?.id || '').trim() === tid);
+                task = typeof globalThis.__tmCalendarGetCachedTask === 'function'
+                    ? globalThis.__tmCalendarGetCachedTask(tid)
+                    : window.__tmCalendarAllTasksCache?.tasks?.find((item) => String(item?.id || '').trim() === tid);
             } catch (e) {}
         }
         if (task) {

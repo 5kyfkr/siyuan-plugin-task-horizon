@@ -56,8 +56,8 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
         __tmGetTodayDateKey:()=> '2026-10-15',
         __tmSortDocEntriesForTabs:docs=>docs,__tmGetDocTabSortMode:()=> 'manual',
         __tmGetDocPinnedIdsForGroup:()=>[],__tmResolveOptimisticTaskId:id=>id==='temp-parent'?'parent':id,
-        __TM_ALL_VIEWS:['checklist','calendar','whiteboard','kanban','comboBoard'].map(id=>({id,label:id})),
-        __tmIsViewEnabled:id=>['checklist','calendar','whiteboard','kanban','comboBoard'].includes(id),
+        __TM_ALL_VIEWS:['list','checklist','timeline','calendar','whiteboard','kanban','comboBoard'].map(id=>({id,label:id})),
+        __tmIsViewEnabled:id=>['list','checklist','timeline','calendar','whiteboard','kanban','comboBoard'].includes(id),
         __tmGetDocTabCustomGroupScopeId:group=>group.docGroupId,
         __tmGetDocTabCustomGroupDocIdSet:()=>new Set(),
         __tmBuildDocTabCustomGroupActiveId:id=>'tab:'+id,
@@ -82,7 +82,7 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
         __tmGetCurrentRule:()=>state.filterRules.find(rule=>rule.id===state.currentRule),
         RuleManager:{applyRuleFilter:(tasks,rule)=>tasks.filter(task=>!rule||task.today)},
         __tmShortcutSidebar:{refresh:noOp,closeDrawer:noOp,showInvalid:(item,issues)=>invalid.push({item,issues})},
-        loadSelectedDocuments:async()=>{loads.push(state.openToken);},
+        loadSelectedDocuments:async options=>{loads.push({openToken:state.openToken,options:{...(options||{})}});},
     });
     ctx.window=ctx;
     vm.runInContext(snapshotValidation+'\n'+snapshotSource+'\n'+groupRuntime+'\n'+boardRuntime+'\n'+derivedSource+'\n'+source+'\n'+switchSource+'\nglobalThis.core=__tmShortcuts;',ctx);
@@ -93,7 +93,7 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
     assert.doesNotMatch(source,/globalThis\.__tmGet(?:ActiveCustomBoardSet|AccessibleCustomBoardSets)/,
         'shortcut session code must call custom-board helpers in the shared bundle scope');
     const f=fixture(),{core,state,store,shortcut,invalid}=f;
-    store.data.shortcutItems=[shortcut('today'),shortcut('missing',{groupId:'deleted'}),shortcut('off',{ruleId:'off'}),shortcut('deleted-doc',{docId:'deleted'}),shortcut('hidden-view',{viewId:'timeline'})];
+    store.data.shortcutItems=[shortcut('today'),shortcut('missing',{groupId:'deleted'}),shortcut('off',{ruleId:'off'}),shortcut('deleted-doc',{docId:'deleted'}),shortcut('hidden-view',{viewId:'unsupported'})];
     const defaults=JSON.stringify(store.data.viewProfiles);
     assert.equal(await core.open('today'),true);
     assert.equal(state.currentRule,'today');assert.equal(store.data.currentRule,'global-rule');assert.equal(JSON.stringify(store.data.viewProfiles),defaults);
@@ -108,6 +108,13 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
     assert.deepEqual(core.filterHomepageTasks([{today:true},{today:false}]),[{today:true}]);core.clearContext();assert.equal(core.filterHomepageTasks([{today:true},{today:false}]).length,2);
     store.save=async()=>{throw new Error('disk full');};const before=store.data.shortcutItems;
     await assert.rejects(core.save([shortcut('new')]),/disk full/);assert.equal(store.data.shortcutItems,before,'failed persistence rolls back definition edits');
+    const preview=fixture();
+    preview.store.data.shortcutItems=[preview.shortcut('same-group')];
+    preview.state.taskTree=[{id:'a'}];
+    preview.state.__tmBoardSnapshotPreview={};
+    assert.equal(await preview.core.open('same-group'),true);
+    assert.equal(preview.loads.length,1,'a same-group shortcut must take over the interrupted preview verifier');
+    assert.equal(preview.loads[0].options.boardSnapshotFirstPaint,true);
     const racing=fixture();racing.store.data.shortcutItems=[racing.shortcut('slow',{docId:'doc-a'}),racing.shortcut('latest',{groupId:'work',viewId:'whiteboard',ruleId:''})];
     let finishScope;racing.ctx.resolveDocIdsFromGroups=()=>new Promise(resolve=>{finishScope=resolve;});
     const first=racing.core.open('slow');await Promise.resolve();await Promise.resolve();
@@ -180,7 +187,7 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
         assert.equal(loading.state.currentRule,ruleId||null,'the real loader initialization preserves the first click override');
         assert.equal(loading.store.data.currentRule,'global-rule');
     }
-    const grouping=fixture(), groupModes=['none','doc','time','quadrant','task'];
+    const grouping=fixture(), groupModes=['none','doc','headingName','time','quadrant','task'];
     grouping.store.data.shortcutItems=groupModes.map(groupMode=>grouping.shortcut(groupMode,{groupMode}));
     grouping.store.data.shortcutItems.push(grouping.shortcut('legacy'),grouping.shortcut('invalid-mode',{groupMode:'unknown'}));
     const groupDefaults=JSON.stringify(grouping.store.data);
@@ -302,7 +309,8 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
     Object.assign(cold.ctx,{
         Element:HostElement,HTMLElement:HostElement,document:{body:{contains:()=>false}},__tmMountEl:{},
         __tmMarkContextInteractionQuiet:noOp,__tmListenPinnedChanged:noOp,__tmEnsureMount:noOp,
-        __tmEnsureSettingsLoaded:async()=>{},__tmIsMobileDevice:()=>false,__tmGetConfiguredDefaultViewMode:()=> 'checklist',
+        __tmReadViewSettings:async()=>{},__tmCaptureLoadSync:()=>({syncing:false}),
+        __tmIsMobileDevice:()=>false,__tmGetConfiguredDefaultViewMode:()=> 'checklist',
         __tmReadManagerModalRenderMode:()=>'',__tmGetExpectedManagerRenderMode:()=>cold.state.viewMode,
         __tmHasQuickbarModificationsSync:()=>false,__tmRefreshNotebookCache:async()=>{},checkAnyGroupHasDocs:async()=>true,
         __tmWakeSemanticDatePromptsOnPluginEnter:noOp,
@@ -345,6 +353,17 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
         assert.equal(invalid.state.shortcutContext,undefined);
         assert.ok(Object.values(invalid.store.data.shortcutNavigationSessions).every(value=>value===null),'invalid saved navigation is cleared in plugin settings');
     }
+    const delayedClear=fixture(new Map(rememberedStorage));
+    delayedClear.store.data.shortcutNavigationSessions={desktop_main:{shortcutId:'deleted',viewId:'kanban'}};
+    let finishClear;
+    delayedClear.store.save=()=>new Promise(resolve=>{finishClear=resolve;});
+    let restoreResult;
+    delayedClear.core.restoreSession().then(result=>{restoreResult=result;});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(typeof finishClear,'function');
+    assert.equal(restoreResult,false,'startup must not await the debounced settings write');
+    assert.equal(delayedClear.store.data.shortcutNavigationSessions.desktop_main,null);
+    finishClear();
     const isolatedStorage=new Map(),desktopHost={mobile:false,dock:false};
     const desktop=fixture(isolatedStorage,desktopHost);desktop.store.data.shortcutItems=rememberedItems;await desktop.core.open('remembered');
     for(const host of [{mobile:false,dock:true},{mobile:true,dock:false}]){
@@ -479,12 +498,40 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
         'combination-board shortcuts keep only the selected board set'
     );
     const comboGroupBefore=combos.store.data.currentGroupId;
+    let comboRemembered=0;
+    combos.ctx.__tmRememberCustomBoardReturnScope=()=>{comboRemembered++;return true;};
     assert.equal(await combos.core.open('combo-work'),true);
     assert.equal(combos.state.viewMode,'comboBoard');
     assert.equal(combos.store.data.activeCustomBoardSetId,'set-work');
     assert.equal(combos.store.data.currentGroupId,comboGroupBefore,'combination-board shortcuts do not replace the current document group');
+    assert.equal(comboRemembered,1,'entering a combo shortcut preserves the regular return scope for a topbar switch back');
     assert.equal(combos.core.activeId(),'combo-work');
     assert.equal(combos.loads.length,1,'combination-board shortcuts load through the custom-board projection');
+    const leaving=fixture();
+    Object.assign(leaving.state, {
+        viewMode:'comboBoard',
+        currentRule:null,
+        taskTree:[{id:'20261015000000-combo01',tasks:[{id:'combo-task'}]}],
+        customBoardProjection:[{id:'combo-column',tasks:[{id:'combo-task'}]}],
+        __tmCustomBoardSourceDocIdsByBoard:{board:['20261015000000-combo01']},
+        __tmCustomBoardSequenceScopesByBoard:{board:[{docIds:['20261015000000-combo01']}]},
+        __tmCustomBoardScopedOrder:{board:['20261015000000-combo01']},
+        __tmCustomBoardReturnScope:{groupId:'all',docIds:['20261015000000-combo01'],key:'stale'},
+    });
+    leaving.store.data.shortcutItems=[leaving.shortcut('regular',{groupId:'all',viewId:'checklist',ruleId:''})];
+    leaving.ctx.loadSelectedDocuments=async options=>{
+        leaving.loads.push({openToken:leaving.state.openToken,options:{...(options||{})}});
+        leaving.state.taskTree=[{id:'20261015000000-group01',tasks:[{id:'group-task'}]}];
+    };
+    assert.equal(await leaving.core.open('regular'),true);
+    assert.equal(leaving.loads.length,1,'leaving a combo shortcut must resolve the regular document scope even when currentGroupId is unchanged');
+    assert.equal(leaving.loads[0].options.source,'shortcut');
+    assert.equal(leaving.loads[0].options.boardSnapshotFirstPaint,true);
+    assert.equal(leaving.state.viewMode,'checklist');
+    assert.deepEqual(leaving.state.taskTree.map(doc=>doc.id),['20261015000000-group01'],'regular views must not reuse the combo board task tree');
+    assert.equal(leaving.state.__tmCustomBoardReturnScope,null);
+    assert.equal(leaving.state.__tmCustomBoardSourceDocIdsByBoard,null);
+    assert.equal(leaving.state.customBoardProjection.length,0);
     combos.store.data.activeCustomBoardSetId='set-life';
     assert.equal(combos.core.activeId(),'','changing the active board set clears the shortcut highlight');
     combos.store.data.shortcutItems.push(combos.shortcut('missing-set',{viewId:'comboBoard',comboBoardSetId:'deleted-set'}));
@@ -572,6 +619,26 @@ function fixture(storage = new Map(), host = { mobile: false, dock: false }) {
     assert.equal(interrupted.store.data.currentGroupId,'all');assert.equal(interrupted.state.currentRule,null);
     assert.equal(interrupted.ctx.__tmGetCurrentGroupModeValue(),'time','an older cached opening cannot override the latest grouping');
     assert.equal(interrupted.ctx.__tmGetKanbanBoardMode(),'time','an older cached opening cannot override the latest board mode');
+    for (const mobile of [false, true]) {
+        for (const viewId of ['list', 'checklist', 'timeline', 'kanban', 'comboBoard', 'calendar', 'whiteboard']) {
+            const value = fixture(new Map(), { mobile, dock: false });
+            value.store.data.shortcutItems = [value.shortcut('snapshot', {
+                groupId: viewId === 'comboBoard' ? 'all' : 'work',
+                viewId, comboBoardSetId: viewId === 'comboBoard' ? 'set-work' : undefined,
+            })];
+            assert.equal(await value.core.open('snapshot'), true, (mobile ? 'mobile ' : 'desktop ') + viewId + ' shortcut opens');
+            assert.equal(value.loads.length, 1, (mobile ? 'mobile ' : 'desktop ') + viewId + ' uses one load');
+            assert.equal(value.loads[0].options.boardSnapshotFirstPaint, true, (mobile ? 'mobile ' : 'desktop ') + viewId + ' requests snapshot-first paint');
+            assert.equal(value.loads[0].options.source, viewId === 'comboBoard' ? 'shortcut-combo-board' : 'shortcut');
+        }
+    }
+    const fieldReload = fixture();
+    fieldReload.store.data.shortcutItems = [fieldReload.shortcut('fields', { groupId: 'work', viewId: 'timeline' })];
+    fieldReload.ctx.__tmApplyCurrentContextViewProfile = async () => ({ customFieldReloadNeeded: true });
+    assert.equal(await fieldReload.core.open('fields'), true);
+    assert.equal(fieldReload.loads[0].options.boardSnapshotFirstPaint, true, 'a required fresh field reload can still show its scoped preview');
+    assert.equal(fieldReload.loads[0].options.forceFreshTasks, true, 'new shortcut fields are confirmed by a fresh query');
+    assert.equal(fieldReload.loads[0].options.preferFastFirstPaint, true, 'shortcut loads use the fast budget on desktop and mobile');
     const sidebarSource=fs.readFileSync(path.join(main,'38-shortcut-sidebar.js'),'utf8');
     assert.match(sidebarSource,/data-standard-context-field/,'normal shortcut context controls must be hidden for combination boards');
     assert.match(sidebarSource,/data-combo-board-field/,'combination-board shortcuts must expose a board-set selector');

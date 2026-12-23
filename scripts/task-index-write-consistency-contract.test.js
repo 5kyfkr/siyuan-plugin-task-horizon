@@ -57,7 +57,8 @@ const createWindow = (host, withLocks = true) => {
         __TM_TASK_INDEX_VERSION: 6, __TM_TASK_INDEX_MAX_DOCS: 1200,
         __TM_TASK_INDEX_MAX_BYTES: 24 * 1024 * 1024, __TM_TASK_INDEX_MAX_SINGLE_DOC_BYTES: 10 * 1024 * 1024,
         __tmTaskIndexStoreCache: null, __tmTaskIndexStoreLoadPromise: null,
-        __tmDerivedCacheWriteTails: new Map(), __tmTaskIndexSaveGeneration: 0,
+        __tmTaskIndexPendingDocs: new Map(),
+        __tmDerivedCacheWriteTails: new Map(), __tmTaskIndexSaveGeneration: 0, __tmTaskIndexStoreRevision: 0,
         __TM_TASK_SNAPSHOT_MAX_BYTES: 20 * 1024 * 1024, __TM_DOC_SCOPE_CACHE_MAX_BYTES: 5 * 1024 * 1024,
         __tmIsLikelyBlockId: (value) => /^\d{14}-[a-z0-9]{7}$/.test(value),
         __tmNormalizeDocAliasValue: (value) => value || '', __tmNormalizeDocIconValue: (value) => value || '',
@@ -66,7 +67,7 @@ const createWindow = (host, withLocks = true) => {
     });
     const functions = ['__tmReadJsonFile', '__tmWriteJsonFile', '__tmReadDerivedCacheFile', '__tmWithDerivedCacheWriteLock', '__tmEstimateJsonByteSize',
         '__tmNormalizeTaskIndexBlocksForStore', '__tmNormalizeTaskIndexStore', '__tmPruneTaskIndexStoreToLimits',
-        '__tmWithTaskIndexWriteLock', '__tmTaskIndexEntryIsNewerOrEqual', '__tmPersistTaskIndexEntries', '__tmMergeTaskIndexEntries', '__tmLoadTaskIndexStore'];
+        '__tmWithTaskIndexWriteLock', '__tmTaskIndexEntryIsNewerOrEqual', '__tmPublishTaskIndexStore', '__tmPersistTaskIndexEntries', '__tmMergeTaskIndexEntries', '__tmLoadTaskIndexStore'];
     vm.runInContext(functions.map(extract).join('\n'), context);
     context.revision = 0;
     context.__tmTaskStore = {
@@ -125,6 +126,17 @@ async function main() {
     assert.equal(await first.__tmPersistTaskIndexEntries([entry(9)]), false);
     host.onRead = null;
     assert.equal(host.writes, writesBeforeCancel, 'task changes during a disk read must invalidate the captured index projection');
+    // Force a time slice in the merge after the locked disk read. A live edit
+    // during that yield must cancel the write, not just its cache publication.
+    const clock = { now: () => (clock.time += 10), time: Date.now() };
+    first.Date = clock;
+    first.scheduler = { yield: async () => { first.revision++; } };
+    const previous = first.__tmTaskIndexStoreCache;
+    assert.equal(await first.__tmPersistTaskIndexEntries([entry(9)]), false);
+    assert.equal(first.__tmTaskIndexStoreCache, previous);
+    assert.equal(host.writes, writesBeforeCancel, 'a stale sliced merge cannot write');
+    first.Date = Date;
+    delete first.scheduler;
     const readToken = first.__tmTaskStore.captureRead();
     first.revision += 1;
     assert.equal(await first.__tmPersistTaskIndexEntries([entry(9)], { readToken }), false);

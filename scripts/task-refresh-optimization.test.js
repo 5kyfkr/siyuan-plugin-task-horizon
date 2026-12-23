@@ -178,6 +178,31 @@ test('scheduled marks skip unchanged painted data, but still apply changes and d
     changed = false; day = 'day-two'; await refresh(); assert.equal(marks, 2);
 });
 
+test('fresh title marks skip score reads even when schedule data arrives later, except across midnight', async () => {
+    const modal = new Element(), title = new Element('a');
+    modal.querySelectorAll = () => [title];
+    let day = 'day-one', scheduled = false, reads = 0;
+    const context = vm.createContext({
+        Element, HTMLElement: Element, state: { modal },
+        __tmGetTodayDateKey: () => day,
+        __tmHasTaskScheduledToday: () => scheduled,
+        __tmLoadTodayScheduledTaskIds: async () => { scheduled = true; return { changed: true }; },
+        __tmTaskBoundary: { getTask: () => { reads++; return {}; } },
+        __tmApplyTaskTitleOpacityToElement: () => {},
+    });
+    for (const name of ['__tmMarkFreshTaskTitles', '__tmApplyTodayScheduledTaskNameMarks', '__tmScheduleTodayScheduledTaskNameMarksRefresh']) {
+        loadFunction(context, '20-api-and-runtime-services.js', name);
+    }
+    context.__tmMarkFreshTaskTitles(modal);
+    await new Promise(setImmediate);
+    assert.equal(title.classList.contains('tm-task-scheduled-today'), true);
+    assert.equal(reads, 0);
+    context.__tmMarkFreshTaskTitles(modal);
+    day = 'day-two';
+    await new Promise(setImmediate);
+    assert.equal(reads, 1);
+});
+
 test('cold-start schedule marks appear when calendar assets finish loading without a view switch', async () => {
     const today = new Element('today'); const normal = new Element('normal'); const modal = new Element();
     modal.querySelectorAll = () => [today, normal];

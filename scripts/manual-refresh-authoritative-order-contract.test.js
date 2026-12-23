@@ -59,8 +59,19 @@ assert.match(refreshCore, /deferIfDetailBusy = commitView && !authoritativeDocum
     'manual refresh and data-only synchronization must not be blocked by an active task detail');
 assert.match(refreshCore, /__tmRefreshMainViewInPlace\(\{[\s\S]*withFilters:\s*false,[\s\S]*deferIfDetailBusy,[\s\S]*reason:/,
     'manual refresh must carry the detail-busy bypass into the final main-view redraw');
-assert.match(loadSelectedDocuments, /forceRefreshScope: !!state\.isRefreshing \|\| !!\(options && options\.forceRefreshScope === true\)[\s\S]*skipPersistedScope: isSwitchDocGroupLoad \|\| !!\(options && options\.skipPersistedScope === true\)[\s\S]*skipResolvedDocIdsCache: !!\(options && options\.skipResolvedDocIdsCache === true\)/,
-    'the document loader must honor manual refresh scope cache bypass options');
+// Exercise the actual option expressions, independently of other reasons for a forced read.
+const scopeOptions = loadSelectedDocuments.match(/const resolveScopeOptions = (\{[\s\S]*?\n        \});/)[1];
+const scopeFlags = options => {
+    const opts = vm.runInNewContext('(' + scopeOptions + ')', {
+        options, state: {}, strictPreviewRefresh: false, isSwitchDocGroupLoad: false,
+        afterSync: false, loadSync: null, activeBoardPreview: null, boardSnapshotFirstPaint: false,
+        preferFastFirstPaint: false, forceFreshTasks: true,
+    });
+    return [opts.forceRefreshScope, opts.skipPersistedScope, opts.skipResolvedDocIdsCache];
+};
+assert.deepEqual(scopeFlags({}), [false, false, false]);
+assert.deepEqual(scopeFlags({ forceRefreshScope: true, skipPersistedScope: true, skipResolvedDocIdsCache: true }),
+    [true, true, true], 'manual refresh must bypass both scope caches');
 assert.match(loadSelectedDocuments, /fetchTaskEnhanceBundle\(taskIds0,[\s\S]*forceFresh:\s*forceFreshTasks/,
     'a force-fresh task load must bypass the cached document order bundle');
 assert.match(loadSelectedDocuments, /const needFlowRank = forceSyncFlowRank \|\| enhanceLoadPlan0\.needFlowRank[\s\S]*needFlow:\s*needFlowRank/,

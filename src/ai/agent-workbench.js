@@ -2646,7 +2646,8 @@
         }
         const seq = ++runtime.viewContextSyncSeq;
         let snapshot = null;
-        try { snapshot = await aiBridge()?.getCurrentViewContext?.(); } catch (error) { snapshot = null; }
+        const wholeGroup = scope.type === 'current_group';
+        try { snapshot = await aiBridge()?.getCurrentViewContext?.({ wholeGroup }); } catch (error) { snapshot = null; }
         if (!snapshot || seq !== runtime.viewContextSyncSeq || !runtime.context.scope) return null;
         let registered = null;
         let containerRegistered = null;
@@ -2658,7 +2659,14 @@
                 virtualTasks: Array.isArray(snapshot.virtualTasks) ? snapshot.virtualTasks : [],
             }];
             if (runtime.context.taskIDs.length) readScopes.push(await aiBridge()?.getTaskReadScope?.(runtime.context.taskIDs) || {});
-            if (runtime.context.documentIDs.length) readScopes.push(await aiBridge()?.getDocumentTaskReadScope?.(runtime.context.documentIDs) || {});
+            // A group is a document scope, not the currently filtered page. Use
+            // the same compact registration for both reads and aggregations.
+            const documents = wholeGroup
+                ? [...new Set([...snapshot.documentIDs, ...runtime.context.documentIDs])]
+                : runtime.context.documentIDs.slice();
+            const readOptions = { forceFresh: options.cancelQueued !== false };
+            if (documents.length) readScopes.push(await aiBridge().getDocumentTaskReadScope(documents, readOptions));
+            if (seq !== runtime.viewContextSyncSeq || !runtime.context.scope) return null;
             const mergedScope = mergeTaskReadScopes(readScopes);
             const explicitScopeTaskIDs = Array.from(new Set([
                 ...(Array.isArray(snapshot.visibleTaskIDs) ? snapshot.visibleTaskIDs : []),
@@ -2666,9 +2674,9 @@
             ].map(text).filter(isTaskBlockID)));
             registered = await kernelCall('taskHorizonRegisterTaskScope', {
                 scopeID: `${text(snapshot.scopeID)}|context:${runtime.context.taskIDs.length}:${runtime.context.documentIDs.slice().sort().join(',')}`,
-                scopeMode: runtime.context.documentIDs.length ? 'documents' : 'tasks',
-                taskIDs: runtime.context.documentIDs.length ? explicitScopeTaskIDs : mergedScope.taskIDs,
-                documentIDs: runtime.context.documentIDs.length ? runtime.context.documentIDs.slice() : (Array.isArray(snapshot.documentIDs) ? snapshot.documentIDs : []),
+                scopeMode: documents.length ? 'documents' : 'tasks',
+                taskIDs: documents.length ? explicitScopeTaskIDs : mergedScope.taskIDs,
+                documentIDs: documents.length ? documents : (Array.isArray(snapshot.documentIDs) ? snapshot.documentIDs : []),
                 taskValues: mergedScope.taskValues,
                 virtualTasks: mergedScope.virtualTasks,
             });
@@ -2677,8 +2685,8 @@
                 ...runtime.context.documentIDs,
             ].map(text).filter(Boolean)));
             containerRegistered = registered;
-            if (containerDocumentIDs.length) {
-                const containerScope = await aiBridge()?.getDocumentTaskReadScope?.(containerDocumentIDs) || {};
+            if (!wholeGroup && containerDocumentIDs.length) {
+                const containerScope = await aiBridge().getDocumentTaskReadScope(containerDocumentIDs, readOptions);
                 containerRegistered = await kernelCall('taskHorizonRegisterTaskScope', {
                     scopeID: `${text(snapshot.groupID) || 'all'}|${text(snapshot.activeDocID) || 'all'}|container`,
                     scopeMode: 'documents',
@@ -2723,8 +2731,12 @@
     }
 
     async function syncDocumentGroupSnapshot() {
+        // An older host may not provide group policy snapshots. If it does,
+        // never proceed with a previous registration when this read failed.
+        const bridge = aiBridge();
+        if (typeof bridge?.getDocumentGroupSnapshot !== 'function') return true;
         try {
-            const snapshot = await aiBridge()?.getDocumentGroupSnapshot?.();
+            const snapshot = await bridge.getDocumentGroupSnapshot();
             if (!snapshot || !Array.isArray(snapshot.groups)) return null;
             return await kernelCall('taskHorizonRegisterDocumentGroupSnapshot', snapshot);
         } catch (error) {
@@ -3556,7 +3568,11 @@
             return;
         }
         if (!await ensureTaskToolsReadyForSend()) return;
-        await syncDocumentGroupSnapshot();
+        if (!await syncDocumentGroupSnapshot()) {
+            runtime.statusText = __tmT("ai.cannotRegisterTheFullTaskScopeTryAgainLater");
+            render();
+            return;
+        }
         const currentViewSnapshot = await syncCurrentViewContext();
         if (runtime.context.scope && !text(currentViewSnapshot?.scopeToken)) {
             runtime.statusText = runtime.statusText || __tmT("ai.cannotRegisterTheFullTaskScopeTryAgainLater");

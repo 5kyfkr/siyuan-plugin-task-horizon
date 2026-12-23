@@ -59,39 +59,24 @@
 
     async function __tmSummaryBuildGroupScope() {
         const groups = Array.isArray(SettingsStore.data.docGroups) ? SettingsStore.data.docGroups : [];
-        const scopes = await Promise.all(groups.map(async (g) => {
-            const gid = String(g?.id || '').trim();
-            if (!gid) return null;
-            const ids = [];
-            const seen = new Set();
-            const entries = __tmGetGroupSourceEntries(g);
-            await Promise.all(entries.map(async (entry) => {
-                try {
-                    await __tmExpandSourceEntryDocIds(entry, (did0) => {
-                        const did = String(did0 || '').trim();
-                        if (!did || seen.has(did)) return;
-                        seen.add(did);
-                        ids.push(did);
-                    });
-                } catch (e) {}
-            }));
-            return { gid, ids };
-        }));
+        // A reference to an individual block does not add its entire document
+        // to the global report. Resolve the same document sources as “all”.
+        const scopes = await __tmResolveCompleteTaskGroupScopes(groups, false);
         const groupDocIdsMap = {};
         const docGroupIdsMap = {};
-        const allDocIds = new Set();
-        scopes.filter(Boolean).forEach(({ gid, ids }) => {
-            groupDocIdsMap[gid] = ids;
-            ids.forEach((id) => {
+        const excluded = new Set(__tmGetExcludedDocIdsForGroup('all'));
+        const allDocIds = new Set(__tmNormalizeDocGroupLoaderIds(SettingsStore.data.selectedDocIds));
+        const inbox = String(SettingsStore.data.newTaskDocId || '').trim();
+        if (inbox && inbox !== '__dailyNote__') allDocIds.add(inbox);
+        scopes.forEach(({ gid, ids }) => {
+            groupDocIdsMap[gid] = ids.filter(id => !excluded.has(id));
+            groupDocIdsMap[gid].forEach((id) => {
                 allDocIds.add(id);
                 if (!Array.isArray(docGroupIdsMap[id])) docGroupIdsMap[id] = [];
                 if (!docGroupIdsMap[id].includes(gid)) docGroupIdsMap[id].push(gid);
             });
         });
-        Object.values(state.flatTasks || {}).forEach((task) => {
-            const docId = String(task?.docId || task?.root_id || '').trim();
-            if (docId) allDocIds.add(docId);
-        });
+        excluded.forEach(id => allDocIds.delete(id));
         return { groupDocIdsMap, docGroupIdsMap, allDocIds: Array.from(allDocIds) };
     }
 
@@ -181,50 +166,9 @@
     }
 
     async function __tmSummaryLoadTasksByDocs(docIds, options = {}) {
-        const ids = Array.isArray(docIds) ? docIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const ids = [...new Set((Array.isArray(docIds) ? docIds : []).map(id => String(id || '').trim()).filter(Boolean))];
         if (!ids.length) return [];
-        const limit = __TM_TASK_INDEX_QUERY_LIMIT;
-        let list = [];
-        try {
-            const res = await API.getTasksByDocuments(ids, limit, {
-                doneOnly: false,
-                ignoreExcludeCompleted: options?.ignoreExcludeCompleted === true,
-                forceFresh: options?.forceFresh === true,
-            });
-            list = Array.isArray(res?.tasks) ? res.tasks : [];
-        } catch (e) {
-            if (options?.throwOnError === true) throw e;
-            list = [];
-        }
-        return __tmSummaryExpandRecurringTasks(list.map((task) => {
-            if (!task || typeof task !== 'object') return null;
-            const t = { ...task };
-            let parsedDone = !!t.done;
-            try {
-                const parsed = API.parseTaskStatus(t.markdown);
-                parsedDone = !!parsed.done;
-                t.done = parsedDone;
-                t.content = parsed.content;
-            } catch (e) {}
-            try { MetaStore.applyToTask?.(t); } catch (e) {}
-            t.done = parsedDone;
-            const docName = String(t.docName || __tmT("kernel.untitledDocument"));
-            try { normalizeTaskFields(t, docName); } catch (e) {}
-            return t;
-        }).filter(Boolean));
-    }
-
-    async function __tmSummaryLoadTasksByDocFallback(docId, options = {}) {
-        const id = String(docId || '').trim();
-        if (!id) return [];
-        const limit = __TM_TASK_INDEX_QUERY_LIMIT;
-        let list = [];
-        try {
-            const res = await API.getTasksByDocument(id, limit, { doneOnly: false, ignoreExcludeCompleted: options?.ignoreExcludeCompleted === true });
-            list = Array.isArray(res?.tasks) ? res.tasks : [];
-        } catch (e) {
-            list = [];
-        }
+        const list = await __tmReadCompleteTaskRows(ids, options);
         return __tmSummaryExpandRecurringTasks(list.map((task) => {
             if (!task || typeof task !== 'object') return null;
             const t = { ...task };
@@ -241,6 +185,35 @@
             try { normalizeTaskFields(t, docName); } catch (e) {}
             return t;
         }).filter(Boolean));
+    }
+
+    // Summary, scheduled reports and AI share this read boundary. The view's
+    // local tree can be incomplete; never use it as a fallback for empty SQL.
+    async function __tmReadCompleteTaskRows(ids, options = {}) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const token = __tmCaptureTaskReadToken(ids);
+            const forceFresh = options.forceFresh === true || attempt > 0;
+            if (forceFresh && !await __tmFlushSqlTransactionsSafe('complete-task-read')) break;
+            const query = { doneOnly: false, ignoreExcludeCompleted: true, forceFresh };
+            const result = await API.getTasksByDocuments(ids, __TM_TASK_INDEX_QUERY_LIMIT, query);
+            if (!__tmIsTaskReadTokenCurrent(token) || result?.stale) continue;
+            if (result?.cancelled || result?.readFailure || !Array.isArray(result?.tasks)) break;
+            const limited = new Set(result.limitReachedDocIds || []);
+            if (!limited.size && !result.limitReached) return result.tasks;
+            if (!limited.size) break;
+            // Only oversized documents need an uncapped full-tree read. A
+            // partial or failed part must not silently become an empty report.
+            const rows = result.tasks.filter(task => !limited.has(task.root_id || task.docId));
+            for (const id of limited) {
+                const full = await API.getTasksByDocument(id, __TM_TASK_INDEX_QUERY_LIMIT, { ...query, fullTree: true });
+                if (!__tmIsTaskReadTokenCurrent(token)) break;
+                if (full?.readFailure || full?.cancelled || full?.stale || full?.limitReached || !Array.isArray(full?.tasks)
+                    || full.tasks.length >= __TM_SQL_MAX_TOTAL_LIMIT) throw new Error(__tmT('task.batchReadFailed'));
+                for (const task of full.tasks) rows.push(task);
+            }
+            if (__tmIsTaskReadTokenCurrent(token)) return rows;
+        }
+        throw new Error(__tmT('task.batchReadFailed'));
     }
 
     async function __tmSummaryEnsureH2Contexts(ctx, filter) {
@@ -1118,77 +1091,31 @@
         __tmSummarySyncGroupPicker(root, groupIds);
     }
 
-    async function __tmSummaryEnsureTasksForFilter(ctx, filter) {
-        if (!ctx || typeof ctx !== 'object') return;
-        const f = (filter && typeof filter === 'object') ? filter : {};
-        const groupDocIdsMap = (ctx.groupDocIdsMap && typeof ctx.groupDocIdsMap === 'object') ? ctx.groupDocIdsMap : {};
-        let targetDocIds = [];
-        const docId = String(f.docId || '__all__').trim();
-        const groupIds = __tmSummaryGetGroupIds(f);
-        if (docId && docId !== '__all__') {
-            targetDocIds = [docId];
-        } else if (!groupIds.includes('__all__')) {
-            const ids = new Set();
-            groupIds.forEach((groupId) => {
-                (Array.isArray(groupDocIdsMap[groupId]) ? groupDocIdsMap[groupId] : []).forEach((id) => ids.add(String(id)));
-            });
-            targetDocIds = Array.from(ids);
-        } else {
-            return;
-        }
-        const ids = Array.from(new Set(targetDocIds.map((id) => String(id || '').trim()).filter(Boolean)));
-        if (!ids.length) return;
-
-        let tasks = await __tmSummaryLoadTasksByDocs(ids);
-        const hitDocIds = new Set(tasks.map((t) => String(t?.docId || t?.root_id || '').trim()).filter(Boolean));
-        const missingDocIds = ids.filter((id) => !hitDocIds.has(id));
-        if (missingDocIds.length > 0) {
-            for (const missingId of missingDocIds) {
-                const extra = await __tmSummaryLoadTasksByDocFallback(missingId);
-                if (extra.length > 0) tasks = tasks.concat(extra);
+    // One complete, versioned snapshot per open summary. Switching filters is
+    // local; a new read replaces everything, including deleted repeat instances.
+    async function __tmSummaryEnsureTasksForFilter(ctx, filter, refresh = false, current = () => true) {
+        if (!refresh && ctx.readToken && __tmIsTaskReadTokenCurrent(ctx.readToken)) return false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const scopeToken = __tmCaptureTaskReadToken();
+            const scope = await __tmSummaryBuildGroupScope();
+            if (!current()) return false;
+            if (!__tmIsTaskReadTokenCurrent(scopeToken)) continue;
+            const readToken = __tmCaptureTaskReadToken(scope.allDocIds);
+            const tasks = await __tmSummaryLoadTasksByDocs(scope.allDocIds, { forceFresh: true });
+            if (!current()) return false;
+            if (!__tmIsTaskReadTokenCurrent(readToken)) continue;
+            const docTaskCount = {};
+            const docNameMap = { ...ctx.docNameMap };
+            for (const task of tasks) {
+                const id = String(task?.docId || task?.root_id || '').trim();
+                if (!id) continue;
+                docTaskCount[id] = (docTaskCount[id] || 0) + 1;
+                docNameMap[id] = String(task.docName || task.doc_name || docNameMap[id] || id).trim();
             }
+            Object.assign(ctx, scope, { readToken, summaryTasks: tasks, docNameMap, docTaskCount, summaryH2ResolvedIds: new Set() });
+            return true;
         }
-        const prev = Array.isArray(ctx.summaryTasks) ? ctx.summaryTasks : [];
-        const merged = new Map();
-        const previousById = new Map();
-        prev.forEach((t) => {
-            const id = String(t?.id || '').trim();
-            if (!id) return;
-            merged.set(id, t);
-            previousById.set(id, t);
-        });
-        const refreshedSourceIds = new Set(tasks
-            .filter((task) => task?.isRecurringInstance !== true && !String(task?.id || '').startsWith('repeatinst:'))
-            .map((task) => String(task?.id || '').trim())
-            .filter(Boolean));
-        if (refreshedSourceIds.size > 0) {
-            Array.from(merged.entries()).forEach(([id, task]) => {
-                const sourceId = String(task?.sourceTaskId || task?.recurringSourceTaskId || '').trim();
-                if (refreshedSourceIds.has(id) || (sourceId && refreshedSourceIds.has(sourceId))) merged.delete(id);
-            });
-        }
-        tasks.forEach((t) => {
-            const id = String(t?.id || '').trim();
-            const previous = id ? previousById.get(id) : null;
-            if (previous && ctx.summaryH2ResolvedIds instanceof Set && ctx.summaryH2ResolvedIds.has(id)) {
-                t.h2 = String(previous?.h2 || '').trim();
-                t.h2Id = String(previous?.h2Id || '').trim();
-            }
-            if (id) merged.set(id, t);
-            const did = String(t?.docId || t?.root_id || '').trim();
-            if (did) {
-                ctx.docNameMap = (ctx.docNameMap && typeof ctx.docNameMap === 'object') ? ctx.docNameMap : {};
-                if (!ctx.docNameMap[did]) ctx.docNameMap[did] = String(t?.docName || '').trim() || did;
-            }
-        });
-        ctx.summaryTasks = Array.from(merged.values());
-        const nextCount = {};
-        (ctx.summaryTasks || []).forEach((t) => {
-            const did = String(t?.docId || t?.root_id || '').trim();
-            if (!did) return;
-            nextCount[did] = Number(nextCount[did] || 0) + 1;
-        });
-        ctx.docTaskCount = nextCount;
+        throw new Error(__tmT('task.batchReadFailed'));
     }
 
     function __tmSummaryAttachSchedules(tasks, schedules) {
@@ -1205,7 +1132,7 @@
         }
     }
 
-    async function __tmSummaryUpdatePreview(root, ctx, filter) {
+    async function __tmSummaryUpdatePreview(root, ctx, filter, refresh = false) {
         const revision = ++ctx.previewRevision;
         const current = () => state.summaryModal === root && revision === ctx.previewRevision;
         const outputButtons = root.querySelectorAll('[data-tm-summary-action="copy"], [data-tm-summary-action="export"]');
@@ -1214,29 +1141,37 @@
         editor.readOnly = true;
         let warning = '';
         try {
-            await __tmSummaryEnsureTasksForFilter(ctx, filter);
-            await __tmSummaryEnsureH2Contexts(ctx, filter);
-            if (!current()) return false;
-            const tasks = __tmSummaryCollectTasks(ctx, filter);
-            if (filter.fields.schedules && tasks.length) {
-                try {
-                    if (!globalThis.__tmCalendar) await globalThis.__taskHorizonEnsureCalendarAssets?.();
-                    if (!current()) return false;
-                    const ids = new Set(tasks.map(task => task.id));
-                    const historyOnlyDays = new Map();
-                    for (const task of tasks) {
-                        if (!task.sourceTaskId || !task.plannedDate || ids.has(task.sourceTaskId)) continue;
-                        if (!historyOnlyDays.has(task.sourceTaskId)) historyOnlyDays.set(task.sourceTaskId, new Set());
-                        historyOnlyDays.get(task.sourceTaskId).add(task.plannedDate);
+            let tasks;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                warning = '';
+                const reloaded = await __tmSummaryEnsureTasksForFilter(ctx, filter, refresh || attempt > 0, current);
+                if (!current()) return false;
+                if (reloaded) __tmSummaryRefreshDocOptions(root, ctx);
+                await __tmSummaryEnsureH2Contexts(ctx, filter);
+                if (!current()) return false;
+                tasks = __tmSummaryCollectTasks(ctx, filter);
+                if (filter.fields.schedules && tasks.length) {
+                    try {
+                        if (!globalThis.__tmCalendar) await globalThis.__taskHorizonEnsureCalendarAssets?.();
+                        if (!current()) return false;
+                        const ids = new Set(tasks.map(task => task.id));
+                        const historyOnlyDays = new Map();
+                        for (const task of tasks) {
+                            if (!task.sourceTaskId || !task.plannedDate || ids.has(task.sourceTaskId)) continue;
+                            if (!historyOnlyDays.has(task.sourceTaskId)) historyOnlyDays.set(task.sourceTaskId, new Set());
+                            historyOnlyDays.get(task.sourceTaskId).add(task.plannedDate);
+                        }
+                        for (const id of historyOnlyDays.keys()) ids.add(id);
+                        const schedules = await globalThis.__tmCalendar.listTaskSchedulesByTaskIds(ids, { start: filter.start, end: filter.end, historyOnlyDays });
+                        __tmSummaryAttachSchedules(tasks, schedules);
+                    } catch (error) {
+                        warning = __tmT("settings.summarySchedulesUnavailable");
                     }
-                    for (const id of historyOnlyDays.keys()) ids.add(id);
-                    const schedules = await globalThis.__tmCalendar.listTaskSchedulesByTaskIds(ids, { start: filter.start, end: filter.end, historyOnlyDays });
-                    __tmSummaryAttachSchedules(tasks, schedules);
-                } catch (error) {
-                    warning = __tmT("settings.summarySchedulesUnavailable");
                 }
+                if (!current()) return false;
+                if (!ctx.readToken || __tmIsTaskReadTokenCurrent(ctx.readToken)) break;
+                if (attempt) throw new Error(__tmT('task.batchReadFailed'));
             }
-            if (!current()) return false;
             const view = { warning };
             const md = __tmSummaryGenerateMarkdown(tasks, filter, ctx, view);
             ctx.generated = warning ? md + '\n\n> ' + warning : md;
@@ -1752,7 +1687,7 @@
             const changed = !ctx.loading && !refresh;
             if (changed) __tmSummarySaveFilter(filter);
             syncControls(filter);
-            const update = __tmSummaryUpdatePreview(root, ctx, filter);
+            const update = __tmSummaryUpdatePreview(root, ctx, filter, refresh);
             const revision = ctx.previewRevision;
             try {
                 const success = await update;
@@ -1941,25 +1876,14 @@
         if (state.summaryModal !== root) return;
         try {
             const docNamesPromise = __tmSummaryBuildDocNameMapByGroups(docNameMap);
-            const scopePromise = Promise.all([
-                __tmSummaryBuildGroupScope(),
-                typeof __tmRefreshCustomFieldScopeMembership === 'function' ? __tmRefreshCustomFieldScopeMembership() : null,
-            ]);
-            const summaryTasksPromise = scopePromise.then(([scope]) => __tmSummaryLoadTasksByDocs(scope.allDocIds));
-            const [resolvedDocNameMap, [groupScope], summaryTasks] = await Promise.all([docNamesPromise, scopePromise, summaryTasksPromise]);
-            if (state.summaryModal !== root) return;
-
-            Object.assign(docNameMap, resolvedDocNameMap);
-            ctx.groupDocIdsMap = groupScope.groupDocIdsMap;
-            ctx.docGroupIdsMap = groupScope.docGroupIdsMap;
-            ctx.allDocIds = groupScope.allDocIds;
-            ctx.summaryTasks = summaryTasks;
-            summaryTasks.forEach((task) => {
-                const docId = String(task?.docId || task?.root_id || '').trim();
-                if (!docId) return;
-                ctx.docTaskCount[docId] = Number(ctx.docTaskCount[docId] || 0) + 1;
-                if (!docNameMap[docId]) docNameMap[docId] = String(task?.docName || '').trim() || docId;
-            });
+            const current = () => state.summaryModal === root;
+            const loadTasks = async () => {
+                if (typeof __tmRefreshCustomFieldScopeMembership === 'function') await __tmRefreshCustomFieldScopeMembership();
+                if (current()) await __tmSummaryEnsureTasksForFilter(ctx, null, true, current);
+            };
+            const [names] = await Promise.all([docNamesPromise, loadTasks()]);
+            if (!current()) return;
+            ctx.docNameMap = { ...names, ...ctx.docNameMap };
             __tmSummaryRefreshDocOptions(root, ctx);
             __tmSummaryApplySavedFilter(root, savedFilter, { includeDoc: true });
             await commit();

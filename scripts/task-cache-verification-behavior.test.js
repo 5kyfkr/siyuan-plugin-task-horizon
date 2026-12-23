@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('./i18n-vm-fixture');
 const root = path.join(__dirname, '../src/task-horizon/main');
 const dialog = fs.readFileSync(path.join(root, '30-dialogs-and-ui-foundation.js'), 'utf8');
+const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
 const apiSource = fs.readFileSync(path.join(root, '20-api-and-runtime-services.js'), 'utf8');
 const refreshSource = fs.readFileSync(path.join(root, 'render/39-render-doc-group-sync-and-refresh.js'), 'utf8');
 const guardStart = refreshSource.indexOf('    function __tmCaptureRefreshLoadGuard(');
@@ -17,6 +18,9 @@ const probeStart = dialog.indexOf('    async function __tmProbeCurrentGroupTaskF
 const verifyStart = dialog.indexOf('    async function __tmVerifyCachedTaskScope(');
 const verifyEnd = dialog.indexOf('    function __tmScheduleDocGroupSwitchVerifyAfterFirstPaint(');
 assert.ok(probeStart > 0 && verifyStart > probeStart && verifyEnd > verifyStart);
+const previewRetryStart = loader.indexOf('    async function __tmVerifyPreviewScopeWithViewRetry(');
+const previewRetryEnd = loader.indexOf('\n    }', previewRetryStart) + 6;
+assert.ok(previewRetryStart > 0 && previewRetryEnd > previewRetryStart);
 const id = (n) => `20260925000000-${String(n).padStart(7, '0')}`;
 const tick = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function deferred() { let resolve; const promise = new Promise((yes) => { resolve = yes; }); return { promise, resolve }; }
@@ -133,6 +137,7 @@ test('cancelled manual and foreground refresh cannot acknowledge dirty data or s
         const switchGroup = () => { state.uiInlineLoadingToken = ++state.openToken; data.currentGroupId = 'next'; };
         const ctx = vm.createContext({
             state, SettingsStore: { data }, HTMLElement, document: { body: { contains: () => true } }, window: {},
+            __tmIsBoardScopePending: () => false,
             __tmCaptureRefreshUiState: () => ({ viewMode: 'list', activeDocId: 'all', session: { ...data } }),
             __tmT: key => key, hint: (_, kind) => { events.push(kind); return {}; }, __tmRemoveHint: () => events.push('dismiss'),
             __tmSetInlineLoading: (active, options) => { state.uiInlineLoadingToken = active ? options.token : 0; },
@@ -220,6 +225,23 @@ test('two simultaneous verifications share the same pending metadata request', a
     assert.equal(h.context.state.__tmCachedScopeVerifyInFlight, null);
 });
 
+test('precomputed freshness still rejects a task-store write that overlaps verification', async () => {
+    const readToken = {};
+    const h = harness({
+        __tmTaskStore: {
+            captureRead: () => readToken,
+            isReadCurrent: () => false,
+        },
+    });
+    const result = await h.verify({
+        freshness: { status: 'changed', changedDocIds: [id(0)] },
+        readToken,
+    });
+    assert.equal(result.complete, false);
+    assert.equal(h.calls.batches.length, 0);
+    assert.equal(h.calls.full, 0);
+});
+
 test('group index paint schedules the shared verifier; a superseded probe cannot refresh or persist', async () => {
     const loader = fs.readFileSync(path.join(root, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
     const start = loader.indexOf('        const scheduleSilentVerifyAfterCacheFirstPaint =');
@@ -229,7 +251,7 @@ test('group index paint schedules the shared verifier; a superseded probe cannot
     for (const superseded of [false, true]) {
         const pending = deferred(), work = [], saved = [];
         const h = harness({
-            isSwitchDocGroupLoad: true, skipRender: false, isTokenCurrent: () => true,
+            activeBoardPreview: null, isSwitchDocGroupLoad: true, skipRender: false, isTokenCurrent: () => true,
             __tmGetBackgroundRefreshGateMeta: () => ({ allowRun: true }),
             __tmSyncRemoteDocGroupSettingsIfNeeded: async () => {},
             __tmProbeCurrentGroupTaskFreshness: () => { h.calls.probe++; return pending.promise; },
@@ -249,7 +271,9 @@ test('group index paint schedules the shared verifier; a superseded probe cannot
         await verify;
         assert.equal(h.calls.batches.length, 0);
         assert.equal(saved.length, superseded ? 0 : 1);
-        if (!superseded) assert.equal(saved[0].source, 'switch-doc-group:task-index-verify');
+        if (!superseded) {
+            assert.equal(saved[0].source, 'switch-doc-group:task-index-verify');
+        }
     }
 });
 
@@ -266,7 +290,7 @@ test('a definite session miss overlaps snapshot and count reads; neither can byp
             getCurrentViewMode: () => 'kanban', isTokenCurrent: () => current,
             skipRender: false, forceFreshTasks: false, forceFullLoadBudget: false, preferFastFirstPaint: true,
             skipSessionRestoreFirstPaint: false, skipDocSessionRestoreFirstPaint: false, stableSwitchNeedsCompleteLoad: false,
-            skipSnapshotFirstPaint: false, snapshotFirstPaintCachedOnly: false, __tmBuildDocUpdatedFingerprintMap: () => new Map(),
+            boardSnapshotFirstPaint: false, skipSnapshotFirstPaint: false, snapshotFirstPaintCachedOnly: false, __tmBuildDocUpdatedFingerprintMap: () => new Map(),
             __tmGroupSessionTaskCache: new Map([[scenario === 'group' ? 'all' : 'other', {}]]),
             __tmBuildGroupSessionTaskCacheKey: options => options.groupId,
             __tmDocSessionTaskCache: new Map((scenario === 'documents' ? ids : scenario === 'partial' ? ids.slice(0, 1) : []).map(key => [key, {}])),
@@ -332,6 +356,35 @@ test('checklist, kanban and combination boards await index reload before verific
         await Promise.all([loading, verifying]);
         assert.deepEqual(events, superseded ? ['reload', 'done'] : ['reload', 'done', 'probe', ...(mode === 'comboBoard' ? [] : ['session'])]);
         assert.equal(h.context.state.__tmCacheFirstPaintNeedsVerify, superseded);
+    }
+});
+
+test('silent verification can fill a missing index checkpoint only for the original complete scope', async () => {
+    for (const scenario of ['unchanged', 'incomplete', 'superseded', 'new-scope', 'other-tab', 'no-request']) {
+        const work = [], saved = [];
+        const { context: c } = harness({
+            __tmShouldDeferMainViewRefreshForActiveScroll: () => false, __tmGetVisibleTaskFingerprint: () => 'same',
+            __tmTaskSnapshotService: { schedulePersist: opts => saved.push(opts) },
+            setTimeout: fn => work.push(fn), __tmScheduleIdleTask: fn => work.push(fn),
+        });
+        vm.runInContext(dialog.slice(dialog.indexOf('    function __tmScheduleSilentCacheVerifyAfterFirstPaint('), probeStart), c);
+        c.state.activeDocId = 'all';
+        const docIds = c.state.__tmLoadedDocIdsForTasks;
+        c.__tmVerifyCachedTaskScope = async () => {
+            if (scenario === 'superseded') c.state.openToken++;
+            if (scenario === 'new-scope') c.state.__tmLoadedDocIdsForTasks = [...docIds];
+            if (scenario === 'other-tab') c.state.activeDocId = docIds[0];
+            return { complete: scenario !== 'incomplete', changed: false };
+        };
+        c.__tmScheduleSilentCacheVerifyAfterFirstPaint({ source: 'shortcut:task-index-cache',
+            indexCheckpoint: scenario === 'no-request' ? null : { docIds, activeDocId: 'all' } });
+        work.shift()();
+        await work.shift()();
+        assert.equal(saved.length, scenario === 'unchanged' ? 1 : 0, scenario);
+        if (saved.length) {
+            assert.equal(saved[0].onlyIfMissing, true);
+            assert.equal(saved[0].docIds, docIds);
+        }
     }
 });
 
@@ -492,6 +545,72 @@ test('closing the view during a batch stops dispatch and stale cache persistence
     assert.equal(h.calls.projection + h.calls.index.length + h.calls.snapshot.length, 0);
 });
 
+test('a regular-view switch reports a retryable abort without publishing or escalating', async () => {
+    for (const committed of [false, true]) {
+        const h = harness();
+        h.context.state.viewMode = 'checklist';
+        h.context.__tmRefreshAffectedDocsIncrementally = async (options) => {
+            h.calls.batches.push(options);
+            await tick();
+            h.context.state.viewMode = 'kanban';
+            return committed;
+        };
+        const result = await h.verify({
+            source: 'board-snapshot-refresh',
+            freshness: { status: 'changed', changedDocIds: [id(1)], docFreshnessMap: new Map() },
+        });
+        assert.equal(result.complete, false);
+        assert.equal(result.reason, 'view-changed');
+        assert.equal(result.changed === true, committed, 'a committed repair must request a repaint after retry');
+        if (committed) assert.deepEqual(Array.from(result.changedDocIds), [id(1)]);
+        assert.equal(h.calls.batches.length, 1);
+        assert.equal(h.calls.projection + h.calls.full + h.calls.index.length + h.calls.snapshot.length, 0);
+    }
+});
+
+test('preview verification retries in the new view and repaints a committed repair', async () => {
+    const context = vm.createContext({ setTimeout, Promise });
+    vm.runInContext(loader.slice(previewRetryStart, previewRetryEnd), context);
+    const seen = [], probes = [];
+    let reads = 0, canContinue = true;
+    const result = await context.__tmVerifyPreviewScopeWithViewRetry({
+        freshness: { status: 'changed', changedDocIds: [id(1)] }, readToken: 'read-1',
+        verify: async ({ freshness, readToken }) => {
+            seen.push([freshness.status, readToken]);
+            if (seen.length === 1) return { complete: false, reason: 'view-changed', changed: true };
+            return { complete: true, changed: false, incremental: true };
+        },
+        probe: async () => { probes.push(true); return { status: 'unchanged' }; },
+        captureRead: () => `read-${++reads + 1}`,
+        canContinue: () => canContinue,
+    });
+    assert.deepEqual(seen, [['changed', 'read-1'], ['unchanged', 'read-2']]);
+    assert.deepEqual(probes, [true]);
+    assert.equal(result.attempts, 2);
+    assert.equal(result.verified.complete, true);
+    assert.equal(result.verified.changed, true, 'a row already committed before the switch still needs a diff/repaint');
+    assert.equal(result.verified.incremental, true);
+
+    let retryCalls = 0;
+    const failed = await context.__tmVerifyPreviewScopeWithViewRetry({
+        verify: async () => { retryCalls += 1; return { complete: false, reason: 'read-token-stale' }; },
+        probe: async () => { throw new Error('a non-view failure must not probe again'); },
+        canContinue: () => true,
+    });
+    assert.equal(failed.attempts, 1);
+    assert.equal(failed.verified.complete, false);
+    assert.equal(retryCalls, 1);
+
+    let canContinueChecks = 0;
+    const cancelled = await context.__tmVerifyPreviewScopeWithViewRetry({
+        verify: async () => ({ complete: false, reason: 'view-changed' }),
+        canContinue: () => ++canContinueChecks === 1,
+        probe: async () => { throw new Error('a cancelled retry must not probe again'); },
+    });
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.attempts, 1);
+});
+
 test('a failed metadata transport keeps the snapshot without amplifying reads', async () => {
     const h = harness();
     const result = await h.verify({ freshness: { status: 'unknown', readFailure: true } });
@@ -594,6 +713,24 @@ test('697 documents use four compact aggregate queries rather than individual ta
     assert.equal(statements.length, 4);
     assert.equal(result.map.size, 697);
     assert.equal(result.unavailable, false);
+});
+
+test('only an explicit, complete count can certify an empty or populated document', async () => {
+    const row = { doc_id: id(0), doc_updated: '20261212120000', task_count: '0', task_fingerprint: '' };
+    const read = (data, extra = {}) => metadataApi(async () => ({ code: 0, data, ...extra }))
+        .getTaskFreshnessByDocuments([row.doc_id]);
+    const empty = await read([row]);
+    assert.equal(empty.unavailable, false);
+    assert.equal(empty.map.get(row.doc_id).taskCount, 0);
+    const valid = { ...row, task_count: 2, task_fingerprint: `${id(2)}:b:1,${id(1)}:a:0` };
+    assert.equal((await read([valid])).map.get(row.doc_id).taskFingerprint, `${id(1)}:a:0,${id(2)}:b:1`);
+    for (const task_count of [null, undefined, '', -1, 1.5, 'NaN', 1]) {
+        assert.equal((await read([{ ...row, task_count }])).unavailable, true);
+    }
+    assert.equal((await read([valid, valid])).unavailable, true);
+    for (const flags of [{ readFailure: true }, { truncated: true }, { queryLimit: { truncated: true } }]) {
+        assert.equal((await read([row], flags)).readFailure, true);
+    }
 });
 
 test('metadata transport failure stops the remaining chunks immediately', async () => {

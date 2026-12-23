@@ -275,6 +275,221 @@ runtime = runtime.slice(0, startup) + `
         cardFields: () => __tmGetTaskCardFieldList('kanban'),
         returnScope: __tmRememberCustomBoardReturnScope, cancel: __tmCancelProgressiveViewRender,
         html: () => __tmBuildRenderSceneKanbanBodyHtml({ customBoardColumns: state.customBoardProjection }),
+        checkOrderPatch(mode, scenario) {
+            const saved = { viewMode: state.viewMode, filteredTasks: state.filteredTasks,
+                customBoardProjection: state.customBoardProjection, groupByDocName: state.groupByDocName,
+                currentRule: state.currentRule, filterRules: state.filterRules };
+            const previousMode = __tmGetKanbanBoardMode();
+            try {
+                __tmSetKanbanBoardModeState('heading');
+                state.viewMode = mode;
+                state.groupByDocName = false;
+                state.currentRule = scenario === 'doc-flow' ? null : 'sequence';
+                state.filterRules = [{ id: 'sequence', sort: [{ field: 'priority', order: 'asc' }] }];
+                const first = [window.tasks[0], window.tasks[25]], second = [window.tasks[2], window.tasks[27]];
+                state.filteredTasks = [...first, ...second];
+                state.customBoardProjection = saved.customBoardProjection.slice(0, 2).map((col, i) => ({ ...col, tasks: i ? second : first }));
+                __tmStartBoardSnapshotPreview();
+                render();
+                const preview = __tmCaptureBoardRefreshView(state.modal);
+                const body = state.modal.querySelector('.tm-kanban');
+                const untouched = body.querySelector('[data-id="' + second[0].id + '"]');
+                const firstId = () => body.querySelector('.tm-kanban-card')?.dataset.id;
+                const original = firstId();
+                if (mode === 'comboBoard') state.customBoardProjection[0].tasks = first.slice().reverse();
+                else state.filteredTasks = scenario === 'interleave' ? [first[0], ...second, first[1]] : [first[1], first[0], ...second];
+                const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                return { result, kept: body.isConnected && untouched?.isConnected, moved: firstId() !== original };
+            } finally {
+                __tmSetKanbanBoardModeState(previousMode);
+                Object.assign(state, saved, { __tmBoardSnapshotPreview: null });
+                render();
+            }
+        },
+        checkSnapshotLanes(scenario) {
+            const saved = { viewMode: state.viewMode, flatTasks: state.flatTasks, filteredTasks: state.filteredTasks,
+                groupByDocName: state.groupByDocName, currentRule: state.currentRule, filterRules: state.filterRules };
+            const previousMode = __tmGetKanbanBoardMode();
+            const publish = tasks => {
+                state.flatTasks = { ...saved.flatTasks, ...Object.fromEntries(tasks.map(task => [task.id, task])) };
+                __tmTaskStore.acceptAuthoritative(tasks);
+                state.filteredTasks = [tasks[0], tasks[1], window.tasks[2]];
+            };
+            try {
+                __tmSetKanbanBoardModeState('heading');
+                Object.assign(state, { viewMode: 'kanban', groupByDocName: false, filterRules: [], currentRule: null });
+                const rows = [0, 25, 50].map((index, i) => ({ ...window.tasks[index], docSeq: i + 1 }));
+                if (scenario === 'child') rows[2].parentTaskId = rows[0].id;
+                publish(rows);
+                __tmStartBoardSnapshotPreview();
+                render();
+                const preview = __tmCaptureBoardRefreshView(state.modal);
+                if (scenario === 'tabs') {
+                    const tabs = JSON.parse(preview.shell['doc-tabs']);
+                    tabs[0][1] = 'Sensitive title';
+                    tabs[0][5].hasUndone = !tabs[0][5].hasUndone;
+                    tabs.pop();
+                    tabs.push(['private-id', 'Secret document']);
+                    preview.shell['doc-tabs'] = JSON.stringify(tabs.reverse());
+                    const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                    return { result };
+                }
+                const board = state.modal.querySelector('.tm-kanban');
+                const firstCard = () => board.querySelector('.tm-kanban-card');
+                const progress = () => Number(board.querySelector('.tm-kanban-col-progress')?.dataset.progressDone);
+                const card = firstCard(), done = progress();
+                const next = rows.map(t => ({ ...t, docSeq: t.docSeq + 100 }));
+                if (scenario === 'move') next[1].docSeq = 10;
+                if (scenario === 'hidden') next[2].content = 'Filtered edit';
+                if (scenario === 'progress' || scenario === 'child') Object.assign(next[2], { done: true, markdown: '- [x] Done' });
+                publish(next);
+                const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                return { result, kept: board.isConnected, sameCard: card === firstCard(),
+                    moved: firstCard().dataset.id !== card.dataset.id, progress: progress() - done };
+            } finally {
+                __tmSetKanbanBoardModeState(previousMode);
+                Object.assign(state, saved, { __tmBoardSnapshotPreview: null });
+                __tmTaskStore.acceptAuthoritative(Object.values(saved.flatTasks), {
+                    replaceDocuments: true, replaceStructure: true, docIds: window.docs });
+                render();
+            }
+        },
+        checkDeferredRemoval(mode) {
+            const saved = { viewMode: state.viewMode, flatTasks: state.flatTasks, filteredTasks: state.filteredTasks,
+                customBoardProjection: state.customBoardProjection, taskTree: state.taskTree };
+            try {
+                state.viewMode = mode;
+                __tmStartBoardSnapshotPreview();
+                render();
+                const preview = __tmCaptureBoardRefreshView(state.modal);
+                const hidden = { ...preview, flat: { ...saved.flatTasks, hidden: { id: 'hidden' } } };
+                const invisible = __tmConfirmBoardRefreshView(hidden, state.modal);
+                state.flatTasks = { ...saved.flatTasks, hidden: { id: 'hidden', content: 'Not visible' } };
+                const ignored = __tmConfirmBoardRefreshView(hidden, state.modal);
+                const card = state.modal.querySelector('.tm-kanban-card[data-id]');
+                const header = '.tm-kanban-col-title .tm-badge--count';
+                const counts = () => Array.from(state.modal.querySelectorAll(header), node => Number(node.textContent));
+                const before = counts();
+                const id = saved.filteredTasks.findLast(t => !state.modal.querySelector('.tm-kanban-card[data-id="' + t.id + '"]')).id;
+                const keep = task => task.id !== id;
+                const remove = group => ({ ...group, tasks: group.tasks.filter(keep) });
+                state.flatTasks = { ...saved.flatTasks };
+                delete state.flatTasks[id];
+                state.filteredTasks = saved.filteredTasks.filter(keep);
+                state.taskTree = saved.taskTree.map(remove);
+                if (mode === 'comboBoard') state.customBoardProjection = saved.customBoardProjection.map(remove);
+                const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                return { result, invisible, ignored, kept: card.isConnected,
+                    decremented: counts().filter((n, i) => n === before[i] - 1).length };
+            } finally {
+                Object.assign(state, saved, { __tmBoardSnapshotPreview: null });
+                render();
+            }
+        },
+        checkFieldDiffs() {
+            const original = state.flatTasks;
+            const preview = __tmCaptureBoardRefreshView(state.modal);
+            preview.flat = { ...original };
+            state.flatTasks = { ...original };
+            try {
+                const scores = [[null, 3], [__tmComputePriorityScore(Object.values(original)[1]) + 1, null], ['5', 5], [6, 7]];
+                const ids = Object.keys(original).slice(0, scores.length);
+                ids.forEach((id, i) => {
+                    preview.flat[id] = { ...original[id], priorityScore: scores[i][0] };
+                    state.flatTasks[id] = { ...original[id], priorityScore: scores[i][1] };
+                });
+                Object.assign(preview.flat[ids[0]], { taskBackgroundColor: '', taskDateColor: '#123456', dateMode: 'manual', hash: 'secret-hash', customFieldValues: { privateA: 'sensitive', privateB: [] },
+                    __tmLoadedCustomFieldIds: ['privateA', 'privateB'] });
+                Object.assign(state.flatTasks[ids[0]], { taskBackgroundColor: 'blue', taskDateColor: '', dateMode: 'rollup', hash: 'secret-hash', customFieldValues: { privateA: 'updated', privateC: 0 },
+                    __tmLoadedAllCustomFields: true });
+                __tmTaskStore.acceptAuthoritative(ids.map(id => state.flatTasks[id]), { replaceDocuments: true, replaceStructure: true });
+                state.customBoardProjection = state.customBoardProjection.map(column => ({
+                    ...column, tasks: column.tasks.map(task => state.flatTasks[task.id] || task),
+                }));
+                const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                const card = state.modal.querySelector('[data-id="' + ids[0] + '"]');
+                return { result, background: card?.getAttribute('data-tm-task-background') || '' };
+            } finally {
+                state.flatTasks = original;
+                render();
+            }
+        },
+        checkScopedPreviewOrder() {
+            const previous = state.__tmCustomBoardSequenceScopesByBoard;
+            const pinned = SettingsStore.data.docPinnedByGroup;
+            try {
+                const [a, b, c] = window.docs;
+                SettingsStore.data.docPinnedByGroup = { work: [c], all: [a] };
+                state.__tmCustomBoardSequenceScopesByBoard = { board: [
+                    { kind: 'docGroup', boardKey: 'all', docIds: [b] },
+                    { kind: 'docGroup', boardKey: 'work', docIds: [a, c] },
+                    { kind: 'tabGroup', boardKey: 'work', docIds: [b] },
+                ] };
+                const saved = { key: __tmGetDocTabOrderSettingsKey(), byGroup: { home: [b, a] } };
+                const { byGroup } = __tmBuildComboBoardPreviewDocOrder(saved, ['all', 'work', 'home'], [a, b, c]);
+                return { all: byGroup.all.length === 3 && byGroup.all[0] === a,
+                    local: byGroup.work.join() === [c, a].join(), saved: byGroup.home.join() === [b, a].join() };
+            } finally {
+                state.__tmCustomBoardSequenceScopesByBoard = previous;
+                SettingsStore.data.docPinnedByGroup = pinned;
+            }
+        },
+        checkSeparateDocGroups() {
+            const saved = { showCompletedTasks: state.showCompletedTasks, customBoardProjection: state.customBoardProjection,
+                __tmDocTabOrderByGroup: state.__tmDocTabOrderByGroup };
+            const settings = { customBoardSets: SettingsStore.data.customBoardSets, pinTasksWithinGroups: SettingsStore.data.pinTasksWithinGroups,
+                completedTasksInlineInGroups: SettingsStore.data.completedTasksInlineInGroups };
+            try {
+                const [a, b, pinned, done, child] = window.tasks;
+                const tasks = [a, b, { ...pinned, pinned: true }, { ...done, done: true, markdown: '- [x] Done' }, { ...child, parentTaskId: a.id }];
+                const ids = tasks.map(t => t.root_id);
+                state.customBoardProjection = [{ ...state.customBoardProjection[0], groupMode: 'doc', tasks }];
+                Object.assign(SettingsStore.data, { pinTasksWithinGroups: false, completedTasksInlineInGroups: false });
+                state.showCompletedTasks = true;
+                SettingsStore.data.customBoardSets = settings.customBoardSets.map(set => ({ ...set, showCompletedTasks: true }));
+                state.__tmDocTabOrderByGroup = { all: ids };
+                render();
+                const preview = __tmCaptureBoardRefreshView(state.modal);
+                const title = state.modal.querySelector('.tm-kanban-group-title');
+                state.__tmDocTabOrderByGroup = { all: [...ids.slice(2).reverse(), ...ids.slice(0, 2)] };
+                const result = __tmConfirmBoardRefreshView(preview, state.modal);
+                Object.assign(SettingsStore.data, { pinTasksWithinGroups: true, completedTasksInlineInGroups: true });
+                const inline = __tmGetComboBoardRefreshDocOrders()[0];
+                return { result, kept: title.isConnected,
+                    grouped: preview.docOrders[0].map(id => ids.indexOf(id)), inline: inline.map(id => ids.indexOf(id)) };
+            } finally {
+                Object.assign(state, saved);
+                Object.assign(SettingsStore.data, settings);
+                render();
+            }
+        },
+        checkDocOrderRefresh() {
+            const column = state.customBoardProjection[0];
+            const previousMode = column.groupMode;
+            const previousOrders = state.__tmDocTabOrderByGroup;
+            try {
+                column.groupMode = 'doc';
+                state.__tmDocTabOrderByGroup = {};
+                render();
+                const firstGroup = () => state.modal.querySelector('[data-col-key="custom:a"] .tm-kanban-group-title')?.dataset.groupKey;
+                const untouched = state.modal.querySelector('[data-col-key="custom:b"] .tm-kanban-col-header');
+                const preview = __tmCaptureBoardRefreshView(state.modal);
+                const baselineOrder = preview.docOrders[0];
+                const original = firstGroup();
+                state.__tmDocTabOrderByGroup = { all: baselineOrder };
+                const equivalent = __tmConfirmBoardRefreshView(preview, state.modal);
+                const reversed = baselineOrder.slice().reverse();
+                state.__tmDocTabOrderByGroup = { all: reversed };
+                const changed = __tmConfirmBoardRefreshView(preview, state.modal);
+                return { equivalent, changed, docs: reversed.length,
+                    visible: original === 'custom:a:doc:' + baselineOrder[0] && firstGroup() === 'custom:a:doc:' + reversed[0],
+                    untouched: untouched.isConnected && preview.modal === state.modal };
+            } finally {
+                column.groupMode = previousMode;
+                state.__tmDocTabOrderByGroup = previousOrders;
+                render();
+            }
+        },
         snapshotView: __tmBuildTaskSnapshotViewState, restoreSnapshotView: __tmRestoreTaskSnapshotViewState,
         refreshCache: () => __tmScheduleCustomBoardProjectionRefresh('set-test'),
         fullLoads: 0, batches: [], verifies: 0,
@@ -350,6 +565,41 @@ runtime = runtime.slice(0, startup) + `
         assert.equal(first.total, 180);
         assert.ok(first.cards > 0 && first.cards <= 40, 'initial render must bound cards rather than create all repeated occurrences: ' + JSON.stringify(first));
         console.log('combination-board initial paint:', first);
+        for (const scenario of ['interleave', 'doc-flow']) {
+            const result = await page.evaluate(s => comboTest.checkOrderPatch('kanban', s), scenario);
+            assert.equal(result.kept, true, scenario);
+            assert.equal(result.moved, false, `${scenario}: unchanged visible order must keep the live card nodes`);
+        }
+        assert.deepEqual(await page.evaluate(() => comboTest.checkSnapshotLanes('tabs')), { result: '' });
+        for (const scenario of ['offset', 'move', 'hidden', 'progress', 'child']) {
+            const lane = await page.evaluate(s => comboTest.checkSnapshotLanes(s), scenario);
+            const label = scenario + ': ' + JSON.stringify(lane);
+            assert.equal(lane.kept, true, label);
+            assert.equal(lane.moved, scenario === 'move', label);
+            if (scenario === 'progress' || scenario === 'child') {
+                assert.equal(lane.progress, 1, label);
+            }
+            if (scenario === 'offset' || scenario === 'hidden') assert.equal(lane.sameCard, true, label);
+        }
+        for (const mode of ['kanban', 'comboBoard']) {
+            assert.deepEqual(await page.evaluate(mode => comboTest.checkOrderPatch(mode, 'reorder'), mode),
+                { result: 'columns', kept: true, moved: true }, mode);
+        }
+        assert.deepEqual(await page.evaluate(() => comboTest.checkDocOrderRefresh()),
+            { equivalent: 'unchanged', changed: 'columns', docs: 25, visible: true, untouched: true });
+        assert.deepEqual(await page.evaluate(() => comboTest.checkScopedPreviewOrder()), { all: true, local: true, saved: true });
+        assert.deepEqual(await page.evaluate(() => comboTest.checkSeparateDocGroups()),
+            { result: 'unchanged', kept: true, grouped: [0, 1], inline: [3, 2, 0, 1] });
+        for (const mode of ['kanban', 'comboBoard']) {
+            const removal = await page.evaluate(mode => comboTest.checkDeferredRemoval(mode), mode);
+            assert.equal(removal.result, 'columns', mode + ': ' + JSON.stringify(removal));
+            assert.ok(removal.invisible, 'a filtered-out task contributes no columns');
+            assert.ok(removal.ignored, mode + ' ignores edits outside all visible and deferred columns');
+            assert.equal(removal.kept, true);
+            assert.equal(removal.decremented, mode === 'kanban' ? 1 : 4, 'counts must include unmounted tasks');
+        }
+        assert.deepEqual(await page.evaluate(() => comboTest.checkFieldDiffs()),
+            { result: 'columns', background: 'blue' }, 'changed fields must patch affected cards without replacing the board');
         const laneSnapshots = await page.evaluate(async () => {
             const tab = document.getElementById('host');
             tab.classList.add('tm-tab-root');
@@ -488,7 +738,9 @@ runtime = runtime.slice(0, startup) + `
         assert.ok(await page.evaluate(() => comboTest.verifies) > 0, 'memory restores still schedule authoritative background checks');
 
         await page.evaluate(() => {
-            const changed = tasks.map((task, index) => index < docs.length ? { ...task, priority: 'high' } : task);
+            // Keep this 25-document invalidation distinct from the later Quickbar
+            // transition to high, even when this checkpoint wins the return race.
+            const changed = tasks.map((task, index) => index < docs.length ? { ...task, priority: 'medium' } : task);
             __tmTaskStore.replaceFlat(Object.fromEntries(changed.map(task => [task.id, task])), {
                 authoritative: true, docIds: docs,
             });

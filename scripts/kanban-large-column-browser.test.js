@@ -9,7 +9,7 @@ const { chromium } = require('./i18n-browser-fixture');
 const root = path.resolve(__dirname, '..');
 const baseline = process.argv.includes('--baseline');
 const changedRuntimeFiles = new Set(['src/task-horizon/main/21-view-render-state.js',
-    'src/task-horizon/main/40-render-runtime.js', 'src/task-horizon/main/render/43-render-timeline-kanban-calendar-body.js', 'task-horizon.css']);
+    'src/task-horizon/main/32-runtime-state-and-events.js', 'src/task-horizon/main/40-render-runtime.js', 'src/task-horizon/main/render/43-render-timeline-kanban-calendar-body.js', 'task-horizon.css']);
 const read = file => baseline && changedRuntimeFiles.has(file)
     ? execFileSync('git', ['show', 'HEAD:' + file], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
     : fs.readFileSync(path.join(root, file), 'utf8');
@@ -18,6 +18,14 @@ let runtime = manifest.scripts.map(file => read('src/task-horizon/' + file)).joi
 const cardStart = 'const renderCard = (task, isSub, isChildRoot, parentTxt, childrenHtml, hasVisibleChildren, inCompletedRootGroup = false, usePassedTask = false) => {';
 assert.ok(runtime.includes(cardStart));
 runtime = runtime.replace(cardStart, cardStart + '\nwindow.largeBoardTest.cardRenders++;');
+const groupStart = 'const customBoardGroupInfo = (task, customBoardGroupMode) => {';
+assert.ok(runtime.includes(groupStart));
+runtime = runtime.replace(groupStart, groupStart + '\nwindow.largeBoardTest.groupReads++;');
+for (const [marker, counter] of [['reuse(id, remaining) {', 'treeVisits'],
+    ['function __tmBuildDocHeadingBuckets(tasks, noHeadingLabel) {', 'bucketBuilds']]) {
+    assert.ok(runtime.includes(marker));
+    runtime = runtime.replace(marker, marker + `\nwindow.largeBoardTest.${counter}++;`);
+}
 const startup = runtime.lastIndexOf("    if (document.readyState === 'loading') {");
 runtime = runtime.slice(0, startup) + `
     window.largeBoardTest = { state, SettingsStore, cardRenders: 0,
@@ -60,6 +68,12 @@ runtime = runtime.slice(0, startup) + `
                 state.showCompletedTasks = false;
                 SettingsStore.data.kanbanShowDoneColumn = false;
             }
+            SettingsStore.data.pinTasksWithinGroups = options.pinWithin === true;
+            if (options.pinned) tasks[4].pinned = tasks[19].pinned = true;
+            if (options.headings) tasks.forEach((task, i) => {
+                const rank = Math.floor(i / 15);
+                Object.assign(task, { h2Id: 'title-' + rank, h2: 'Title ' + rank, h2Rank: rank, docSeq: i });
+            });
             if (options.nested) {
                 tasks[0].children = [tasks[1]];
                 tasks[1].parentTaskId = tasks[0].id;
@@ -69,6 +83,12 @@ runtime = runtime.slice(0, startup) + `
             if (options.combo && options.dates) state.expandedCompletedGroups.add(__tmBuildCompletedRootGroupKey('combination:one'));
             state.renderKanbanBodyHtml = () => __tmBuildRenderSceneKanbanBodyHtml({ fullShell: true,
                 customBoardColumns: options.combo ? state.customBoardProjection : undefined });
+            if (options.combo && options.horizontal) {
+                state.customBoardProjection = state.taskTree.map(doc => ({ ...doc, groupMode: 'doc',
+                    tasks: options.pinned ? doc.tasks.slice().reverse() : doc.tasks }));
+            }
+            this.treeVisits = this.bucketBuilds = 0;
+            this.groupReads = 0;
             this.cardRenders = 0;
             const started = performance.now();
             state.modal.innerHTML = state.renderKanbanBodyHtml();
@@ -178,6 +198,58 @@ runtime = runtime.slice(0, startup) + `
             }
             await page.evaluate(() => largeBoardTest.cancel());
         }
+        await check('untitled document group continuation', async () => {
+            const result = await page.evaluate(() => {
+                largeBoardTest.mount({ count: 100, horizontal: true, perColumn: 100 });
+                const first = document.querySelector('.tm-kanban-card');
+                const batch = largeBoardTest.load();
+                return { renders: batch.renders, retained: first.isConnected, count: document.querySelectorAll('.tm-kanban-card').length };
+            });
+            assert.deepEqual(result, { renders: 10, retained: true, count: 20 });
+        });
+        await check('combination groups are prepared only for mounted columns', async () => {
+            const result = await page.evaluate(() => {
+                largeBoardTest.mount({ combo: true, count: 1000, horizontal: true, perColumn: 100 });
+                const mounted = document.querySelectorAll('.tm-kanban-col:has(.tm-kanban-card)').length;
+                const first = largeBoardTest.groupReads;
+                const job = largeBoardTest.state.__tmProgressiveViewRender;
+                const last = job.columns.at(-1);
+                last.loadNextBatch(largeBoardTest.state.modal);
+                last.loadNextBatch(largeBoardTest.state.modal);
+                return { mounted, first, reads: largeBoardTest.groupReads,
+                    cards: document.querySelector('.tm-kanban-col:last-child').querySelectorAll('.tm-kanban-card').length };
+            });
+            assert.ok(result.mounted > 0 && result.mounted < 10);
+            assert.equal(result.first, result.mounted, 'one document label per mounted group');
+            assert.equal(result.reads, result.first + 1);
+            assert.equal(result.cards, 20);
+        });
+        for (const pinWithin of [false, true]) await check('combination pin order ' + pinWithin, async () => {
+            const result = await page.evaluate(pinWithin => {
+                const t = largeBoardTest;
+                t.mount({ combo: true, horizontal: true, count: 60, perColumn: 60, pinned: true, pinWithin });
+                const first = document.querySelector('.tm-kanban-card');
+                t.load();
+                return { retained: first.isConnected, ids: Array.from(document.querySelectorAll('.tm-kanban-card'), el => el.dataset.id) };
+            }, pinWithin);
+            assert.equal(result.retained, true);
+            assert.deepEqual(result.ids, ['task-19', 'task-4', ...Array.from({ length: 18 }, (_, i) => 'task-' + (59 - i))]);
+        });
+        for (const combo of [false, true]) await check('heading continuation ' + combo, async () => {
+            const result = await page.evaluate(combo => {
+                const t = largeBoardTest;
+                t.mount({ combo, horizontal: true, count: 120, perColumn: 120, headings: true });
+                const first = document.querySelector('.tm-kanban-card');
+                const batches = [t.load(), t.load(), t.load()];
+                return { builds: t.bucketBuilds, visits: t.treeVisits, retained: first.isConnected,
+                    renders: batches.map(b => b.renders), ids: Array.from(document.querySelectorAll('.tm-kanban-card'), el => el.dataset.id) };
+            }, combo);
+            assert.equal(result.builds, 1, 'a column builds and sorts heading buckets only once');
+            assert.ok(result.visits <= 11 + 21 + 31 + 41, 'stop on the first deferred root in each batch');
+            assert.equal(result.retained, true);
+            assert.deepEqual(result.renders, [10, 10, 10]);
+            assert.deepEqual(result.ids, Array.from({ length: 40 }, (_, i) => 'task-' + i));
+        });
         for (const combo of [false, true]) for (const done of [false, true]) {
             await check('idle and continuation ' + JSON.stringify({ combo, done }), async () => {
                 const first = await page.evaluate(options => largeBoardTest.mount(options), { combo, done, count: 10000 });

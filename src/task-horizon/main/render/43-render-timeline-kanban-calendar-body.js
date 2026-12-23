@@ -274,7 +274,7 @@
                     const timeLabelHtml = String(row.labelHtml || '').trim() || esc(row.label || '');
                     return `<tr class="tm-group-row tm-timeline-row" data-group-key="${esc(row.key)}"><td colspan="${timelineColumnCount}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}<span class="tm-group-label" style="color:${labelColor};">${timeLabelHtml}</span><span class="tm-badge tm-badge--count">${Number(row.count) || 0}</span>${durationSum ? `<span class="tm-badge tm-badge--duration"><span class="tm-badge__icon">${__tmRenderBadgeIcon('chart-column')}</span>${esc(durationSum)}</span>` : ''}</div></td></tr>`;
                 }
-                if (row.kind === 'h2') {
+                if (row.kind === 'h2' || row.kind === 'heading-name') {
                     return __tmRenderTimelineRangeGroupRowHtml(row, timelineColumnCount);
                 }
                 if (row.kind === 'quadrant') {
@@ -382,7 +382,7 @@
                     if (r.kind === 'doc') labelColor = String(r.labelColor || 'var(--tm-group-doc-label-color)');
                     else if (r.kind === 'task') labelColor = String(r.labelColor || 'var(--tm-primary-color)');
                     else if (r.kind === 'time') labelColor = String(r.labelColor || 'var(--tm-text-color)');
-                    else if (r.kind === 'h2') labelColor = String(r.labelColor || __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark));
+                    else if (r.kind === 'h2' || r.kind === 'heading-name') labelColor = String(r.labelColor || __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark));
                     else if (r.kind === 'quadrant') {
                         const colorMap = { red: 'var(--tm-quadrant-red)', yellow: 'var(--tm-quadrant-yellow)', blue: 'var(--tm-quadrant-blue)', green: 'var(--tm-quadrant-green)' };
                         labelColor = colorMap[String(r.color || '')] || 'var(--tm-text-color)';
@@ -480,8 +480,154 @@
         return __tmRenderTimelineBodyHtml(rowModel);
     }
 
+    function __tmBuildKanbanDocOrderIndex() {
+        const docOrderById = new Map();
+        const registerDocOrder = (docs) => {
+            (Array.isArray(docs) ? docs : []).forEach((doc) => {
+                const id = String(doc?.id || '').trim();
+                if (id && !docOrderById.has(id)) docOrderById.set(id, docOrderById.size);
+            });
+        };
+        registerDocOrder(state.taskTree);
+        registerDocOrder(state.allDocuments);
+        return docOrderById;
+    }
+
+    function __tmGetKanbanDocTabOrderForGroup(groupId, currentGroupId) {
+        const order = state.__tmDocTabOrderByGroup?.[groupId];
+        const scoped = state.__tmCustomBoardScopedOrder;
+        const preview = state.__tmBoardSnapshotPreview ? state.__tmBoardSnapshotPreview.docTabOrder
+            : scoped?.scope === state.__tmLoadedDocIdsForTasks ? scoped : null;
+        if (!preview || state.viewMode !== 'comboBoard' || preview.groupId !== currentGroupId
+            || preview.boardSetId !== String(SettingsStore.data.activeCustomBoardSetId || '').trim()
+            || preview.key !== __tmGetDocTabOrderSettingsKey()) return order;
+        // Snapshot orders are scoped subsets. Do not cache them as full group
+        // orders or override a current order already resolved in memory.
+        return state.__tmDocTabOrderKey === preview.key && order?.length ? order : preview.byGroup[groupId];
+    }
+
+    function __tmGetKanbanOrderedDocTabIds(currentGroupId) {
+        const visibleTabDocs = typeof __tmGetVisibleDocTabsForCurrentGroup === 'function'
+            ? __tmGetVisibleDocTabsForCurrentGroup()
+            : __tmSortDocEntriesForTabs(state.taskTree || [], currentGroupId);
+        const currentGroupDocTabOrder = __tmGetKanbanDocTabOrderForGroup(currentGroupId, currentGroupId);
+        const pinnedIds = (() => {
+            try {
+                return typeof __tmGetDocPinnedIdsForGroup === 'function'
+                    ? __tmGetDocPinnedIdsForGroup(currentGroupId).map((id) => String(id || '').trim()).filter(Boolean)
+                    : [];
+            } catch (e) {
+                return [];
+            }
+        })();
+        const visibleTabDocIds = visibleTabDocs.map(d => String(d?.id || '').trim()).filter(Boolean);
+        const orderedVisibleFromGroup = Array.isArray(currentGroupDocTabOrder)
+            ? currentGroupDocTabOrder.map((id) => String(id || '').trim()).filter(Boolean)
+            : [];
+        return Array.from(new Set([
+            ...pinnedIds,
+            ...orderedVisibleFromGroup,
+            ...visibleTabDocIds,
+        ]));
+    }
+
+    function __tmGetCustomBoardDocTabOrderIds(board, currentGroupId, docsInOrder) {
+        const scope = __tmNormalizeCustomBoardScope(board?.scope);
+        const groupIds = scope.mode === 'groups'
+            ? scope.groupIds
+            : (scope.mode === 'tabGroup'
+                ? [scope.groupId]
+                : (scope.mode === 'all' ? ['all'] : [currentGroupId]));
+        const ordered = groupIds.flatMap((groupId) => {
+            const ids = __tmGetKanbanDocTabOrderForGroup(String(groupId || '').trim(), currentGroupId);
+            return Array.isArray(ids) ? ids : [];
+        }).map((id) => String(id || '').trim()).filter(Boolean);
+        return ordered.length ? Array.from(new Set(ordered)) : docsInOrder;
+    }
+
+    function __tmCreateCustomBoardDocGroupComparator(board, currentGroupId, docsInOrder, docOrderById) {
+        const boardDocOrderIds = __tmGetCustomBoardDocTabOrderIds(board, currentGroupId, docsInOrder);
+        const boardDocRank = new Map(boardDocOrderIds.map((id, index) => [id, index]));
+        const compare = (aId, bId) => {
+            const aKey = String(aId || '').trim();
+            const bKey = String(bId || '').trim();
+            const aTabOrder = boardDocRank.get(aKey);
+            const bTabOrder = boardDocRank.get(bKey);
+            if (Number.isFinite(aTabOrder) && Number.isFinite(bTabOrder) && aTabOrder !== bTabOrder) {
+                return aTabOrder - bTabOrder;
+            }
+            if (Number.isFinite(aTabOrder) !== Number.isFinite(bTabOrder)) {
+                return Number.isFinite(aTabOrder) ? -1 : 1;
+            }
+            const aDocOrder = docOrderById.get(aKey);
+            const bDocOrder = docOrderById.get(bKey);
+            if (Number.isFinite(aDocOrder) && Number.isFinite(bDocOrder) && aDocOrder !== bDocOrder) {
+                return aDocOrder - bDocOrder;
+            }
+            if (Number.isFinite(aDocOrder) !== Number.isFinite(bDocOrder)) {
+                return Number.isFinite(aDocOrder) ? -1 : 1;
+            }
+            return aKey.localeCompare(bKey);
+        };
+        return compare;
+    }
+
+    function __tmResolveKanbanTaskAlias(value) {
+        const raw = String(value || '').trim();
+        if (!raw) return '';
+        try {
+            const fromIdentity = String(globalThis.__tmTaskIdentity?.resolve?.(raw) || '').trim();
+            if (fromIdentity) return fromIdentity;
+        } catch (e) {}
+        try {
+            const fromOptimistic = typeof __tmResolveOptimisticTaskId === 'function'
+                ? String(__tmResolveOptimisticTaskId(raw) || '').trim()
+                : '';
+            if (fromOptimistic) return fromOptimistic;
+        } catch (e) {}
+        return raw;
+    }
+
+    function __tmGetKanbanParentTaskId(task) {
+        const id = String(task?.id || '').trim();
+        const pid = String(task?.parentTaskId || task?.parent_task_id || '').trim();
+        if (!pid || pid === id) return '';
+        const resolvedId = __tmResolveKanbanTaskAlias(id);
+        const resolvedPid = __tmResolveKanbanTaskAlias(pid);
+        return resolvedPid && resolvedId && resolvedPid === resolvedId ? '' : pid;
+    }
+
+    // Only grouped roots produce document headings. Use the same partition
+    // for rendering and preview verification, including deferred columns.
+    function __tmSplitCustomBoardRoots(columnTasks, groupMode, childrenByParent = null) {
+        let columnIds;
+        const rootTasks = columnTasks.filter(task => {
+            const parentId = __tmGetKanbanParentTaskId(task);
+            if (!parentId) return true;
+            columnIds ||= new Set(columnTasks.map(item => String(item?.id || '').trim()));
+            if (!columnIds.has(parentId)) return true;
+            if (childrenByParent) {
+                if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
+                childrenByParent.get(parentId).push(task);
+            }
+            return false;
+        });
+        const separateCompletedRootGroup = state.showCompletedTasks === true
+            && SettingsStore.data.completedTasksInlineInGroups !== true;
+        const { active, done } = separateCompletedRootGroup
+            ? __tmSplitTasksByDoneState(rootTasks, { forceSeparateCompletedRootGroup: true })
+            : { active: rootTasks, done: [] };
+        const pinWithinCustomBoardGroups = !!SettingsStore.data.pinTasksWithinGroups && groupMode !== 'none';
+        const pinnedRootTasks = [];
+        const groupedRootTasks = pinWithinCustomBoardGroups ? active : [];
+        if (!pinWithinCustomBoardGroups) active.forEach(task => {
+            (__tmIsTaskPinned(task) ? pinnedRootTasks : groupedRootTasks).push(task);
+        });
+        return { groupedRootTasks, pinnedRootTasks, completedRootTasks: done, pinWithinCustomBoardGroups };
+    }
+
     function __tmBuildRenderSceneKanbanBodyHtml(options = {}) {
-        const titleStyleBatch = {};
+        let titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
         const bodyAnimClass = String(opts.bodyAnimClass || '');
         const columnPatch = opts.columnPatch || null;
@@ -519,9 +665,11 @@
             const useKanbanCustomCardGesture = (typeof __tmIsMobileDevice === 'function' ? __tmIsMobileDevice() : __tmIsRuntimeMobileClient());
             const boardMode = __tmGetKanbanBoardMode();
             const headingMode = boardMode === 'heading';
+            const groupByHeadingName = !isCustomBoard && isAllTabsView && state.groupByDocName && state.groupByHeadingName;
+            const headingNameColumns = headingMode && groupByHeadingName;
             const timeBoardMode = boardMode === 'time';
             const quadrantBoardMode = boardMode === 'quadrant';
-            const showColumnProgress = kanbanAppearance === 'lanes' && headingMode;
+            const showColumnProgress = !isCustomBoard && kanbanAppearance === 'lanes' && headingMode;
             const completedTasksInlineInGroups = SettingsStore.data.completedTasksInlineInGroups === true;
             const kanbanShowDoneColumn = SettingsStore.data.kanbanShowDoneColumn === true;
             const showDoneCol = (headingMode || timeBoardMode) && !!state.showCompletedTasks && !completedTasksInlineInGroups && kanbanShowDoneColumn;
@@ -537,15 +685,7 @@
             const doneOpt = { id: '__done__', name: '已完成', color: '#9e9e9e', kind: 'status' };
 
             const docNameById = new Map();
-            const docOrderById = new Map();
-            const registerDocOrder = (docs) => {
-                (Array.isArray(docs) ? docs : []).forEach((doc) => {
-                    const id = String(doc?.id || '').trim();
-                    if (id && !docOrderById.has(id)) docOrderById.set(id, docOrderById.size);
-                });
-            };
-            registerDocOrder(state.taskTree);
-            registerDocOrder(state.allDocuments);
+            const docOrderById = __tmBuildKanbanDocOrderIndex();
             (Array.isArray(state.taskTree) ? state.taskTree : []).forEach(d => {
                 const id = String(d?.id || '').trim();
                 if (id) docNameById.set(id, String(d?.name || '').trim());
@@ -574,8 +714,11 @@
                 let projected = null;
                 try {
                     // Queue-owned optimistic edits may not update the flat mirror yet.
-                    projected = globalThis.__tmTaskStore?.getProjected?.(tid)
-                        || globalThis.__tmTaskBoundary?.getTask?.(tid, {
+                    projected = globalThis.__tmTaskStore?.getProjected?.(tid);
+                    // A nested snapshot may be the only record for a child, but it
+                    // must not bring an optimistically deleted child back to life.
+                    if (!projected && fallback && globalThis.__tmTaskStore?.projectRead?.(fallback, { reuseIfUnchanged: true }) === null) return null;
+                    projected ||= globalThis.__tmTaskBoundary?.getTask?.(tid, {
                         includePending: true,
                         preferPending: true,
                     }) || null;
@@ -589,79 +732,51 @@
             const filteredRawTaskById = canReuseKanbanIndex
                 ? kanbanIndexCache.filteredRawTaskById
                 : new Map();
+            const sameParentFields = (a, b) => a === b || (a?.parentTaskId === b?.parentTaskId && a?.parent_task_id === b?.parent_task_id);
+            let hasViewOnlyRelations = false;
             if (!canReuseKanbanIndex) {
                 filteredRaw.forEach((task) => {
                     const id = String(task?.id || '').trim();
-                    if (id) filteredRawTaskById.set(id, resolveKanbanProjectedTask(task) || task);
+                    if (!id) return;
+                    filteredRawTaskById.set(id, task);
+                    const flat = flatTaskMap[id];
+                    if (flat?.id !== id || !sameParentFields(flat, task)) hasViewOnlyRelations = true;
                 });
             }
-            const getKanbanParentTaskId = (task) => {
-                const id = String(task?.id || '').trim();
-                const pid = String(task?.parentTaskId || task?.parent_task_id || '').trim();
-                if (!pid || pid === id) return '';
-                const resolveAlias = (value) => {
-                    const raw = String(value || '').trim();
-                    if (!raw) return '';
-                    try {
-                        const fromIdentity = String(globalThis.__tmTaskIdentity?.resolve?.(raw) || '').trim();
-                        if (fromIdentity) return fromIdentity;
-                    } catch (e) {}
-                    try {
-                        const fromOptimistic = typeof __tmResolveOptimisticTaskId === 'function'
-                            ? String(__tmResolveOptimisticTaskId(raw) || '').trim()
-                            : '';
-                        if (fromOptimistic) return fromOptimistic;
-                    } catch (e) {}
-                    return raw;
-                };
-                const resolvedId = resolveAlias(id);
-                const resolvedPid = resolveAlias(pid);
-                return resolvedPid && resolvedId && resolvedPid === resolvedId ? '' : pid;
-            };
+            const resolveAlias = __tmResolveKanbanTaskAlias;
+            const getKanbanParentTaskId = __tmGetKanbanParentTaskId;
             const getRawKanbanTaskById = (taskId) => {
                 const tid = String(taskId || '').trim();
                 if (!tid) return null;
-                return resolveKanbanProjectedTask(filteredRawTaskById.get(tid) || tid) || null;
+                return resolveKanbanProjectedTask(filteredRawTaskById.get(tid) || flatTaskMap[tid] || tid) || null;
             };
             const kanbanChildrenByParentId = canReuseKanbanIndex
                 ? kanbanIndexCache.childrenByParentId
                 : new Map();
-            const kanbanChildrenSeenByParentId = canReuseKanbanIndex
-                ? kanbanIndexCache.childrenSeenByParentId
-                : new Map();
-            const pushKanbanChildForParent = (parentId, child) => {
-                const pid = String(parentId || '').trim();
-                const projectedChild = resolveKanbanProjectedTask(child) || child;
-                const id = String(projectedChild?.id || '').trim();
-                if (!pid || !id) return;
-                let seen = kanbanChildrenSeenByParentId.get(pid);
-                if (!seen) {
-                    seen = new Set();
-                    kanbanChildrenSeenByParentId.set(pid, seen);
-                }
-                if (seen.has(id)) return;
-                seen.add(id);
-                if (!kanbanChildrenByParentId.has(pid)) kanbanChildrenByParentId.set(pid, []);
-                kanbanChildrenByParentId.get(pid).push(projectedChild);
-            };
-            const indexKanbanTaskChildren = (task) => {
-                const projectedTask = resolveKanbanProjectedTask(task) || task;
-                if (!projectedTask || typeof projectedTask !== 'object') return;
-                const id = String(projectedTask?.id || '').trim();
-                const pid = getKanbanParentTaskId(projectedTask);
-                if (pid) pushKanbanChildForParent(pid, projectedTask);
-                if (!id) return;
-                (Array.isArray(projectedTask?.children) ? projectedTask.children : []).forEach((child) => {
-                    pushKanbanChildForParent(id, child);
+            // Keep only parent -> child IDs across different filters. Resolve nested
+            // children and full task records when the parent is actually requested.
+            const matchesProjection = globalThis.__tmTaskStore?.createProjectedFieldMatcher?.();
+            const reuseRelations = canReuseKanbanIndex || (!hasViewOnlyRelations && kanbanIndexCache?.shareableRelations
+                && kanbanIndexCache.flatTaskMap === flatTaskMap && kanbanIndexCache.revision === taskStoreRevision);
+            const childIds = reuseRelations ? kanbanIndexCache.childIds : new Map();
+            if (!reuseRelations) {
+                const parentFields = ['parentTaskId', 'parent_task_id'];
+                const indexParent = (task) => {
+                    const id = String(task?.id || '').trim();
+                    if (!id) return;
+                    const fallback = filteredRawTaskById.get(id) || task;
+                    const row = sameParentFields(task, fallback) && matchesProjection?.(task, parentFields)
+                        ? task : resolveKanbanProjectedTask(fallback);
+                    const pid = String(row?.parentTaskId || row?.parent_task_id || '').trim();
+                    if (!pid || pid === id) return;
+                    if (!childIds.has(pid)) childIds.set(pid, []);
+                    childIds.get(pid).push(id);
+                };
+                Object.values(flatTaskMap).forEach(indexParent);
+                if (hasViewOnlyRelations) filteredRawTaskById.forEach((task, id) => {
+                    if (flatTaskMap[id]?.id !== id) indexParent(task);
                 });
-            };
-            if (!canReuseKanbanIndex) {
-                Object.values(flatTaskMap).forEach(indexKanbanTaskChildren);
-                filteredRaw.forEach(indexKanbanTaskChildren);
             }
-            const kanbanParentChildrenIndexedIds = canReuseKanbanIndex
-                ? kanbanIndexCache.parentChildrenIndexedIds
-                : new Set();
             if (!canReuseKanbanIndex) {
                 state.__tmKanbanRenderIndexCache = {
                     revision: taskStoreRevision,
@@ -669,22 +784,36 @@
                     flatTaskMap,
                     projectedById: kanbanProjectedTaskById,
                     filteredRawTaskById,
+                    childIds,
+                    shareableRelations: !hasViewOnlyRelations,
                     childrenByParentId: kanbanChildrenByParentId,
-                    childrenSeenByParentId: kanbanChildrenSeenByParentId,
-                    parentChildrenIndexedIds: kanbanParentChildrenIndexedIds,
                 };
             }
             const getKanbanChildTasksByParentId = (parentId) => {
                 const pid = String(parentId || '').trim();
                 if (!pid) return [];
-                if (!kanbanParentChildrenIndexedIds.has(pid)) {
-                    kanbanParentChildrenIndexedIds.add(pid);
-                    const parent = getRawKanbanTaskById(pid);
-                    (Array.isArray(parent?.children) ? parent.children : []).forEach((child) => {
-                        pushKanbanChildForParent(pid, child);
-                    });
-                }
-                return kanbanChildrenByParentId.get(pid) || [];
+                if (kanbanChildrenByParentId.has(pid)) return kanbanChildrenByParentId.get(pid);
+                const parent = getRawKanbanTaskById(pid);
+                const nested = Array.isArray(parent?.children) ? parent.children : [];
+                const ids = childIds.get(pid);
+                if (!nested.length && !ids) return [];
+                kanbanChildrenByParentId.set(pid, []);
+                const resolvedParent = resolveAlias(pid);
+                const seen = new Set();
+                const pushKanbanChildForParent = (child) => {
+                    const id = String(child?.id || child || '').trim();
+                    if (!id || seen.has(id)) return;
+                    const projectedChild = resolveKanbanProjectedTask(filteredRawTaskById.get(id) || flatTaskMap[id] || child);
+                    if (!projectedChild?.id || resolveAlias(projectedChild.id) === resolvedParent) return;
+                    // A pending move takes precedence over the previous parent's nested snapshot.
+                    const current = String(projectedChild.parentTaskId || projectedChild.parent_task_id || '').trim();
+                    if (current && current !== pid && resolveAlias(current) !== resolvedParent) return;
+                    seen.add(id);
+                    kanbanChildrenByParentId.get(pid).push(projectedChild);
+                };
+                nested.forEach(pushKanbanChildForParent);
+                ids?.forEach(pushKanbanChildForParent);
+                return kanbanChildrenByParentId.get(pid);
             };
             const isKanbanTaskCompleted = (task) => {
                 try {
@@ -732,7 +861,9 @@
                 return !!task && (state.showCompletedTasks === true
                     || (!isKanbanTaskCompleted(task) && !__tmIsTaskCanceled(task)));
             };
-            const filteredBase = filteredRaw.map((task) => resolveKanbanProjectedTask(task) || task).filter((task) => {
+            // Combination columns already own their membership. They need the
+            // shared child index above, not a second ordinary board projection.
+            const filteredBase = isCustomBoard ? [] : filteredRaw.map((task) => resolveKanbanProjectedTask(task) || task).filter((task) => {
                 if (!task || typeof task !== 'object') return false;
                 if (!isKanbanTaskVisibleByCompletion(task)) return false;
                 return !isHiddenKanbanCompletedDescendant(task);
@@ -808,13 +939,13 @@
                     filtered = Array.from(filteredById.values());
                 }
             }
-            const filteredIdList = filtered.map(t => String(t?.id || '').trim()).filter(Boolean);
-            const filteredIdSet = new Set(filteredIdList);
-            const indexById = new Map(filteredIdList.map((id, i) => [id, i]));
+            const indexById = new Map();
             const filteredTaskById = new Map();
-            filtered.forEach((task) => {
+            filtered.forEach((task, index) => {
                 const id = String(task?.id || '').trim();
-                if (id) filteredTaskById.set(id, task);
+                if (!id) return;
+                indexById.set(id, index);
+                filteredTaskById.set(id, task);
             });
             const columnPatchTaskIds = columnPatch ? new Set(columnPatch.taskIds) : null;
             if (columnPatchTaskIds) {
@@ -835,7 +966,7 @@
                         && __tmDoesStatusIdResolveToDone(__tmResolveTaskStatusId(task, statusOptions), statusOptions)));
             const kanbanColumnTaskById = new Map();
             const getKanbanColumnTask = (task) => {
-                if (!task) return task;
+                if (!task || !(task.parentTaskId || task.parent_task_id)) return task;
                 const id = String(task.id || '').trim();
                 if (id && kanbanColumnTaskById.has(id)) return kanbanColumnTaskById.get(id);
                 let current = task;
@@ -952,12 +1083,6 @@
                 return __tmNormalizeDateOnly(target);
             };
             const getTimeBoardGroup = (task) => getTimeGroup(getKanbanColumnTask(task));
-            const progressTaskById = showColumnProgress ? new Map(
-                __tmCollectHomepageTasks()
-                    .map(task => resolveKanbanProjectedTask(task) || task)
-                    .filter(Boolean)
-                    .map(task => [String(task.id || '').trim(), task]).filter(([id]) => id)
-            ) : new Map();
             const buildTimeBoardCols = () => {
                 const groups = new Map();
                 filtered.forEach((task) => {
@@ -999,28 +1124,7 @@
                     };
                 });
             };
-            const visibleTabDocs = typeof __tmGetVisibleDocTabsForCurrentGroup === 'function'
-                ? __tmGetVisibleDocTabsForCurrentGroup()
-                : __tmSortDocEntriesForTabs(state.taskTree || [], currentGroupId);
-            const currentGroupDocTabOrder = state.__tmDocTabOrderByGroup?.[currentGroupId] || null;
-            const pinnedIds = (() => {
-                try {
-                    return typeof __tmGetDocPinnedIdsForGroup === 'function'
-                        ? __tmGetDocPinnedIdsForGroup(currentGroupId).map((id) => String(id || '').trim()).filter(Boolean)
-                        : [];
-                } catch (e) {
-                    return [];
-                }
-            })();
-            const visibleTabDocIds = visibleTabDocs.map(d => String(d?.id || '').trim()).filter(Boolean);
-            const orderedVisibleFromGroup = Array.isArray(currentGroupDocTabOrder)
-                ? currentGroupDocTabOrder.map((id) => String(id || '').trim()).filter(Boolean)
-                : [];
-            const docsInOrder = Array.from(new Set([
-                ...pinnedIds,
-                ...orderedVisibleFromGroup,
-                ...visibleTabDocIds,
-            ]));
+            const docsInOrder = __tmGetKanbanOrderedDocTabIds(currentGroupId);
             const docRank = new Map(docsInOrder.map((id, idx) => [id, idx]));
             const compareDocGroupOrder = (aId, bId) => {
                 const aKey = String(aId || '').trim();
@@ -1079,7 +1183,7 @@
             // Full shells always bind their progressive viewport after mounting. Partial
             // column renders must not cancel the job (or its queued scroll callbacks).
             const startFullKanbanWindow = !isCustomBoard && !columnPatch && opts.fullShell === true
-                && state.viewMode === 'kanban' && state.filteredTasks?.length > 40;
+                && state.viewMode === 'kanban' && state.filteredTasks?.length > (useKanbanCustomCardGesture ? __TM_KANBAN_PROGRESSIVE_BATCH_SIZE : 40);
             if (((isCustomBoard && state.__tmCustomBoardLoading !== true) || startFullKanbanWindow)
                 && !__tmIsProgressiveViewRenderCurrent(state.__tmProgressiveViewRender, kanbanRenderMode)) {
                 const job = __tmStartProgressiveViewRender(kanbanRenderMode);
@@ -1105,6 +1209,7 @@
                 isDark,
                 isGloballyLocked,
                 groupByDocName: !!state.groupByDocName,
+                groupByHeadingName,
                 groupByTaskName: !!state.groupByTaskName,
                 groupByTime: !!state.groupByTime,
                 quadrantEnabled: !!state.quadrantEnabled,
@@ -1119,10 +1224,20 @@
             if (progressiveKanbanRender) {
                 kanbanProgressiveJob.columns = [];
             }
-            const deferCards = progressiveKanbanRender && kanbanProgressiveJob.deferFirstCards && !columnPatch;
             const nextBatchSize = key => Math.max(Number(kanbanProgressiveJob.batchSize) || 10,
                 kanbanProgressiveJob.scrolledColumns?.get(key)?.count || 0);
-            const initialWindow = keys => deferCards ? () => false : __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
+            const initialWindow = keys => __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
+            // Commit the visible prefix with the board. A tab selected during a read
+            // may not be at its final scroll position yet (hidden empty columns).
+            const initialLimit = (key, visible) => {
+                if (!progressiveKanbanRender) return Number.POSITIVE_INFINITY;
+                const mounted = Number(kanbanProgressiveJob.initialColumnLimits?.get?.(key)) || 0;
+                if (!visible && (kanbanProgressiveJob.loadingBoardKey !== key || kanbanCollapsedColumnKeys.has(key))) return mounted;
+                const saved = kanbanProgressiveJob.scrolledColumns?.get(key);
+                if (saved) kanbanProgressiveJob.scrolledColumns.delete(key);
+                const batch = Number(kanbanProgressiveJob.initialBatchSize ?? kanbanProgressiveJob.batchSize) || 10;
+                return Math.max(mounted, batch, saved?.count || 0);
+            };
             const renderKanbanBoardNavHtml = (items) => {
                 const list = Array.isArray(items) ? items : [];
                 if (list.length <= 1) return '';
@@ -1157,10 +1272,13 @@
                     ${kanbanDetailHtml}
                 </div>
             `;
-            if (!headersOnly && !isCustomBoard && !columnPatch && !progressiveKanbanRender && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
+            // Cached markup alone lacks the per-column membership required for verification.
+            if (!headersOnly && !isCustomBoard && !columnPatch && !progressiveKanbanRender && !state.__tmBoardSnapshotPreview
+                && __tmKanbanColsHtmlCache && __tmKanbanColsHtmlCache.key === kanbanColsCacheKey) {
                 return renderKanbanShell(__tmKanbanColsHtmlCache.html, __tmKanbanColsHtmlCache.navHtml || '');
             }
             const cols = (() => {
+                if (isCustomBoard) return [];
                 if (quadrantBoardMode) return buildQuadrantBoardCols();
                 if (timeBoardMode) {
                     const timeCols = buildTimeBoardCols();
@@ -1171,6 +1289,11 @@
                     const globalNewTaskDocId = SettingsStore.data.hideInboxFromAllTab === true && __tmIsInboxHiddenFromAllTab(SettingsStore.data.newTaskDocId)
                         ? '' : String(SettingsStore.data.newTaskDocId || '').trim();
                     const headingTasks = showDoneCol ? filtered.filter((task) => !__tmIsTaskDoneForTailGroup(getKanbanColumnTask(task))) : filtered;
+                    if (headingNameColumns) {
+                        const groups = __tmBuildDocHeadingNameBuckets(headingTasks.map(getKanbanColumnTask));
+                        const columns = groups.map(({ key, label }) => ({ id: key, name: label, kind: 'heading-name', color: 'var(--tm-primary-color)' }));
+                        return showDoneCol ? [...columns, doneOpt] : columns;
+                    }
                     const docIdSet = new Set(headingTasks.map(t => String(t?.root_id || '').trim()).filter(Boolean));
                     const ordered = __tmMoveGlobalNewTaskDocFirst(
                         docsInOrder.filter((id) => docIdSet.has(id) || (globalNewTaskDocId && id === globalNewTaskDocId))
@@ -1329,6 +1452,7 @@
                 const kind = isDoneCol
                     ? 'status'
                     : (quadrantBoardMode ? 'quadrant' : (timeBoardMode ? 'time' : (headingMode ? (String(c?.kind || '').trim() || (isAllTabsView ? 'doc' : 'heading')) : 'status')));
+                if (kind === 'heading-name') return { kind, columnKey: c.id };
                 const columnKey = isDoneCol
                     ? `done:${boardMode || 'status'}`
                     : (quadrantBoardMode
@@ -1377,22 +1501,51 @@
                 }
                 if (timeBoardMode) return String(getTimeBoardGroup(task)?.key || 'pending').trim() || 'pending';
                 if (!headingMode) return __tmResolveTaskStatusId(columnTask, statusOptions);
+                if (headingNameColumns) return __tmGetHeadingNameKey(columnTask);
                 if (isAllTabsView) return String(columnTask?.root_id || '').trim() || '__unknown__';
                 if (String(columnTask?.root_id || '').trim() !== activeDocId) return '';
                 return __tmGetDocHeadingBucket(columnTask, noHeadingLabel).key;
             };
+            // A preview can lose tasks before their cards are mounted. Preserve the
+            // renderer's actual membership (including attached children) until verification.
+            const preview = !isCustomBoard && !columnPatch && state.__tmBoardSnapshotPreview;
+            const previewColumns = preview ? new Map() : null;
+            if (preview) preview.kanban = { flat: flatTaskMap, filtered: filteredRaw, columns: previewColumns };
             const progressByColumn = new Map();
             if (showColumnProgress) {
+                // Progress includes hidden history. With no done lane we only need
+                // the counter fields and, on a document tab, its heading bucket.
+                const progressFields = ['id', 'root_id', 'docId', 'done', 'taskMarker', 'task_marker', 'marker',
+                    'completionTime', 'completion_time', 'custom-completion-time'];
+                if (!isAllTabsView) progressFields.push('h2', 'h2Id', 'h2Rank', 'h2Path', 'h2Sort', 'h2Created');
+                const progressTaskById = new Map();
+                const progressDocs = isAllTabsView && !headingNameColumns && !showDoneCol ? new Set(cols.map(c => String(c.id))) : null;
+                const docFields = ['root_id', 'docId'];
+                const progressTasks = headingNameColumns ? filtered : __tmCollectHomepageTasks();
+                progressTasks.forEach(raw => {
+                    const cached = kanbanProjectedTaskById.get(String(raw?.id || '').trim());
+                    // Hidden columns need no counters. A pending move can still
+                    // contribute to a visible document, so verify placement first.
+                    if (progressDocs && !cached && !progressDocs.has(String(raw?.root_id || raw?.docId || '').trim())
+                        && matchesProjection?.(raw, docFields)) return;
+                    const task = cached || (!headingNameColumns && !showDoneCol && matchesProjection?.(raw, progressFields)
+                        ? raw : resolveKanbanProjectedTask(raw) || raw);
+                    const id = String(task?.id || '').trim();
+                    if (id) progressTaskById.set(id, task);
+                });
                 progressTaskById.forEach(task => {
-                    const key = isAllTabsView ? String(task.root_id || task.docId || '').trim()
+                    const key = headingNameColumns ? __tmGetHeadingNameKey(getKanbanColumnTask(task))
+                        : isAllTabsView ? String(task.root_id || task.docId || '').trim()
                         : __tmGetDocHeadingBucket(task, noHeadingLabel).key;
                     if (!key) return;
                     const progress = progressByColumn.get(key) || __tmCreateProjectTaskStats();
                     __tmAddProjectTaskToStats(progress, task);
+                    if (previewColumns) (progress.snapshotTasks ||= []).push(task);
                     progressByColumn.set(key, progress);
                     if (showDoneCol && isKanbanTaskCompleted(task)) {
                         const doneProgress = progressByColumn.get('__done__') || __tmCreateProjectTaskStats();
                         __tmAddProjectTaskToStats(doneProgress, task);
+                        if (previewColumns) (doneProgress.snapshotTasks ||= []).push(task);
                         progressByColumn.set('__done__', doneProgress);
                     }
                 });
@@ -1481,7 +1634,7 @@
                 const customFieldChips = __tmRenderTaskCardCustomFieldChips(task, kanbanCardFields);
                 if (customFieldChips) metaParts.push(customFieldChips);
                 if (kanbanCardFields.has('h2') && task?.h2) metaParts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" style="cursor:default;">${__tmRenderHeadingLevelInlineIcon(task.headingLevel || SettingsStore.data.taskHeadingLevel || 'h2', { size: 14 })} ${esc(__tmNormalizeHeadingText(task.h2))}</span>`);
-                const docChipHtml = (!isSub && isAllTabsView && !headingMode && docName)
+                const docChipHtml = (!isSub && isAllTabsView && (!headingMode || headingNameColumns) && docName)
                     ? `<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--doc" style="cursor:default;" title="${esc(docName)}"><span class="tm-icon-label">${__tmRenderDocIcon(docId, { fallbackText: '📄', size: 14 })}<span>${esc(docName)}</span></span></span>`
                     : '';
                 const remarkSearchSnippetHtml = typeof __tmBuildTaskSearchSnippet === 'function'
@@ -1527,7 +1680,8 @@
                 const presentation = API.getTaskTitlePresentation(task.markdown, content || __tmT("kernel.noContent"));
                 const taskTitleHtml = presentation.html;
                 const titleInnerHtml = `${taskTitleHtml}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}`;
-                const titleAttrs = `onclick="tmTaskTitleClick('${id}', event, { surface: 'kanban' })"${__tmBuildTooltipAttrs(presentation.text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}"`;
+                const titleTooltip = __tmBuildTooltipAttrs(presentation.text, { side: 'bottom', ariaLabel: false });
+                const titleAttrs = `onclick="tmTaskTitleClick('${id}', event, { surface: 'kanban' })"${titleTooltip} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}"`;
                 const parentTaskTitleCls = !isSub ? ' tm-parent-task-title' : '';
                 if (docChipHtml) metaParts.push(docChipHtml);
                 const cardMetaHtml = !isSub && metaParts.length ? `<div class="tm-kanban-card-meta">${metaParts.join('')}</div>` : '';
@@ -1607,9 +1761,42 @@
                 return cardHtml;
             };
 
-            const renderKanbanGroupItems = (itemsHtml, collapsed = false) => {
+            const renderKanbanGroupItems = (itemsHtml, collapsed = false, bareDocId = '') => {
                 if (typeof itemsHtml === 'function') itemsHtml = collapsed && progressiveKanbanRender ? '' : itemsHtml();
-                return `<div class="tm-kanban-group-items" data-tm-kanban-group-items${progressiveKanbanRender && !itemsHtml ? (collapsed ? ' data-tm-kanban-deferred-group' : ' data-tm-kanban-deferred-group-body') : ''} aria-hidden="${collapsed ? 'true' : 'false'}"${collapsed ? ' hidden' : ''}>${String(itemsHtml || '')}</div>`;
+                return `<div class="tm-kanban-group-items" data-tm-kanban-group-items${bareDocId ? ` data-tm-kanban-doc-items="${esc(bareDocId)}"` : ''}${progressiveKanbanRender && !itemsHtml ? (collapsed ? ' data-tm-kanban-deferred-group' : ' data-tm-kanban-deferred-group-body') : ''} aria-hidden="${collapsed ? 'true' : 'false'}"${collapsed ? ' hidden' : ''}>${String(itemsHtml || '')}</div>`;
+            };
+            // A deferred root (or descendant) exhausts this column's current batch.
+            // Keep rendering group headers, but don't visit thousands of remaining roots.
+            const renderRootBatch = (items, renderRoot, exhausted) => {
+                let html = '';
+                for (const task of items) {
+                    if (exhausted()) break;
+                    html += renderRoot(task);
+                }
+                return html;
+            };
+            // These arrays belong to one column job. Only cache grouping and ordering,
+            // never its collapse state, card markup or the live document heading cache.
+            const hasHeadingByItems = new WeakMap();
+            const hasDocHeading = (docId, items) => {
+                if (Array.isArray(state.kanbanDocHeadingsByDocId?.[docId])) return __tmDocHasAnyHeading(docId, items);
+                if (!hasHeadingByItems.has(items)) hasHeadingByItems.set(items, __tmDocHasAnyHeading(docId, items));
+                return hasHeadingByItems.get(items);
+            };
+            const headingsByItems = new WeakMap();
+            const getHeadingGroups = (items, label, sortItems) => {
+                if (headingsByItems.has(items)) return headingsByItems.get(items);
+                const buckets = __tmBuildDocHeadingBuckets(items, label);
+                const grouped = new Map();
+                items.forEach((task) => {
+                    const bucket = __tmGetDocHeadingBucket(task, label);
+                    if (!grouped.has(bucket.key)) grouped.set(bucket.key, []);
+                    grouped.get(bucket.key).push(task);
+                });
+                const groups = buckets.filter(bucket => grouped.has(bucket.key))
+                    .map(bucket => ({ bucket, tasks: sortItems(grouped.get(bucket.key)) }));
+                headingsByItems.set(items, groups);
+                return groups;
             };
             const getKanbanColumnTint = (colorInput) => {
                 const rawColor = String(colorInput || '').trim();
@@ -1687,50 +1874,6 @@
                         </div>
                     </div>`;
                 }
-                const getCustomBoardDocTabOrderIds = (board) => {
-                    const scope = __tmNormalizeCustomBoardScope(board?.scope);
-                    const groupIds = scope.mode === 'groups'
-                        ? scope.groupIds
-                        : (scope.mode === 'tabGroup'
-                            ? [scope.groupId]
-                            : (scope.mode === 'all' ? ['all'] : [currentGroupId]));
-                    const orderByGroup = state.__tmDocTabOrderByGroup && typeof state.__tmDocTabOrderByGroup === 'object'
-                        ? state.__tmDocTabOrderByGroup
-                        : {};
-                    const ordered = groupIds.flatMap((groupId) => {
-                        const ids = orderByGroup[String(groupId || '').trim()];
-                        return Array.isArray(ids) ? ids : [];
-                    }).map((id) => String(id || '').trim()).filter(Boolean);
-                    return ordered.length ? Array.from(new Set(ordered)) : docsInOrder;
-                };
-                const createCustomBoardDocGroupComparator = (board) => {
-                    const boardDocOrderIds = getCustomBoardDocTabOrderIds(board);
-                    const boardDocRank = new Map(boardDocOrderIds.map((id, index) => [id, index]));
-                    const compare = (aId, bId) => {
-                        const aKey = String(aId || '').trim();
-                        const bKey = String(bId || '').trim();
-                        const aTabOrder = boardDocRank.get(aKey);
-                        const bTabOrder = boardDocRank.get(bKey);
-                        if (Number.isFinite(aTabOrder) && Number.isFinite(bTabOrder) && aTabOrder !== bTabOrder) {
-                            return aTabOrder - bTabOrder;
-                        }
-                        if (Number.isFinite(aTabOrder) !== Number.isFinite(bTabOrder)) {
-                            return Number.isFinite(aTabOrder) ? -1 : 1;
-                        }
-                        const aDocOrder = docOrderById.get(aKey);
-                        const bDocOrder = docOrderById.get(bKey);
-                        if (Number.isFinite(aDocOrder) && Number.isFinite(bDocOrder) && aDocOrder !== bDocOrder) {
-                            return aDocOrder - bDocOrder;
-                        }
-                        if (Number.isFinite(aDocOrder) !== Number.isFinite(bDocOrder)) {
-                            return Number.isFinite(aDocOrder) ? -1 : 1;
-                        }
-                        return aKey.localeCompare(bKey);
-                    };
-                    compare.docRank = boardDocRank;
-                    compare.docOrderIds = boardDocOrderIds;
-                    return compare;
-                };
                 const customBoardGroupInfo = (task, customBoardGroupMode) => {
                     if (customBoardGroupMode === 'doc') {
                         const docId = String(task?.root_id || task?.docId || '').trim() || '__unknown__';
@@ -1783,20 +1926,12 @@
                     }
                     return null;
                 };
-                const renderCustomBoardGroupedTasks = (boardId, customBoardGroupMode, rootTasks, renderRootTask, compareBoardDocGroupOrder, column) => {
+                const renderCustomBoardGroupedTasks = (boardId, customBoardGroupMode, roots, renderRoots, compareBoardDocGroupOrder, column) => {
                     const groupHeadings = customBoardGroupMode === 'doc' && __tmCustomBoardUsesHeadingGroups(column);
                     const columnScope = __tmNormalizeCustomBoardScope(column.scope);
                     const hideDocTitle = groupHeadings && columnScope.mode === 'docs' && columnScope.docIds.length === 1;
-                    const separateCompletedRootGroup = state.showCompletedTasks === true
-                        && completedTasksInlineInGroups !== true;
-                    const doneSplit = separateCompletedRootGroup
-                        ? __tmSplitTasksByDoneState(rootTasks, { forceSeparateCompletedRootGroup: true })
-                        : { active: rootTasks, done: [] };
-                    const activeRootTasks = doneSplit.active;
-                    const completedRootTasks = doneSplit.done;
+                    const { groupedRootTasks, pinnedRootTasks, completedRootTasks, pinWithinCustomBoardGroups } = roots;
                     const renderGroupItems = renderKanbanGroupItems;
-                    const pinWithinCustomBoardGroups = !!SettingsStore.data.pinTasksWithinGroups
-                        && customBoardGroupMode !== 'none';
                     const renderCompletedGroupTitle = (groupKey, labelHtml, count) => {
                         const collapsed = __tmIsCompletedRootGroupKey(groupKey)
                             ? __tmIsCompletedRootGroupCollapsed(groupKey) : state.collapsedGroups?.has(groupKey) === true;
@@ -1808,27 +1943,10 @@
                             <span class="tm-badge tm-badge--count">${Number(count) || 0}</span>
                         </div>`;
                     };
-                    const orderMap = new Map(rootTasks.map((task, index) => [String(task?.id || '').trim(), index]).filter(([id]) => !!id));
-                    const fallbackCompare = (a, b) => (orderMap.get(String(a?.id || '').trim()) ?? Infinity)
-                        - (orderMap.get(String(b?.id || '').trim()) ?? Infinity);
-                    const sortCustomBoardTasks = (items) => {
-                        const list = Array.isArray(items) ? items : [];
-                        if (pinWithinCustomBoardGroups && typeof __tmSortPinnedTasksFirst === 'function') {
-                            return __tmSortPinnedTasksFirst(list, fallbackCompare);
-                        }
-                        list.sort(fallbackCompare);
-                        return list;
-                    };
-                    const isPinnedTask = (task) => {
-                        if (typeof __tmIsTaskPinned === 'function') return __tmIsTaskPinned(task);
-                        const value = task?.pinned;
-                        return value === true || value === 1 || value === '1'
-                            || ['true', 'yes'].includes(String(value || '').trim().toLowerCase());
-                    };
-                    const pinnedRootTasks = pinWithinCustomBoardGroups
-                        ? [] : activeRootTasks.filter(isPinnedTask).sort(fallbackCompare);
-                    const groupedRootTasks = pinWithinCustomBoardGroups
-                        ? activeRootTasks.slice() : activeRootTasks.filter((task) => !isPinnedTask(task));
+                    // Projection already ordered the roots. Splitting/grouping preserves
+                    // that order, as do ties in the stable pin and completion sorts.
+                    const sortCustomBoardTasks = items => pinWithinCustomBoardGroups && typeof __tmSortPinnedTasksFirst === 'function'
+                        ? __tmSortPinnedTasksFirst(items) : items;
                     const renderPinnedRootGroup = () => {
                         if (!pinnedRootTasks.length) return '';
                         const groupKey = 'custom:' + boardId + ':pinned';
@@ -1836,14 +1954,13 @@
                         const labelHtml = '<span style="display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--tm-pinned-color);"><span class="tm-checklist-group-pin-icon" style="transform:translateY(-1px);">'
                             + __tmRenderBadgeIcon('pin', 14) + '</span><span>' + __tmT("kernel.pin") + '</span></span>';
                         const title = renderGroupTitle(groupKey, labelHtml, pinnedRootTasks.length, 'var(--tm-pinned-color)', { collapsed, background: 'var(--tm-pinned-bg)' });
-                        const body = renderGroupItems(() => pinnedRootTasks.map(renderRootTask).join(''), collapsed);
+                        const body = renderGroupItems(() => renderRoots(pinnedRootTasks), collapsed);
                         return '<div class="tm-kanban-group">' + title + body + '</div>';
                     };
                     const renderCompletedTaskGroups = (items, parentKey) => {
                         const groups = getCompletedGroups(items, {
                             parentKey,
                             aggregate: true,
-                            fallbackCompare,
                         });
                         const renderSubgroup = (group) => {
                             const collapsed = state.collapsedGroups?.has(group.key) === true;
@@ -1854,7 +1971,7 @@
                                     : esc(group.label));
                             const body = collapsed && progressiveKanbanRender ? '' : group.groups
                                 ? group.groups.map(renderSubgroup).join('')
-                                : group.items.map(renderRootTask).join('');
+                                : renderRoots(group.items);
                             if (progressiveKanbanRender && !collapsed && !body.trim()) return '';
                             return `<div class="tm-kanban-group tm-kanban-group--completed-subgroup">
                                 ${renderCompletedGroupTitle(group.key, labelHtml, group.count)}
@@ -1864,16 +1981,8 @@
                         return groups.map(renderSubgroup).join('');
                     };
                     const renderCustomBoardHeadingGroups = (docId, items, docGroupCollapsed, indentCh) => {
-                        const buckets = __tmBuildDocHeadingBuckets(items, noHeadingLabel);
-                        const tasksByHeading = new Map();
-                        items.forEach((task) => {
-                            const bucket = __tmGetDocHeadingBucket(task, noHeadingLabel);
-                            if (!tasksByHeading.has(bucket.key)) tasksByHeading.set(bucket.key, []);
-                            tasksByHeading.get(bucket.key).push(task);
-                        });
-                        const groupsHtml = buckets.map((bucket) => {
-                            const headingTasks = tasksByHeading.get(bucket.key) || [];
-                            if (!headingTasks.length) return '';
+                        const groups = getHeadingGroups(items, noHeadingLabel, sortCustomBoardTasks);
+                        const groupsHtml = groups.map(({ bucket, tasks: headingTasks }) => {
                             const headingKey = `custom:${boardId}:doc:${docId}:h2:${encodeURIComponent(bucket.key)}`;
                             const headingCollapsed = state.collapsedGroups?.has(headingKey) === true;
                             const headingTitle = __tmRenderHeadingLevelIconLabel(String(bucket.label || ''), headingLevel, {
@@ -1881,14 +1990,13 @@
                             });
                             const headingAction = renderHeadingGroupCreateAction(docId, String(bucket.id || '').trim() || '__none__');
                             const headingContextMenu = __tmBuildHeadingGroupContextMenuAttrs(docId, String(bucket.id || '').trim() || '__none__');
-                            sortCustomBoardTasks(headingTasks);
-                            const body = renderGroupItems(() => headingTasks.map(renderRootTask).join(''), headingCollapsed);
+                            const body = renderGroupItems(() => renderRoots(headingTasks), headingCollapsed);
                             return `<div class="tm-kanban-group">${renderGroupTitle(headingKey, headingTitle, headingTasks.length, '', { indentCh, contextMenuAttrs: headingContextMenu, actionHtml: headingAction })}${body}</div>`;
                         }).join('');
                         return hideDocTitle ? groupsHtml : renderGroupItems(groupsHtml, docGroupCollapsed);
                     };
                     const renderCompletedRootGroup = () => {
-                        if (!separateCompletedRootGroup || !completedRootTasks.length) return '';
+                        if (!completedRootTasks.length) return '';
                         const doneGroupKey = __tmBuildCompletedRootGroupKey(`combination:${boardId}`);
                         const collapsed = __tmIsCompletedRootGroupCollapsed(doneGroupKey);
                         const body = collapsed && progressiveKanbanRender ? '' : renderCompletedTaskGroups(completedRootTasks, doneGroupKey);
@@ -1899,10 +2007,15 @@
                     };
                     const prepareActiveGroups = () => {
                     if (customBoardGroupMode === 'none') {
-                        return () => groupedRootTasks.map(renderRootTask).join('');
+                        return () => renderRoots(groupedRootTasks);
                     }
                     const groups = new Map();
                     groupedRootTasks.forEach((task, index) => {
+                        // Document icon, title and color are shared by every task in the group.
+                        if (customBoardGroupMode === 'doc') {
+                            const existing = groups.get(String(task?.root_id || task?.docId || '').trim() || '__unknown__');
+                            if (existing) { existing.items.push(task); return; }
+                        }
                         const info = customBoardGroupInfo(task, customBoardGroupMode);
                         if (!info) return;
                         const key = String(info.key || '').trim();
@@ -1922,6 +2035,7 @@
                         if (Number.isFinite(ao) !== Number.isFinite(bo)) return Number.isFinite(ao) ? -1 : 1;
                         return Number(a.firstIndex) - Number(b.firstIndex);
                     });
+                    orderedGroups.forEach((group) => { group.items = sortCustomBoardTasks(group.items); });
                     return () => orderedGroups.map((group) => {
                         const groupKey = `custom:${boardId}:${customBoardGroupMode}:${group.key}`;
                         const collapsed = state.collapsedGroups?.has(groupKey) === true;
@@ -1934,15 +2048,15 @@
                             : '';
                         const docId = String(group.docId || '').trim();
                         const showHeadingGroups = groupHeadings && docId && docId !== '__unknown__'
-                            && (columnScope.mode === 'docs' || __tmDocHasAnyHeading(docId, group.items));
+                            && (columnScope.mode === 'docs' || hasDocHeading(docId, group.items));
                         const createDocAction = docId && docId !== '__unknown__'
                             ? `<button class="tm-group-create-btn tm-kanban-create-btn tm-kanban-group-add" type="button" title="${globalThis.__taskHorizonHostBridge.i18n.html("common.newTask")}" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("common.newTask")}" onpointerdown="event.stopPropagation()" onclick="event.preventDefault();event.stopPropagation();tmQuickAddOpenForDoc('${escSq(docId)}');">${__tmRenderLucideIcon('plus')}</button>`
                             : '';
-                        const orderedGroupItems = sortCustomBoardTasks(group.items.slice());
+                        const orderedGroupItems = group.items;
                         const groupBody = collapsed && progressiveKanbanRender && !hideDocTitle
                             ? renderGroupItems('', true) : showHeadingGroups
                             ? renderCustomBoardHeadingGroups(docId, orderedGroupItems, hideDocTitle ? false : collapsed, hideDocTitle ? 0 : 2)
-                            : renderGroupItems(() => orderedGroupItems.map(renderRootTask).join(''), collapsed);
+                            : renderGroupItems(() => renderRoots(orderedGroupItems), collapsed);
                         if (showHeadingGroups && hideDocTitle) return groupBody;
                         return `<div class="tm-kanban-group">
                             <div class="tm-kanban-group-title${dropKind ? ' tm-kanban-group-title--droppable' : ''}" data-group-key="${esc(groupKey)}" aria-expanded="${collapsed ? 'false' : 'true'}" onclick="tmToggleGroupCollapse('${escSq(groupKey)}', event)" style="color:${esc(group.color)};"${dropAttrs}${dropHandlers}>
@@ -1966,7 +2080,34 @@
                     : customBoardColumns.filter((column) => column?.hideWhenEmpty !== true
                         || (Array.isArray(column?.tasks) && column.tasks.length > 0));
                 const customKeys = visibleCustomBoardColumns.map(column => 'custom:' + String(column?.id || '').trim());
-                const isInitialColumnVisible = initialWindow(customKeys);
+                const initialWindowTest = initialWindow(customKeys);
+                const initialCollapsedColumns = __tmKanbanGetCollapsedColumnSet();
+                const initialColumnVisibility = customKeys.map(key => initialWindowTest(initialCollapsedColumns.has(key)));
+                // A restored horizontal position can land on an empty board.
+                // Its first viewport would then mount without a single card and
+                // flash as an empty white page before the rAF viewport batch.
+                // Put one batch of the nearest non-empty neighbor in the initial
+                // HTML so the replacement shell already has content when mounted.
+                let initialCardFallbackKey = '';
+                if (progressiveKanbanRender && !columnPatch
+                    && !visibleCustomBoardColumns.some((column, index) => initialColumnVisibility[index]
+                        && Array.isArray(column?.tasks) && column.tasks.length > 0)) {
+                    const visibleIndexes = initialColumnVisibility.map((visible, index) => visible ? index : -1).filter(index => index >= 0);
+                    const start = visibleIndexes[0] ?? 0;
+                    const end = visibleIndexes[visibleIndexes.length - 1] ?? start;
+                    const eligible = index => !!visibleCustomBoardColumns[index]
+                        && !initialCollapsedColumns.has(customKeys[index])
+                        && Array.isArray(visibleCustomBoardColumns[index].tasks)
+                        && visibleCustomBoardColumns[index].tasks.length > 0;
+                    for (let index = end + 1; index < visibleCustomBoardColumns.length; index++) {
+                        if (eligible(index)) { initialCardFallbackKey = customKeys[index]; break; }
+                    }
+                    if (!initialCardFallbackKey) {
+                        for (let index = start - 1; index >= 0; index--) {
+                            if (eligible(index)) { initialCardFallbackKey = customKeys[index]; break; }
+                        }
+                    }
+                }
                 const customColumnsHtml = visibleCustomBoardColumns.map((column, index) => {
                     const boardId = String(column?.id || '').trim();
                     const boardGroupMode = __tmNormalizeCustomBoardGroupMode(column?.groupMode);
@@ -1979,27 +2120,21 @@
                     const boardName = String(column?.name || __tmT("task.untitledSubBoard")).trim();
                     const columnTasks = Array.isArray(column?.tasks) ? column.tasks : [];
                     const changedTasks = columnPatch ? columnTasks.filter((task) => columnPatch.taskIds.has(String(task?.id || ''))
+                        || (columnPatch.checkedPreview && columnPatch.taskIds.has(getKanbanParentTaskId(task)))
                         || columnPatch.docIds?.has(String(task?.root_id || task?.docId || ''))) : [];
                     changedTasks.forEach((task) => columnPatch.matchedTaskIds.add(String(task.id)));
                     const renderThisColumn = !columnPatch || columnPatch.columnKeys.has(columnKey) || changedTasks.length > 0;
                     if (columnPatch) columnPatch.resultColumnKeys.push(columnKey);
-                    const isColumnCollapsed = __tmKanbanGetCollapsedColumnSet().has(columnKey);
-                    const initialColumnVisible = isInitialColumnVisible(isColumnCollapsed);
+                    const isColumnCollapsed = initialCollapsedColumns.has(columnKey);
+                    const initialColumnVisible = initialColumnVisibility[index] === true;
                     let columnCardRenderLimit = Number.POSITIVE_INFINITY;
                     let columnRenderedCardCount = 0;
                     let columnHasDeferredCards = false;
                     let columnDeferredCardCount = 0;
                     let resolveDeferredTasks = false;
                     const treeWindow = __tmCreateKanbanProgressiveTreeWindow();
-                    const columnTaskMap = new Map(columnTasks.map((task) => [String(task?.id || '').trim(), task]).filter(([id]) => !!id));
                     const childrenByParent = new Map();
-                    columnTasks.forEach((task) => {
-                        const id = String(task?.id || '').trim();
-                        const parentId = getKanbanParentTaskId(task);
-                        if (!id || !parentId || !columnTaskMap.has(parentId)) return;
-                        if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
-                        childrenByParent.get(parentId).push(task);
-                    });
+                    let renderGroupedColumn;
                     const renderCustomBoardTaskTree = (task, depthInCol, insideCollapsedTask = false) => {
                         const id = String(task?.id || '').trim();
                         if (!id) return '';
@@ -2022,13 +2157,14 @@
                         const reusable = columnPatch?.reuseEnabled ? columnPatch.reuseCards?.get(id) : null;
                         if (reusable && reusable.columnKey === columnKey
                             && reusable.sub === (depthInCol > 0)
+                            && !(columnPatch.checkedPreview && !depthInCol && columnPatch.taskIds.has(getKanbanParentTaskId(task)))
                             && !insideCollapsedTask
                             && columnRenderedCardCount + reusable.count - 1 <= columnCardRenderLimit) {
                             columnRenderedCardCount += reusable.count - 1;
                             return `<div data-tm-kanban-reuse="${esc(id)}"></div>`;
                         }
                         const parentId = getKanbanParentTaskId(task);
-                        const parentInColumn = !!(parentId && columnTaskMap.has(parentId));
+                        const parentInColumn = !!(parentId && childrenByParent.has(parentId));
                         const parent = parentId ? getRawKanbanTaskById(parentId) : null;
                         const parentText = !parentInColumn && parent ? String(parent.content || '').trim() : '';
                         const childList = childrenByParent.get(id) || [];
@@ -2049,15 +2185,16 @@
                         if (deferredStart === columnDeferredCardCount) treeWindow.remember(id, columnRenderedCardCount - subtreeStart);
                         return html;
                     };
-                    const rootTasks = columnTasks
-                        .filter((task) => {
-                            const parentId = getKanbanParentTaskId(task);
-                            return !parentId || !columnTaskMap.has(parentId);
-                        });
-                    const renderRootTask = (task) => renderCustomBoardTaskTree(task, 0);
-                    const compareBoardDocGroupOrder = createCustomBoardDocGroupComparator(column);
-                    const renderGroupedColumn = renderCustomBoardGroupedTasks(boardId, boardGroupMode, rootTasks, renderRootTask, compareBoardDocGroupOrder, column);
+                    const prepareCustomColumn = () => {
+                        const roots = __tmSplitCustomBoardRoots(columnTasks, boardGroupMode, childrenByParent);
+                        const renderRoots = (items) => renderRootBatch(items,
+                            task => renderCustomBoardTaskTree(task, 0), () => columnHasDeferredCards);
+                        const compareBoardDocGroupOrder = __tmCreateCustomBoardDocGroupComparator(column, currentGroupId, docsInOrder, docOrderById);
+                        return renderCustomBoardGroupedTasks(boardId, boardGroupMode, roots, renderRoots, compareBoardDocGroupOrder, column);
+                    };
                     const renderColumnListHtml = (limit, delta = false) => {
+                        if (limit <= 0) return { html: '', hasMore: columnTasks.length > 0, rendered: 0 };
+                        if (!renderGroupedColumn) renderGroupedColumn = prepareCustomColumn();
                         resolveDeferredTasks = delta;
                         treeWindow.begin(delta);
                         columnCardRenderLimit = limit;
@@ -2067,16 +2204,15 @@
                         const html = renderGroupedColumn();
                         return { html: treeWindow.compact(html), hasMore: columnHasDeferredCards, rendered: columnRenderedCardCount };
                     };
-                    let progressiveColumnLimit = progressiveKanbanRender
-                        ? (initialColumnVisible ? kanbanProgressiveJob.initialBatchSize : 0)
-                        : Number.POSITIVE_INFINITY;
-                    if (progressiveKanbanRender) progressiveColumnLimit = Math.max(progressiveColumnLimit,
-                        Number(kanbanProgressiveJob.initialColumnLimits?.get?.(columnKey)) || 0);
-                    if (columnPatch && renderThisColumn) progressiveColumnLimit += changedTasks.filter((task) =>
+                    let progressiveColumnLimit = initialLimit(columnKey, initialColumnVisible);
+                    if (progressiveColumnLimit <= 0 && columnKey === initialCardFallbackKey) {
+                        progressiveColumnLimit = Number(kanbanProgressiveJob.initialBatchSize ?? kanbanProgressiveJob.batchSize) || 10;
+                    }
+                    if (columnPatch && renderThisColumn && !columnPatch.preserveWindow) progressiveColumnLimit += changedTasks.filter((task) =>
                         !columnPatch.mountedIdsByColumn?.get(columnKey)?.has(String(task.id))).length;
                     const initialColumnRender = renderThisColumn ? renderColumnListHtml(progressiveColumnLimit)
                         : { html: '', rendered: progressiveColumnLimit, hasMore: columnTasks.length > progressiveColumnLimit };
-                    const tasksHtml = initialColumnRender.html || (deferCards && initialColumnRender.hasMore ? loadingLabel : '');
+                    const tasksHtml = initialColumnRender.html;
                     if (renderThisColumn) treeWindow.commit();
                     if (progressiveKanbanRender && initialColumnRender.hasMore) {
                         __tmRegisterKanbanProgressiveColumn(kanbanProgressiveJob, {
@@ -2088,6 +2224,7 @@
                                 if (!(body instanceof HTMLElement) || globalThis.__tmIsViewDomCommitBlocked?.(kanbanRenderMode)) return { retry: true };
                                 const nextLimit = progressiveColumnLimit + nextBatchSize(columnKey);
                                 kanbanProjectedTaskById.clear();
+                                titleStyleBatch = {};
                                 const next = renderColumnListHtml(nextLimit, true);
                                 const patch = __tmPatchKanbanProgressiveColumn(body, next.html, {
                                     delta: true, renderFallback: () => renderColumnListHtml(nextLimit).html,
@@ -2206,44 +2343,31 @@
                     const id = String(t?.id || '').trim();
                     if (id) map.set(id, t);
                 });
-                const nearestMappedAncestorIdByTaskId = new Map();
                 const getNearestMappedAncestorId = (task) => {
-                    const id = String(task?.id || '').trim();
-                    if (id && nearestMappedAncestorIdByTaskId.has(id)) {
-                        return nearestMappedAncestorIdByTaskId.get(id);
-                    }
-                    let result = '';
-                    if (!kanbanKeepSubtasksAttached) {
-                        const directParentId = getKanbanParentTaskId(task);
-                        result = directParentId && map.has(directParentId) ? directParentId : '';
-                        if (id) nearestMappedAncestorIdByTaskId.set(id, result);
-                        return result;
-                    }
-                    const seen = new Set([id].filter(Boolean));
                     let pid = getKanbanParentTaskId(task);
+                    if (!pid || map.has(pid)) return pid;
+                    if (!kanbanKeepSubtasksAttached) return '';
+                    const seen = new Set([String(task?.id || '').trim()]);
                     while (pid && !seen.has(pid)) {
                         seen.add(pid);
-                        if (map.has(pid)) {
-                            result = pid;
-                            break;
-                        }
+                        if (map.has(pid)) return pid;
                         const parent = getRawKanbanTaskById(pid);
                         if (!parent) break;
                         pid = getKanbanParentTaskId(parent);
                     }
-                    if (id) nearestMappedAncestorIdByTaskId.set(id, result);
-                    return result;
+                    return '';
                 };
                 const childrenByParent = new Map();
+                let roots = [];
                 list0.forEach(t => {
-                    const id = String(t?.id || '').trim();
                     const pid = getNearestMappedAncestorId(t);
-                    if (!id || !pid) return;
+                    if (!pid) {
+                        roots.push(t);
+                        return;
+                    }
+                    if (!String(t?.id || '').trim()) return;
                     if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
                     childrenByParent.get(pid).push(t);
-                });
-                let roots = list0.filter(t => {
-                    return !getNearestMappedAncestorId(t);
                 });
                 // A configured status whose marker resolves to completed is already
                 // the standalone completed status column in status-board mode.
@@ -2308,6 +2432,8 @@
                     if (!insideCollapsedTask && !takeColumnCardRenderSlot()) return '';
                     const reusable = columnPatch?.reuseEnabled ? columnPatch.reuseCards?.get(id) : null;
                     if (reusable && reusable.columnKey === columnKey && reusable.sub === (depthInCol > 0)
+                        // Standalone children can display the title of a filtered-out parent.
+                        && !(columnPatch.previousColumns && !depthInCol && columnPatch.taskIds.has(getKanbanParentTaskId(task)))
                         && !insideCollapsedTask
                         && columnRenderedCardCount + reusable.count - 1 <= columnCardRenderLimit) {
                         columnRenderedCardCount += reusable.count - 1;
@@ -2379,13 +2505,14 @@
                     `;
                 };
 
+                const renderRoots = items => renderRootBatch(items, task => renderTree(task, 0), () => columnHasDeferredCards);
                 const renderCompletedSubgroups = (groups) => groups.map((group) => {
                     const collapsed = state.collapsedGroups?.has(group.key) === true;
                     const title = group.kind === 'done-doc'
                         ? __tmRenderDocGroupLabel(group.docId, group.label)
                         : (group.kind === 'done-h2' ? __tmRenderHeadingLevelIconLabel(group.label, group.headingLevel) : esc(group.label));
                     const body = collapsed && progressiveKanbanRender ? '' : group.groups ? renderCompletedSubgroups(group.groups)
-                        : group.items.map((task) => renderTree(task, 0, false, true)).join('');
+                        : renderRootBatch(group.items, task => renderTree(task, 0, false, true), () => columnHasDeferredCards);
                     if (progressiveKanbanRender && !collapsed && !body.trim()) return '';
                     return `<div class="tm-kanban-group tm-kanban-group--completed-subgroup">${renderGroupTitle(group.key, title, group.count, 'var(--tm-secondary-text)', { collapsed, indentCh: Math.max(0, group.depth - 1) * 2 })}${renderKanbanGroupItems(body, collapsed)}</div>`;
                 }).join('');
@@ -2405,52 +2532,25 @@
                 const sortKanbanGroupItems = (items, compare) => {
                     const list = Array.isArray(items) ? items : [];
                     const fallbackCompare = typeof compare === 'function' ? compare : sortByIdx;
-                    if (pinWithinKanbanGroups && typeof __tmSortPinnedTasksFirst === 'function') {
-                        return __tmSortPinnedTasksFirst(list, fallbackCompare);
-                    }
-                    list.sort(fallbackCompare);
-                    return list;
+                    const ordered = pinWithinKanbanGroups && typeof __tmSortPinnedTasksFirst === 'function'
+                        ? __tmSortPinnedTasksFirst(list, fallbackCompare) : list.sort(fallbackCompare);
+                    return ordered;
                 };
 
-                const renderGroupedByDoc = (opt = {}) => {
-                    const o = (opt && typeof opt === 'object') ? opt : {};
-                    const showDocTitle = !o.hideDocTitle; // 是否显示文档标题行
-                    const explicitHeadingIndent = Number(o.headingIndentCh);
-                    const headingIndent = Number.isFinite(explicitHeadingIndent)
-                        ? Math.max(0, explicitHeadingIndent)
-                        : (showDocTitle && !o.headingMode ? 2 : 0); // 隐藏文档层后，标题分组不再按文档子级缩进
-                    // 辅助函数：检查任务是否被置顶
-                    const isPinned = (t) => {
-                        const p = t.pinned;
-                        return p === true || p === 'true' || p === '1';
-                    };
-                    // 分组内置顶开启时，置顶任务留在所属分组；否则抽到全局置顶分组
-                    const allPinned = pinWithinKanbanGroups ? [] : roots.filter(isPinned);
-                    const allNormal = pinWithinKanbanGroups ? roots.slice() : roots.filter(t => !isPinned(t));
-                    // 分别排序
-                    allPinned.sort(allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx);
-                    // 构建置顶分组 HTML
-                    let resultHtml = '';
-                    if (allPinned.length > 0) {
-                        const pinnedGroupKey = `kanban_${c.id}_doc_pinned`;
-                        const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-                        const renderPinnedTree = (t) => renderTree(t, 0);
-                        const pinnedBody = renderKanbanGroupItems(() => allPinned.map(renderPinnedTree).join(''), pinnedIsCollapsed);
-                        const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
-                        resultHtml += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
-                    }
-                    // 对非置顶任务按文档分组
+                let docGrouping;
+                const prepareDocGrouping = () => {
+                    const allPinned = [];
                     const rootByDoc = new Map();
-                    const countByDoc = new Map();
-                    allNormal.forEach(t => {
-                        const did = String(t?.root_id || '').trim() || '__unknown__';
-                        countByDoc.set(did, (countByDoc.get(did) || 0) + 1);
-                    });
-                    allNormal.forEach(t => {
-                        const did = String(t?.root_id || '').trim() || '__unknown__';
+                    roots.forEach(task => {
+                        if (!pinWithinKanbanGroups && isPinned(task)) {
+                            allPinned.push(task);
+                            return;
+                        }
+                        const did = String(task?.root_id || '').trim() || '__unknown__';
                         if (!rootByDoc.has(did)) rootByDoc.set(did, []);
-                        rootByDoc.get(did).push(t);
+                        rootByDoc.get(did).push(task);
                     });
+                    allPinned.sort(allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx);
                     const docIds = Array.from(rootByDoc.keys());
                     docIds.sort((a, b) => {
                         const ar = docRank.has(a) ? docRank.get(a) : 999999;
@@ -2460,6 +2560,36 @@
                         const b0 = rootByDoc.get(b)?.[0];
                         return getIdx(a0) - getIdx(b0);
                     });
+                    return { allPinned, rootByDoc, docIds, orderedByDoc: new Map() };
+                };
+                const renderGroupedByDoc = (opt = {}) => {
+                    const o = (opt && typeof opt === 'object') ? opt : {};
+                    const showDocTitle = !o.hideDocTitle; // 是否显示文档标题行
+                    const explicitHeadingIndent = Number(o.headingIndentCh);
+                    const headingIndent = Number.isFinite(explicitHeadingIndent)
+                        ? Math.max(0, explicitHeadingIndent)
+                        : (showDocTitle && !o.headingMode ? 2 : 0); // 隐藏文档层后，标题分组不再按文档子级缩进
+                    if (!docGrouping) docGrouping = prepareDocGrouping();
+                    const { allPinned, rootByDoc, docIds, orderedByDoc } = docGrouping;
+                    // 构建置顶分组 HTML
+                    let resultHtml = '';
+                    if (allPinned.length > 0) {
+                        const pinnedGroupKey = `kanban_${c.id}_doc_pinned`;
+                        const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
+                        const pinnedBody = renderKanbanGroupItems(() => renderRoots(allPinned), pinnedIsCollapsed);
+                        const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
+                        resultHtml += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
+                    }
+                    if (groupByHeadingName) {
+                        const groups = __tmBuildDocHeadingNameBuckets(docIds.flatMap(docId => rootByDoc.get(docId)));
+                        return resultHtml + groups.map(({ key, label, headingLevel, items }) => {
+                            const groupKey = `kanban_${c.id}_${key}`;
+                            const collapsed = state.collapsedGroups?.has(groupKey);
+                            const title = __tmRenderHeadingLevelIconLabel(label, headingLevel);
+                            const body = renderKanbanGroupItems(() => renderRoots(sortKanbanGroupItems(items, needDocFlowForKanban ? compareRootByDocFlow : sortByIdx)), collapsed);
+                            return `<div class="tm-kanban-group">${renderGroupTitle(groupKey, title, items.length, '')}${body}</div>`;
+                        }).join('');
+                    }
                     const docGroupsHtml = docIds.map((docId) => {
                         const items = rootByDoc.get(docId) || [];
                         const groupKey = `kanban_${c.id}_doc_${docId}`;
@@ -2469,42 +2599,33 @@
                         const title = `<span style="display:inline-flex;align-items:center;gap:6px;color:${labelColor};">${__tmRenderDocIcon(docId, { fallbackText: '📄', size: 14 })}<span>${API.renderTaskContentHtml(docName, docName)}</span></span>`;
                         // 在标题看板模式下，即使设置中没有启用 docH2SubgroupEnabled，也启用二级标题分组
                         const enableH2 = ((!!SettingsStore.data.docH2SubgroupEnabled || headingMode) && !o.forceNoHeading)
-                            && __tmDocHasAnyHeading(docId, items);
+                            && hasDocHeading(docId, items);
                         let body = '';
                         if (!enableH2) {
-                            const groupItems = sortKanbanGroupItems(items.slice(), allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx);
-                            body = groupItems.length ? renderKanbanGroupItems(() => groupItems.map(t => renderTree(t, 0)).join(''), isCollapsed) : '';
+                            if (!orderedByDoc.has(docId)) orderedByDoc.set(docId,
+                                sortKanbanGroupItems(items.slice(), allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx));
+                            const groupItems = orderedByDoc.get(docId);
+                            body = groupItems.length ? renderKanbanGroupItems(() => renderRoots(groupItems), isCollapsed, showDocTitle ? '' : docId) : '';
                         } else {
                             const headingLevel = String(SettingsStore.data.taskHeadingLevel || 'h2').trim() || 'h2';
                             const headingLabelMap = { h1: __tmT("task.heading"), h2: __tmT("task.heading2"), h3: __tmT("task.heading3"), h4: __tmT("task.heading4"), h5: __tmT("task.heading5"), h6: __tmT("task.heading6") };
                             const noHeadingLabel = __tmT("calendar.no", { value1: headingLabelMap[headingLevel] || __tmT("calendar.title") });
-                            const buckets = __tmBuildDocHeadingBuckets(items, noHeadingLabel);
-                            const grouped = new Map();
-                            items.forEach((task) => {
-                                const b = __tmGetDocHeadingBucket(task, noHeadingLabel);
-                                if (!grouped.has(b.key)) grouped.set(b.key, []);
-                                grouped.get(b.key).push(task);
-                            });
-                            // 先过滤掉没有任务的 bucket，顺序保持与清单/表格视图一致
-                            const filteredBuckets = buckets.filter(b => (grouped.get(b.key) || []).length > 0);
-                            const sortedBuckets = filteredBuckets;
-                            const h2Html = sortedBuckets.map((bucket) => {
-                                let bucketItems = grouped.get(bucket.key) || [];
-                                if (!bucketItems.length) return '';
-                                bucketItems = sortKanbanGroupItems(bucketItems.slice(), allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx);
+                            const groups = getHeadingGroups(items, noHeadingLabel, list =>
+                                sortKanbanGroupItems(list, allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx));
+                            const h2Html = groups.map(({ bucket, tasks: bucketItems }) => {
                                 const h2Key = `kanban_${c.id}_doc_${docId}__h2_${encodeURIComponent(String(bucket.key || 'label:__none__'))}`;
                                 const h2Collapsed = state.collapsedGroups?.has(h2Key);
                                 const h2Title = __tmRenderHeadingLevelIconLabel(String(bucket.label || ''), SettingsStore.data.taskHeadingLevel || 'h2', {
                                     style: 'color:var(--tm-secondary-text);'
                                 });
-                                const h2Body = renderKanbanGroupItems(() => bucketItems.map(t => renderTree(t, 0)).join(''), h2Collapsed);
+                                const h2Body = renderKanbanGroupItems(() => renderRoots(bucketItems), h2Collapsed);
                                 const actionHtml = o.showHeadingCreate
                                     ? renderHeadingGroupCreateAction(docId, String(bucket?.id || '').trim())
                                     : '';
                                 const contextMenuAttrs = __tmBuildHeadingGroupContextMenuAttrs(docId, bucket.id);
                                 return `<div class="tm-kanban-group">${renderGroupTitle(h2Key, h2Title, bucketItems.length, '', { indentCh: headingIndent, contextMenuAttrs, actionHtml })}${h2Body}</div>`;
                             }).join('');
-                            body = renderKanbanGroupItems(h2Html, isCollapsed);
+                            body = renderKanbanGroupItems(h2Html, isCollapsed, showDocTitle ? '' : docId);
                         }
                         const dropOpt = (headingMode && isAllTabsView && o.dropDoc && docId !== '__unknown__')
                             ? { dropKind: 'doc', dropDocId: docId }
@@ -2516,7 +2637,7 @@
                         if (!showDocTitle) {
                             return body;
                         }
-                        return `<div class="tm-kanban-group"${wrapDrop}>${renderGroupTitle(groupKey, title, countByDoc.get(docId) || items.length, labelColor, dropOpt)}${body}</div>`;
+                        return `<div class="tm-kanban-group"${wrapDrop}>${renderGroupTitle(groupKey, title, items.length, labelColor, dropOpt)}${body}</div>`;
                     }).join('');
                     resultHtml += docGroupsHtml;
                     return resultHtml;
@@ -2540,8 +2661,7 @@
                     if (allPinned.length > 0) {
                         const pinnedGroupKey = `kanban_${c.id}_time_pinned`;
                         const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-                        const renderPinnedTree = (t) => renderTree(t, 0);
-                        const pinnedBody = renderKanbanGroupItems(() => allPinned.map(renderPinnedTree).join(''), pinnedIsCollapsed);
+                        const pinnedBody = renderKanbanGroupItems(() => renderRoots(allPinned), pinnedIsCollapsed);
                         const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
                         resultHtml += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
                     }
@@ -2564,7 +2684,7 @@
                         const color = getTimeGroupLabelColor(g);
                         const title = `<span style="color:${color};">${esc(g.label || '')}</span>`;
                         const items = sortKanbanGroupItems((Array.isArray(g.items) ? g.items : []).slice(), needDocFlowForKanban ? compareRootByDocFlow : sortByIdx);
-                        const body = renderKanbanGroupItems(() => items.map(t => renderTree(t, 0)).join(''), isCollapsed);
+                        const body = renderKanbanGroupItems(() => renderRoots(items), isCollapsed);
                         return `<div class="tm-kanban-group">${renderGroupTitle(groupKey, title, items.length, color)}${body}</div>`;
                     }).join('');
                     resultHtml += timeGroupsHtml;
@@ -2588,8 +2708,7 @@
                     if (allPinned.length > 0) {
                         const pinnedGroupKey = `kanban_${c.id}_quadrant_pinned`;
                         const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-                        const renderPinnedTree = (t) => renderTree(t, 0);
-                        const pinnedBody = renderKanbanGroupItems(() => allPinned.map(renderPinnedTree).join(''), pinnedIsCollapsed);
+                        const pinnedBody = renderKanbanGroupItems(() => renderRoots(allPinned), pinnedIsCollapsed);
                         const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
                         resultHtml += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
                     }
@@ -2619,7 +2738,7 @@
                             const color = quadrantColorMap[String(rule.color || '')] || 'var(--tm-text-color)';
                             const title = `<span style="color:${color};">${esc(globalThis.__taskHorizonHostBridge.i18n.builtinName('rule', rule) || k)}</span>`;
                             const items = sortKanbanGroupItems((Array.isArray(g.items) ? g.items : []).slice(), needDocFlowForKanban ? compareRootByDocFlow : sortByIdx);
-                            const body = renderKanbanGroupItems(() => items.map(t => renderTree(t, 0)).join(''), isCollapsed);
+                            const body = renderKanbanGroupItems(() => renderRoots(items), isCollapsed);
                             return `<div class="tm-kanban-group">${renderGroupTitle(groupKey, title, items.length, color)}${body}</div>`;
                         })
                         .join('');
@@ -2644,8 +2763,7 @@
                     if (allPinned.length > 0) {
                         const pinnedGroupKey = `kanban_${c.id}_task_pinned`;
                         const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-                        const renderPinnedTree = (t) => renderTree(t, 0);
-                        const pinnedBody = renderKanbanGroupItems(() => allPinned.map(renderPinnedTree).join(''), pinnedIsCollapsed);
+                        const pinnedBody = renderKanbanGroupItems(() => renderRoots(allPinned), pinnedIsCollapsed);
                         const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
                         resultHtml += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
                     }
@@ -2671,7 +2789,7 @@
                         const color = groupDocColor || 'var(--tm-primary-color)';
                         const title = `<span style="color:${color};">📝 ${esc(g.content || '')}</span>`;
                         const items = sortKanbanGroupItems((Array.isArray(g.items) ? g.items : []).slice(), sortByIdx);
-                        const body = renderKanbanGroupItems(() => items.map(t => renderTree(t, 0)).join(''), isCollapsed);
+                        const body = renderKanbanGroupItems(() => renderRoots(items), isCollapsed);
                         return `<div class="tm-kanban-group">${renderGroupTitle(groupKey, title, g.items.length, color)}${body}</div>`;
                     }).join('');
                     resultHtml += taskNameGroupsHtml;
@@ -2689,33 +2807,58 @@
                     return renderCompletedTaskGroups(roots, doneColumnKey);
                 };
                 // 辅助函数：渲染不分组模式下的看板内容（带置顶分组）
+                let ungroupedOrder;
                 const renderUngroupedWithPinned = () => {
-                    // 分离置顶和非置顶任务
-                    const allPinned = roots.filter(isPinned);
-                    const allNormal = roots.filter(t => !isPinned(t));
-                    // 分别排序
-                    allPinned.sort(needDocFlowForKanban ? compareRootByDocFlow : sortByIdx);
-                    allNormal.sort(needDocFlowForKanban ? compareRootByDocFlow : sortByIdx);
+                    if (!ungroupedOrder) {
+                        const compare = needDocFlowForKanban ? compareRootByDocFlow : sortByIdx;
+                        ungroupedOrder = {
+                            allPinned: roots.filter(isPinned).sort(compare),
+                            allNormal: roots.filter(task => !isPinned(task)).sort(compare),
+                        };
+                    }
+                    const { allPinned, allNormal } = ungroupedOrder;
                     // 构建结果
                     let result = '';
                     // 如果有置顶任务，先渲染置顶分组
                     if (allPinned.length > 0) {
                         const pinnedGroupKey = `kanban_${c.id}_ungrouped_pinned`;
                         const pinnedIsCollapsed = state.collapsedGroups?.has(pinnedGroupKey);
-                        const renderPinnedTree = (t) => renderTree(t, 0);
-                        const pinnedBody = renderKanbanGroupItems(() => allPinned.map(renderPinnedTree).join(''), pinnedIsCollapsed);
+                        const pinnedBody = renderKanbanGroupItems(() => renderRoots(allPinned), pinnedIsCollapsed);
                         const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
                         result += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
                     }
                     // 渲染普通任务
                     if (allNormal.length > 0) {
-                        result += allNormal.map(t => renderTree(t, 0)).join('');
+                        result += renderRoots(allNormal);
                     }
                     return result;
                 };
                 // 列头和分组徽标统一只统计根卡片，嵌套子任务由父任务进度表示。
                 const count = roots.length + completedRoots.length;
                 const { kind, columnKey } = columnInfo[index];
+                const columnProgress = progressByColumn.get(String(c.id)) || { total: 0, done: 0 };
+                if (previewColumns) previewColumns.set(columnKey, { tasks: list0, progress: columnProgress.snapshotTasks,
+                    total: columnProgress.total, done: columnProgress.done });
+                // A different interleaving of tasks across lanes need not move any
+                // card. Compare the renderer's own membership, including deferred lanes.
+                if (columnPatch?.previousColumns) {
+                    const oldColumn = columnPatch.previousColumns.get(columnKey);
+                    const previous = oldColumn?.tasks;
+                    let moved = !previous || previous.length !== list0.length || list0.some((task, i) => previous[i].id !== task.id);
+                    if (!moved && allowDocFlowForKanban && list0.length > 1 && list0.some((task, i) => previous[i].docSeq !== task.docSeq)) {
+                        // The filtered array can stay in the same order while the renderer
+                        // sorts roots or nested children by document position.
+                        const oldFlow = previous.slice().sort(compareRootByDocFlow);
+                        moved = list0.slice().sort(compareRootByDocFlow).some((task, i) => oldFlow[i].id !== task.id);
+                    }
+                    if (moved) {
+                        columnPatch.columnKeys.add(columnKey);
+                        columnPatch.reorderedColumns = (columnPatch.reorderedColumns || 0) + 1;
+                    }
+                    if (showColumnProgress && (oldColumn?.total !== columnProgress.total || oldColumn?.done !== columnProgress.done)) {
+                        columnPatch.columnKeys.add(columnKey);
+                    }
+                }
                 const isColumnCollapsed = kanbanCollapsedColumnKeys.has(columnKey);
                 // Use the renderer's own membership rules for the destination;
                 // the caller supplies source columns from the mounted cards.
@@ -2757,6 +2900,10 @@
                     // 标题看板模式下，也支持按文档/时间/四象限/任务名分组
                     if (isCompletedStatusCol) {
                         html = renderDoneColumnList();
+                    } else if (headingNameColumns) {
+                        html = pinWithinKanbanGroups
+                            ? renderRoots(sortKanbanGroupItems(roots.slice(), needDocFlowForKanban ? compareRootByDocFlow : sortByIdx))
+                            : renderUngroupedWithPinned();
                     } else if (timeBoardMode && kanbanQuadrantGrouping) {
                         html = renderGroupedByQuadrant();
                     } else if (timeBoardMode && state.groupByDocName) {
@@ -2796,16 +2943,8 @@
                     };
                 };
                 const initialColumnVisible = isInitialColumnVisible(isColumnCollapsed);
-                let progressiveColumnLimit = progressiveKanbanRender
-                    ? (initialColumnVisible
-                        ? Math.max(1, Math.round(Number(kanbanProgressiveJob.initialBatchSize ?? kanbanProgressiveJob.batchSize) || 10))
-                        : 0)
-                    : Number.POSITIVE_INFINITY;
-                if (progressiveKanbanRender) {
-                    progressiveColumnLimit = Math.max(progressiveColumnLimit,
-                        Number(kanbanProgressiveJob.initialColumnLimits?.get?.(columnKey)) || 0);
-                }
-                if (columnPatch && renderThisColumn && progressiveColumnLimit > 0) {
+                let progressiveColumnLimit = initialLimit(columnKey, initialColumnVisible);
+                if (columnPatch && renderThisColumn && progressiveColumnLimit > 0 && !columnPatch.preserveWindow) {
                     const mountedIds = columnPatch.mountedIdsByColumn?.get(columnKey);
                     progressiveColumnLimit += changedTasks.filter((task) => !mountedIds?.has(String(task.id))).length;
                 }
@@ -2839,6 +2978,7 @@
                             }
                             const nextLimit = progressiveColumnLimit + nextBatchSize(columnKey);
                             kanbanProjectedTaskById.clear();
+                            titleStyleBatch = {};
                             const nextColumnRender = renderColumnListHtml(nextLimit, true);
                             const modal = modalEl instanceof Element ? modalEl : state.modal;
                             const column = Array.from(modal?.querySelectorAll?.('.tm-kanban-col') || [])
@@ -2890,8 +3030,8 @@
                 const columnTitle = headingMode && !isDoneCol
                     ? API.getTaskTitlePresentation(c?.name, c?.name)
                     : { html: esc(String(c?.name || '')), text: String(c?.name || '') };
-                const dataAttrs = isDoneCol
-                    ? `data-kind="status" data-status="__done__"`
+                const dataAttrs = kind === 'heading-name' ? `data-kind="heading-name"`
+                    : isDoneCol ? `data-kind="status" data-status="__done__"`
                     : (quadrantBoardMode
                     ? `data-kind="quadrant" data-quadrant="${esc(String(c?.id || '').trim())}"`
                     : (timeBoardMode
@@ -2907,7 +3047,6 @@
                     ? `flex:1 0 ${kanbanColW}px;min-width:${kanbanColW}px;max-width:none;`
                     : `width:${kanbanColW}px;min-width:${kanbanColW}px;max-width:${kanbanColW}px;`;
                 const colStyle = `${colStyleBase}--tm-kanban-create-color:${colTitleColor};${kanbanAppearance === 'lanes' ? `--tm-kanban-lane-color:${String(c?.color || '').trim() || 'var(--tm-primary-color)'};` : ''}${colTintBg ? `--tm-kanban-col-tint:${colTintBg};` : ''}`;
-                const columnProgress = progressByColumn.get(String(c.id)) || { total: 0, done: 0 };
                 const progressDocId = showColumnProgress && kind === 'doc' ? String(c.id) : '';
                 const progressPercent = showColumnProgress ? __tmGetProjectProgressPercent(columnProgress, progressDocId) : 0;
                 const progressLabel = columnProgress.total ? __tmT("calendar.projectProgress", { progressPercent: progressPercent }) : __tmT("calendar.noTasks");
@@ -2936,7 +3075,7 @@
                     ? `<span>${String(c?.labelHtml || '').trim() || esc(String(c?.name || ''))}</span>`
                     : (headingMode && !isDoneCol && kind === 'doc'
                     ? `${__tmRenderDocIcon(docIdForTitle, { fallbackText: '📄', size: 14 })}<span>${columnTitle.html}</span>`
-                    : (headingMode && !isDoneCol && kind === 'heading'
+                    : (headingMode && !isDoneCol && (kind === 'heading' || kind === 'heading-name')
                         ? `${__tmRenderHeadingLevelInlineIcon(c?.headingLevel || SettingsStore.data.taskHeadingLevel || 'h2', { size: 14 })}<span>${columnTitle.html}</span>`
                         : esc(title)));
                 const titleTextHtml = canOpenDocFromTitle
@@ -3021,7 +3160,7 @@
                     ? `<span class="tm-kanban-col-collapsed-icon" aria-hidden="true">${collapsedIconInnerHtml}</span>`
                     : '';
                 const deferredColumnPlaceholder = progressiveKanbanRender && initialColumnRender.hasMore && !String(listHtml || '').trim()
-                    ? (deferCards ? loadingLabel : '<div class="tm-kanban-deferred" aria-hidden="true"></div>')
+                    ? '<div class="tm-kanban-deferred" aria-hidden="true"></div>'
                     : '';
                 return `
                     <div class="tm-kanban-col${isColumnCollapsed ? ' tm-kanban-col--collapsed' : ''}" ${dataAttrs} data-col-key="${esc(columnKey)}" style="${colStyle}" ondragover="tmKanbanDragOver(event)" ondragleave="tmKanbanDragLeave(event)" ondrop="tmKanbanDrop(event)">

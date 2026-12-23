@@ -6,6 +6,37 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.0
+
+**Checklist, table, and Kanban**
+
+- Choose **By heading** on **All tabs** or within a tab group to combine tasks under matching headings (H2 by default). See every **Work** task from 30 daily notes in one group without moving a single task.
+- Kanban can merge matching headings into one column while keeping the source document on each card. Shortcuts can save this grouping, too.
+
+**Performance across views**
+
+- We reworked how views read, write, and load tasks through multiple rounds of stress testing with **10 years of simulated data: 520 documents and 15,600 tasks**. Switching views now reuses verified data and reloads changed documents as needed.
+- On mobile, available snapshots open as read-only previews. You can start editing as soon as the data is verified.
+- Kanban and board sets load visible cards first and append new cards as you scroll. Whiteboards load faster when the task pool is collapsed.
+
+**Calendar**
+
+- Calendar now loads the visible date range while keeping overdue and multi-day tasks in view. In a desktop simulation with 15,600 tasks, the first build of a four-week list including today dropped from **9.94 seconds to 85 ms** (in-memory data, excluding database reads and screen painting).
+- Fixed incorrect completion states when checking or unchecking all-day schedules linked to recurring tasks. The calendar sidebar and popovers now update together.
+
+**Tasks and multiple windows**
+
+- Moving tasks is faster, especially when dragging a task under another to make it a subtask.
+- Always-visible labels update across windows with less flicker. Delayed refreshes no longer bring back cleared values.
+- Recurring task history syncs with the original document. Task Horizon no longer keeps a separate log or replays past changes after sync.
+
+**Task summary and AI**
+
+- Task summaries, scheduled reports, and cross-group AI queries can now reach beyond the current view to all configured documents, including archived tabs and completed tasks. Exclusions still apply.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.7.9
 
 **Task summary**
@@ -22,9 +53,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Calendar**
 
 - The floating mini calendar shown while dragging a task now follows the current Dock or tab host, keeping the correct desktop or mobile layout and size.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.7.8
 

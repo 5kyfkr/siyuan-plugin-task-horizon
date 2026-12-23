@@ -336,9 +336,7 @@
                 if (task && typeof task === 'object') return task;
             } catch (e) {}
             try {
-                const cache = window.__tmCalendarAllTasksCache;
-                const tasks = Array.isArray(cache?.tasks) ? cache.tasks : [];
-                const found = tasks.find((t) => String(t?.id || '').trim() === alias);
+                const found = getCalendarCachedTaskIndex().cachedById.get(alias);
                 if (found && typeof found === 'object') return found;
             } catch (e) {}
         }
@@ -10112,11 +10110,10 @@
         return pending;
     }
 
-    function getCalendarTaskSnapshotById(id) {
+    function getCalendarTaskSnapshotById(id, index = null) {
         const tid = String(id || '').trim();
         if (!tid) return null;
         let live = null;
-        let cachedHit = null;
         try {
             live = globalThis.__tmRuntimeState?.getTaskById?.(tid, { includePending: true })
                 || globalThis.__tmRuntimeState?.getFlatTaskById?.(tid)
@@ -10127,21 +10124,12 @@
                 || state.flatTasks?.[tid]
                 || state.pendingInsertedTasks?.[tid];
         } catch (e) {}
-        try {
-            const cached = window.__tmCalendarAllTasksCache?.tasks;
-            if (Array.isArray(cached)) {
-                cachedHit = cached.find((task) => String(task?.id || '').trim() === tid) || null;
-            }
-        } catch (e) {}
-        const cachedRelationChildren = [];
-        try {
-            const cached = window.__tmCalendarAllTasksCache?.tasks;
-            if (Array.isArray(cached)) cached.forEach((task) => {
-                if (!task || typeof task !== 'object') return;
-                const parentId = String(task.parentTaskId || task.parent_task_id || '').trim();
-                if (parentId === tid) cachedRelationChildren.push(task);
-            });
-        } catch (e) {}
+        const { cachedById, cachedByParent } = index || getCalendarCachedTaskIndex();
+        const cachedHit = cachedById.get(tid) || null;
+        // The list also accepts parentId aliases; only task-parent relations
+        // belong in the snapshot returned to the rest of the calendar.
+        const cachedRelationChildren = (cachedByParent.get(tid) || []).filter((task) =>
+            String(task.parentTaskId || task.parent_task_id || '').trim() === tid);
         if ((live && typeof live === 'object') || (cachedHit && typeof cachedHit === 'object')) {
             const liveChildren = Array.isArray(live?.children) ? live.children : [];
             const cachedChildren = [
@@ -10157,11 +10145,35 @@
             const merged = { ...(cachedHit || {}), ...(live || {}) };
             return childMap.size > 0 ? { ...merged, children: Array.from(childMap.values()) } : merged;
         }
-        if (live && typeof live === 'object') return live;
-        if (cachedHit && typeof cachedHit === 'object') return cachedHit;
         return null;
     }
 
+    // Cache references, never merged snapshots: in-place edits must be visible
+    // immediately. Rebuild on cache replacement or task-store relation changes.
+    const calendarTaskIndexes = new WeakMap();
+    const emptyCalendarTaskIndex = { cachedById: new Map(), cachedByParent: new Map() };
+    function getCalendarCachedTaskIndex() {
+        const cache = globalThis.__tmGetCalendarTaskDateWindow?.() || window.__tmCalendarAllTasksCache;
+        const tasks = cache?.tasks;
+        if (!Array.isArray(tasks)) return emptyCalendarTaskIndex;
+        const revision = globalThis.__tmTaskStore?.revision?.();
+        const previous = calendarTaskIndexes.get(tasks);
+        if (previous && previous.ts === cache.ts && previous.revision === revision && previous.length === tasks.length) return previous;
+        const cachedById = new Map();
+        const cachedByParent = new Map();
+        for (const task of tasks) {
+            const id = String(task?.id || '').trim();
+            if (id && !cachedById.has(id)) cachedById.set(id, task);
+            const parent = String(task?.parentTaskId || task?.parent_task_id || task?.parentId || task?.parent_id || '').trim();
+            if (!parent) continue;
+            if (!cachedByParent.has(parent)) cachedByParent.set(parent, []);
+            cachedByParent.get(parent).push(task);
+        }
+        const index = { cachedById, cachedByParent, ts: cache.ts, revision, length: tasks.length };
+        calendarTaskIndexes.set(tasks, index);
+        return index;
+    }
+    globalThis.__tmCalendarGetCachedTask = (id) => getCalendarCachedTaskIndex().cachedById.get(id);
     globalThis.__tmCalendarGetTaskSnapshot = getCalendarTaskSnapshotById;
 
     function isCalendarRelationTaskDone(task) {
@@ -14768,28 +14780,30 @@
     }
 
     async function loadScheduleAll() {
+        // Range readers never mutate the store and copy only matching rows.
+        const readList = arguments[0]?.readOnly === true ? (list) => list : cloneScheduleList;
         try {
             const cache = state.scheduleCache;
             const forceRefresh = cache.forceAuthoritativeRead === true || arguments[0]?.force === true;
             if (!forceRefresh && Array.isArray(cache.list) && (Date.now() - (Number(cache.loadedAt) || 0) < SCHEDULE_READ_CACHE_TTL_MS)) {
-                return cloneScheduleList(cache.list);
+                return readList(cache.list);
             }
             if (!forceRefresh && Array.isArray(cache.list)
                 && Date.now() - (Number(cache.loadedAt) || 0) < SCHEDULE_STALE_CACHE_TTL_MS) {
                 // Keep view switches responsive while a stale snapshot is
                 // still usable. Mutations invalidate the cache explicitly;
                 // the next idle refresh will pick up external changes.
-                return cloneScheduleList(cache.list);
+                return readList(cache.list);
             }
             if (!forceRefresh && cache.inflight) {
                 const list = await cache.inflight;
-                return cloneScheduleList(list);
+                return readList(list);
             }
             const localSnapshot = forceRefresh ? null : readScheduleLocalStorageSnapshot();
             if (localSnapshot) {
                 setScheduleCache(localSnapshot.out, localSnapshot.signature);
                 queueScheduleAuthoritativeRefresh();
-                return cloneScheduleList(localSnapshot.out);
+                return readList(localSnapshot.out);
             }
         } catch (e) {}
         state.scheduleCache.inflight = (async () => {
@@ -14858,7 +14872,7 @@
         })();
         try {
             const list = await state.scheduleCache.inflight;
-            return cloneScheduleList(list);
+            return readList(list);
         } catch (e) {
             throw e;
         } finally {
@@ -19677,6 +19691,100 @@
         return resolveCalendarEventDoneState(eventLike.extendedProps || {}, options) === true;
     }
 
+    function __tmRefreshAfterRecurringTaskCompletion(receipt) {
+        if (!receipt || typeof receipt !== 'object' || receipt.recurring !== true) return false;
+        // Recurring completion changes both ends of the visible range: the old
+        // round becomes a checked history card and the open task moves to the
+        // next date while remaining unchecked. A normal in-place completion
+        // projection only patches `done`, so it cannot represent that swap.
+        try { window.__tmCalendarAllTasksCache = null; } catch (e) {}
+        try { window.__tmCalendarTaskDateForceFreshUntil = Date.now() + 5000; } catch (e) {}
+        const api = globalThis.__tmCalendar;
+        try {
+            if (typeof api?.refreshTaskDateSources === 'function') {
+                api.refreshTaskDateSources({
+                    main: true,
+                    side: !!state.sideDay?.calendar,
+                    allowPendingLocal: true,
+                    allowInactiveFullLoad: true,
+                });
+                return true;
+            }
+        } catch (e) {}
+        try {
+            if (typeof scheduleCalendarRefresh === 'function') {
+                scheduleCalendarRefresh({
+                    reason: 'recurring-task-completion',
+                    main: true,
+                    side: !!state.sideDay?.calendar,
+                    flushTaskPanel: false,
+                });
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function __tmRecurringCompletionContinues(receipt) {
+        if (!receipt || typeof receipt !== 'object') return false;
+        if (receipt.outcome !== 'alreadyApplied') return receipt.advanced === true;
+        const taskId = String(receipt.taskId || '').trim();
+        const completionId = String(receipt.completionId || '').trim();
+        if (taskId && completionId) {
+            try {
+                const task = getCalendarTaskSnapshotById(taskId);
+                const entry = (Array.isArray(task?.repeatHistory) ? task.repeatHistory : [])
+                    .find((item) => item?.id === completionId);
+                if (entry) return !!(entry.nextStart || entry.nextDue);
+            } catch (e) {}
+        }
+        return !!receipt.nextOccurrenceId
+            && !!receipt.occurrenceId
+            && receipt.nextOccurrenceId !== receipt.occurrenceId;
+    }
+
+    async function __tmFinalizeRecurringTaskScheduleCompletion(ext, sourceTaskId, receipt) {
+        if (!receipt || typeof receipt !== 'object' || receipt.recurring !== true || !receipt.completionId) return false;
+        const scheduleId = String(ext?.__tmScheduleId || '').trim();
+        const taskId = String(receipt.taskId || sourceTaskId || '').trim();
+        const completionId = String(receipt.completionId || '').trim();
+        if (!scheduleId || !taskId || !completionId) return false;
+        // __tmSynchronizeCompletionLinks normally performs this write. Retrying
+        // it here with the committed receipt closes the gap when the main task
+        // store has already advanced but its boundary facade still returns the
+        // previous round. The reassignment is idempotent.
+        const continued = __tmRecurringCompletionContinues(receipt);
+        const nextTaskId = continued
+            ? `repeatinst:${taskId}:${encodeURIComponent(completionId)}`
+            : taskId;
+        const reassign = globalThis.__tmCalendar?.reassignScheduleLinkedTask;
+        if (typeof reassign !== 'function') return false;
+        try {
+            return await reassign(scheduleId, nextTaskId, {
+                sourceTaskId: taskId,
+                completionId,
+                occurrenceId: String(receipt.occurrenceId || '').trim(),
+                occurrenceStartMs: Number(ext?.__tmOccurrenceStartMs),
+                refetch: false,
+            }) !== false;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async function __tmPersistLinkedScheduleOccurrenceState(scheduleId, ext, done, source) {
+        const occurrenceStartMs = Number(ext?.__tmOccurrenceStartMs);
+        const setter = globalThis.__tmCalendar?.setScheduleOccurrenceDone;
+        if (!scheduleId || !Number.isFinite(occurrenceStartMs) || typeof setter !== 'function') {
+            throw new Error(__tmT("calendar.scheduleOccurrenceStatusApiIsNotAvailable"));
+        }
+        const result = await setter(scheduleId, occurrenceStartMs, done === true, {
+            source: String(source || 'calendar-checkbox-linked-task').trim() || 'calendar-checkbox-linked-task',
+        });
+        if (result === false) throw new Error(__tmT("calendar.scheduleStatusWasNotSaved"));
+        return true;
+    }
+
     async function handleCalendarEventCheckboxToggle(cb, wrapEl, titleText, ext, taskId, options = {}) {
         if (!(cb instanceof HTMLInputElement)) return false;
         const source = String(ext?.__tmSource || '').trim();
@@ -19709,9 +19817,25 @@
                 throw e;
             }
         }
-        const recurringTaskSchedule = isRecurringTaskLinkedScheduleEventExt(ext);
+        let recurringTaskSchedule = isRecurringTaskLinkedScheduleEventExt(ext);
+        if (!recurringTaskSchedule
+            && source === 'schedule'
+            && tid
+            && !isIndependentScheduleEventExt(ext)
+            && ext?.__tmVirtualTaskSchedule !== true
+            && !isDetachedTaskOccurrenceEventExt(ext)
+            && !isDetachedScheduleOccurrenceEventExt(ext)) {
+            // Older event snapshots can be missing both cached recurring flags.
+            // Resolve the live rule before loading a stale all-day card into
+            // the detached-occurrence path, which records history but does not
+            // advance the task round.
+            recurringTaskSchedule = await isLinkedTaskRecurringTask(tid);
+        }
         const previousOccurrenceDone = ext?.__tmScheduleOccurrenceDone;
-        if (recurringTaskSchedule) ext.__tmScheduleOccurrenceDone = nextDone;
+        const usesScheduleOccurrenceState = recurringTaskSchedule
+            || isRecurringScheduleEventExt(ext)
+            || (source === 'schedule' && ext?.__tmVirtualTaskSchedule === true);
+        if (usesScheduleOccurrenceState) ext.__tmScheduleOccurrenceDone = nextDone;
         let applied = false;
         applyTaskDoneVisual(wrapEl, titleText, nextDone);
         try {
@@ -19719,10 +19843,33 @@
                 const sourceTaskId = String(ext.__tmSourceTaskId || tid);
                 const result = await window.tmSetDone(sourceTaskId, false, null, {
                     source: 'calendar-undo-completion', restoreCompletionId: ext.__tmCompletionId,
-                    force: true, wait: true,
+                    force: true, wait: true, returnReceipt: true,
                 });
                 if (result === false) throw new Error(__tmT("calendar.taskCompletionRecordWasNotReverted"));
                 applied = true;
+                const receipt = result && typeof result === 'object' ? result : null;
+                if (source === 'taskdate') {
+                    // A completed historical card becomes the open occurrence
+                    // again. Clear its completion identity immediately so an
+                    // open side popup cannot submit the old restore id twice.
+                    ext.__tmTaskDone = false;
+                    ext.__tmCompletionId = '';
+                    ext.__tmRecurringCompletedAt = '';
+                    ext.__tmTaskDateReadOnly = false;
+                }
+                if (source === 'schedule') {
+                    // A completed linked schedule is temporarily backed by a
+                    // virtual history task. Restore the source-task identity so
+                    // an immediate second click and an open popover keep working.
+                    ext.__tmTaskId = sourceTaskId;
+                    ext.__tmSourceTaskId = sourceTaskId;
+                    ext.__tmCompletionId = '';
+                    ext.__tmVirtualTaskSchedule = false;
+                    ext.__tmTaskDateReadOnly = false;
+                    ext.__tmTaskDone = false;
+                    ext.__tmScheduleOccurrenceDone = false;
+                }
+                try { __tmRefreshAfterRecurringTaskCompletion(receipt); } catch (e) {}
                 return true;
             }
             if (source === 'reminder') {
@@ -19752,20 +19899,6 @@
                 applied = true;
                 return true;
             }
-            if (source === 'schedule' && !isTaskLinkedScheduleEventExt(ext) && isLinkedAllDayTaskScheduleCandidateEventExt(ext) && tid && await isLinkedTaskRecurringTask(tid)) {
-                const scheduleId = String(ext?.__tmScheduleId || '').trim();
-                const occurrenceStartMs = Number(ext?.__tmOccurrenceStartMs);
-                const setter = globalThis.__tmCalendar?.setScheduleOccurrenceDone;
-                if (!scheduleId || !Number.isFinite(occurrenceStartMs) || typeof setter !== 'function') {
-                    throw new Error(__tmT("calendar.scheduleOccurrenceStatusApiIsNotAvailable"));
-                }
-                const result = await setter(scheduleId, occurrenceStartMs, nextDone, {
-                    source: 'calendar-checkbox',
-                });
-                if (result === false) throw new Error(__tmT("calendar.recurringOccurrenceStatusWasNotSaved"));
-                applied = true;
-                return true;
-            }
             if (source === 'taskdate' && isRecurringTaskDateReadOnlyOccurrence(ext) && !nextDone) {
                 const completedAt = String(ext?.__tmRecurringCompletedAt || '').trim();
                 if (!tid || !completedAt || typeof window.tmSetDetachedTaskRepeatHistoryEntry !== 'function') {
@@ -19782,15 +19915,82 @@
             const scheduleId = source === 'schedule'
                 ? String(ext?.__tmScheduleId || '').trim()
                 : '';
-            const result = await window.tmSetDone(tid, nextDone, null, { source: 'calendar', scheduleId, wait: true, fsrsRating: 3, occurrenceId: ext?.__tmTaskOccurrenceId,
+            const result = await window.tmSetDone(tid, nextDone, null, { source: 'calendar', scheduleId, wait: true, returnReceipt: true, fsrsRating: 3, occurrenceId: ext?.__tmTaskOccurrenceId,
                 origin: scheduleId ? { scheduleId, occurrenceStartMs: ext.__tmOccurrenceStartMs } : null });
             if (result === false) throw new Error(__tmT("calendar.taskCompletionStatusWasNotSaved"));
             applied = true;
+            if (source === 'taskdate' || source === 'schedule') {
+                // Record the confirmed presentation on the clicked EventApi.
+                // One-off task dates and linked schedules derive their checkbox
+                // from the live task, so this keeps an open popup, the all-day
+                // lane and a month card consistent before the next source load.
+                try { ext.__tmTaskDone = nextDone; } catch (e) {}
+                try {
+                    globalThis.__tmCalendar?.syncTaskDoneInPlace?.(tid, nextDone, {
+                        main: true,
+                        side: true,
+                        flushTaskPanel: false,
+                        allowRefetch: false,
+                    });
+                } catch (e) {}
+            }
+            const receipt = result && typeof result === 'object' ? result : null;
+            if (receipt?.completionId) {
+                // Keep immediate undo/click handling usable while the source
+                // refresh replaces every cached copy of this event.
+                try {
+                    ext.__tmCompletionId = receipt.completionId;
+                    ext.__tmSourceTaskId = String(receipt.taskId || tid);
+                } catch (e) {}
+            }
+            if (scheduleId && receipt?.recurring === true) {
+                try {
+                    const finalized = await __tmFinalizeRecurringTaskScheduleCompletion(ext, tid, receipt);
+                    if (finalized) {
+                        const continued = __tmRecurringCompletionContinues(receipt);
+                        if (continued) {
+                            ext.__tmTaskId = `repeatinst:${String(receipt.taskId || tid)}:${encodeURIComponent(String(receipt.completionId || ''))}`;
+                            ext.__tmVirtualTaskSchedule = true;
+                            ext.__tmTaskDateReadOnly = true;
+                        }
+                        ext.__tmTaskDone = true;
+                        applyTaskDoneVisual(wrapEl, titleText, nextDone);
+                    }
+                } catch (e) {}
+            }
+            if (scheduleId
+                && receipt?.recurring !== true
+                && isRecurringScheduleEventExt(ext)
+                && isTaskLinkedScheduleEventExt(ext)) {
+                // A non-recurring task can still own a repeating schedule in
+                // linked mode. Persist the clicked occurrence as well as the
+                // task; otherwise the task is saved, but rebuilding this view
+                // reads the still-unchecked occurrence flag and reverts the UI.
+                let saved = false;
+                let lastError = null;
+                for (const attempt of [0, 1]) {
+                    try {
+                        saved = await __tmPersistLinkedScheduleOccurrenceState(
+                            scheduleId, ext, nextDone, 'calendar-checkbox-linked-task'
+                        );
+                        if (saved) break;
+                    } catch (e) {
+                        lastError = e;
+                    }
+                }
+                if (!saved) {
+                    try { state.queuePrototypeSurfaceRender?.(); } catch (e) {}
+                    if (lastError) throw lastError;
+                }
+            }
+            try { __tmRefreshAfterRecurringTaskCompletion(receipt); } catch (e) {}
             return true;
         } catch (e) {
-            if (recurringTaskSchedule) ext.__tmScheduleOccurrenceDone = previousOccurrenceDone;
-            cb.checked = !nextDone;
-            applyTaskDoneVisual(wrapEl, titleText, !nextDone);
+            if (!applied) {
+                if (usesScheduleOccurrenceState) ext.__tmScheduleOccurrenceDone = previousOccurrenceDone;
+                cb.checked = !nextDone;
+                applyTaskDoneVisual(wrapEl, titleText, !nextDone);
+            }
             throw e;
         } finally {
             if (applied && nextDone && shouldHideCompletedAllDayCalendarEvent({
@@ -23542,8 +23742,11 @@
             return list.slice();
         }
         const run = (async () => {
-            const list = await loadScheduleAll();
-            const filtered = list.filter((it) => hasScheduleOccurrenceInRange(it, rangeStart, rangeEnd));
+            const list = await loadScheduleAll({ readOnly: true });
+            const matches = list.length < SCHEDULE_RANGE_INDEX_MIN
+                ? list.filter((it) => hasScheduleOccurrenceInRange(it, rangeStart, rangeEnd))
+                : getIndexedScheduleRange(list, rangeStart, rangeEnd);
+            const filtered = matches.map((it) => ({ ...it }));
             state.scheduleRangeCache.set(rangeKey, {
                 ts: Date.now(),
                 scheduleLoadedAt: Number(state.scheduleCache.loadedAt || 0),
@@ -23564,6 +23767,52 @@
         } finally {
             if (state.scheduleRangeInflight.get(rangeKey) === run) state.scheduleRangeInflight.delete(rangeKey);
         }
+    }
+
+    // setScheduleCache replaces the array on edits, reloads and rollbacks.
+    // Keep repeating rules on their normal occurrence/exception path. For
+    // single events only their stored half-open interval affects membership.
+    const SCHEDULE_RANGE_INDEX_MIN = 256;
+    const scheduleRangeIndexes = new WeakMap();
+    function getIndexedScheduleRange(list, rangeStart, rangeEnd) {
+        const startMs = toMs(rangeStart);
+        const endMs = toMs(rangeEnd);
+        let index = scheduleRangeIndexes.get(list);
+        if (!index) {
+            const singles = [];
+            const recurring = [];
+            list.forEach((item, position) => {
+                const rule = parseScheduleRepeatRuleValue(item?.repeatRule);
+                if (rule ? rule.type !== 'none' : getScheduleRepeatType(item) !== 'none') {
+                    recurring.push(position);
+                    return;
+                }
+                const start = toMs(item?.start);
+                const end = toMs(item?.end);
+                if (Number.isFinite(start) && Number.isFinite(end) && start < end) singles.push({ start, end, position });
+            });
+            singles.sort((a, b) => a.start - b.start);
+            let maxEnd = -Infinity;
+            for (const entry of singles) {
+                maxEnd = Math.max(maxEnd, entry.end);
+                entry.maxEnd = maxEnd;
+            }
+            index = { singles, recurring };
+            scheduleRangeIndexes.set(list, index);
+        }
+        const { singles, recurring } = index;
+        const positions = recurring.filter((i) => hasScheduleOccurrenceInRange(list[i], rangeStart, rangeEnd));
+        let low = 0;
+        let high = singles.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (singles[mid].maxEnd <= startMs) low = mid + 1;
+            else high = mid;
+        }
+        for (let i = low; i < singles.length && singles[i].start < endMs; i++) {
+            if (singles[i].end > startMs) positions.push(singles[i].position);
+        }
+        return positions.sort((a, b) => a - b).map((i) => list[i]);
     }
 
     function __tmNormalizeTaskTitleFromRow(row) {
@@ -23588,14 +23837,13 @@
         return done ? `✅ ${title}` : title;
     }
 
-    function __tmBuildTaskTitleIndexFromCalendarCache() {
-        const prev = window.__tmCalendarAllTasksCache;
+    function __tmBuildTaskTitleIndexFromCalendarCache(ids) {
         const out = new Map();
-        const tasks = prev && Array.isArray(prev.tasks) ? prev.tasks : [];
-        for (const t of tasks) {
-            const id = String(t?.id || '').trim();
-            const title = __tmNormalizeTaskTitleFromRow(t);
-            if (id && title && !out.has(id)) out.set(id, title);
+        for (const id of ids) {
+            if (!id || out.has(id)) continue;
+            const task = getCalendarCachedTaskIndex().cachedById.get(id);
+            const title = task && __tmNormalizeTaskTitleFromRow(task);
+            if (title) out.set(id, title);
         }
         return out;
     }
@@ -23609,12 +23857,8 @@
         }
         const titleMap = new Map();
         const docMap = new Map();
-        const titleIndex = (() => {
-            try { return __tmBuildTaskTitleIndexFromCalendarCache(); } catch (e) { return new Map(); }
-        })();
         const needIds = [];
         const seenIds = new Set();
-        const seenNeedIds = new Set();
         const setTitle = (id, value, cache = true) => {
             const key = String(id || '').trim();
             const title = String(value || '').trim();
@@ -23661,15 +23905,13 @@
                 else if (directDocId) setDoc(id, directDocId);
                 else if (!docMap.has(id)) setDoc(id, state.linkedDocIdCache?.get?.(id));
                 if (!titleMap.has(id)) {
-                    const cachedTitle = titleIndex.get(id)
+                    const cachedTask = getCalendarCachedTaskIndex().cachedById.get(id);
+                    const cachedTitle = (cachedTask && __tmNormalizeTaskTitleFromRow(cachedTask))
                         || __tmNormalizeTaskTitleFromRow(snapshot)
                         || String(state.scheduleTaskTitleCache?.get?.(id) || '').trim();
                     if (cachedTitle) setTitle(id, cachedTitle);
                 }
-                if ((!snapshotDocId || !titleMap.has(id)) && !seenNeedIds.has(id)) {
-                    seenNeedIds.add(id);
-                    needIds.push(id);
-                }
+                if (!snapshotDocId || !titleMap.has(id)) needIds.push(id);
             }
         }
 
@@ -23694,6 +23936,14 @@
         const defMap = new Map(defs.map((d) => [d.id, d]));
         const registry = shouldPreferDeviceNotificationBackend() ? loadScheduleMobileRegistry() : null;
         const docIdMap = linkedDocIdMap instanceof Map ? linkedDocIdMap : null;
+        const snapshots = new Map();
+        const readTask = (id) => {
+            if (!id) return null;
+            if (!snapshots.has(id)) {
+                try { snapshots.set(id, getCalendarTaskSnapshotById(id)); } catch (e) { return null; }
+            }
+            return snapshots.get(id);
+        };
         const out = [];
         for (const it of (Array.isArray(items) ? items : [])) {
             const rs = toMs(it?.start);
@@ -23707,12 +23957,8 @@
             const sourceTaskId = String(it?.sourceTaskId || it?.sourceTaskID || (virtualTaskMatch && virtualTaskMatch[1]) || '').trim();
             const blockId = getScheduleLinkedBlockId(it);
             const taskLikeId = taskId || blockId;
-            const linkedTaskRecurring = (() => {
-                try { return isCalendarTaskRecurringSnapshot(getCalendarTaskSnapshotById(taskLikeId)); } catch (e) { return false; }
-            })();
-            const linkedTaskSnapshot = (() => {
-                try { return getCalendarTaskSnapshotById(sourceTaskId || taskLikeId); } catch (e) { return null; }
-            })();
+            const linkedTaskRecurring = !!taskLikeId && isCalendarTaskRecurringSnapshot(readTask(taskLikeId));
+            const linkedTaskSnapshot = readTask(sourceTaskId || taskLikeId);
             const linkedPriorityScore = Number(it?.priorityScore ?? linkedTaskSnapshot?.priorityScore);
             const linkedTaskPinned = [it?.pinned, it?.custom_pinned, linkedTaskSnapshot?.pinned, linkedTaskSnapshot?.custom_pinned]
                 .some((value) => value === true || value === 1 || ['1', 'true', 'yes'].includes(String(value || '').trim().toLowerCase()));
@@ -23910,7 +24156,7 @@
             if (blockId) docMap.set(blockId, directDocId);
         }
         let titleMap = new Map();
-        try { titleMap = __tmBuildTaskTitleIndexFromCalendarCache(); } catch (e) { titleMap = new Map(); }
+        if (!item?.title) titleMap = __tmBuildTaskTitleIndexFromCalendarCache([taskId, blockId]);
         return buildEventsFromSchedule([item], range.start, range.end, settings, titleMap, docMap, { viewType: String(getCalendarView(calendar)?.type || '').trim() });
     }
 
@@ -24539,7 +24785,10 @@
 
     function buildScheduleTaskDayKeySet(items, rangeStart, rangeEnd) {
         const out = new Set();
-        const list = Array.isArray(items) ? items : [];
+        // Local edits can pass the whole store instead of the range snapshot.
+        const list = items?.length >= SCHEDULE_RANGE_INDEX_MIN && items === state.scheduleCache.list
+            ? getIndexedScheduleRange(items, rangeStart, rangeEnd)
+            : (Array.isArray(items) ? items : []);
         for (const it of list) {
             const taskId = String(it?.taskId || it?.task_id || it?.linkedTaskId || it?.linked_task_id || '').trim();
             const blockId = getScheduleLinkedBlockId(it);
@@ -24776,6 +25025,7 @@
         const start = rangeStart instanceof Date ? rangeStart : null;
         const end = rangeEnd instanceof Date ? rangeEnd : null;
         if (!(start instanceof Date) || Number.isNaN(start.getTime()) || !(end instanceof Date) || Number.isNaN(end.getTime())) return [];
+        if (!settings.showSchedule) return [];
         const schedules = await loadScheduleForRange(start, end);
         if (!Array.isArray(schedules) || schedules.length === 0) {
             return [];
@@ -24812,8 +25062,13 @@
         const taskDateSourceName = String(opts.source || 'calendar-task-date-events').trim() || 'calendar-task-date-events';
         const taskDateCalendarName = opts.calendar || (taskDateSourceName.includes('side') ? 'side' : 'main');
         const taskDateInstanceName = opts.instance || (taskDateSourceName.includes('side') ? 'side' : 'main');
-        const listHistoryStart = view === 'listMonth' ? new Date(1970, 0, 1) : start;
-        const listHistoryComplete = view === 'listMonth';
+        // Only today's column shows overdue cards. Keep one preceding day for
+        // the desktop three-column list when focus is on the first grid day.
+        const listStart = view === 'listMonth'
+            ? new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1) : start;
+        const today = new Date();
+        const listHistoryComplete = view === 'listMonth' && listStart <= today && today < end;
+        const listHistoryStart = listHistoryComplete ? new Date(1970, 0, 1) : listStart;
         const queryTaskDates = async () => {
             if (typeof window.tmQueryCalendarTaskDateEvents !== 'function') return [];
             const queryOptions = {
@@ -24823,6 +25078,7 @@
                 // store/cache snapshot that is already available.
                 fastFirst: opts.fastFirst,
                 requireCompleteCache: listHistoryComplete || opts.requireCompleteCache === true,
+                listHistoryBefore: listHistoryComplete ? formatDateKey(listStart) : '',
                 allowInactiveFullLoad: opts.allowInactiveFullLoad === true,
                 allowInactiveView: opts.allowInactiveView === true,
                 deferFullLoad: taskDateCalendarName === 'side'
@@ -34235,11 +34491,13 @@
         const protoHolidayInfo = (key, settings) => {
             return getCalendarDateHeaderInfo(key, settings, state.cnHolidayMap);
         };
-        const protoRangeEvents = (events, start, end) => {
+        const protoRangeEvents = (events, start, end, ranges = null) => {
             const from = protoSafeDate(start);
             const to = protoSafeDate(end);
             if (!from || !to) return [];
             return events.filter((eventApi) => {
+                const cached = ranges?.get(eventApi);
+                if (cached) return cached.start < to.getTime() && cached.end > from.getTime();
                 // CalendarEngine can materialize date-only all-day starts at a
                 // local time after midnight (UTC parsing). Treat all-day
                 // events as local date intervals so an event ending on the
@@ -34253,6 +34511,7 @@
                 // following day. protoEventEnd applies the stored local date
                 // boundary before the overlap test.
                 const eventEnd = protoEventEnd(eventApi) || (eventStart ? new Date(eventStart.getTime() + 30 * 60000) : null);
+                if (ranges && eventStart && eventEnd) ranges.set(eventApi, { start: eventStart.getTime(), end: eventEnd.getTime() });
                 return eventStart && eventEnd && eventStart < to && eventEnd > from;
             });
         };
@@ -36060,11 +36319,14 @@
             const firstDay = protoListFirstDay(settings);
             return Array.from({ length: 7 }, (_, index) => labels[(firstDay + index) % 7]);
         };
-        const protoListEventOverlapsDay = (eventApi, date) => {
-            const day = protoDayStart(date);
-            return !!day && protoRangeEvents([eventApi], day, protoAddDays(day, 1)).length > 0;
+        const protoListEventsForDay = (events, date, ranges) => protoRangeEvents(events, date, protoAddDays(date, 1), ranges);
+        const protoListEventDone = (eventApi) => {
+            const doneByEvent = protoListChildContext?.doneByEvent;
+            if (doneByEvent?.has(eventApi)) return doneByEvent.get(eventApi);
+            const done = resolveCalendarEventDoneState(eventApi?.extendedProps || {});
+            doneByEvent?.set(eventApi, done);
+            return done;
         };
-        const protoListEventDone = (eventApi) => resolveCalendarEventDoneState(eventApi?.extendedProps || {});
         const protoListIsTaskEvent = (eventApi) => {
             const ext = eventApi?.extendedProps || {};
             if (isIndependentScheduleEventExt(ext)) return false;
@@ -36093,7 +36355,7 @@
             const protoListTaskSnapshot = (eventApi) => {
                 const taskId = protoListTaskId(eventApi);
                 if (!taskId) return null;
-                try { return getCalendarTaskSnapshotById(taskId); } catch (e) { return null; }
+                try { return protoListReadSnapshot(taskId); } catch (e) { return null; }
             };
             const protoListTaskPinned = (eventApi, task = null) => {
                 const candidate = task && typeof task === 'object' ? task : protoListTaskSnapshot(eventApi);
@@ -36159,28 +36421,36 @@
                 }
             };
             let protoListChildContext = null;
+            let protoListWarmPending = false;
             const protoListGetChildContext = () => {
                 if (protoListChildContext) return protoListChildContext;
-                const cachedByParent = new Map();
+                const { cachedById, cachedByParent } = getCalendarCachedTaskIndex();
                 const runtimeByParent = new Map();
-                const indexTasks = (tasks, index) => {
-                    (Array.isArray(tasks) ? tasks : []).forEach((candidate) => {
+                const indexTasks = (tasks) => {
+                    Object.values(tasks || {}).forEach((candidate) => {
                         const parentId = protoListTaskParentId(candidate);
                         if (!parentId) return;
-                        if (!index.has(parentId)) index.set(parentId, []);
-                        index.get(parentId).push(candidate);
+                        if (!runtimeByParent.has(parentId)) runtimeByParent.set(parentId, []);
+                        runtimeByParent.get(parentId).push(candidate);
                     });
                 };
-                try { indexTasks(window.__tmCalendarAllTasksCache?.tasks, cachedByParent); } catch (e) {}
-                try { indexTasks(Object.values(globalThis.__tmRuntimeState?.getFlatTasks?.() || {}), runtimeByParent); } catch (e) {}
-                try { indexTasks(Object.values(state.flatTasks || {}), runtimeByParent); } catch (e) {}
+                let runtimeTasks;
+                try { runtimeTasks = globalThis.__tmRuntimeState?.getFlatTasks?.(); } catch (e) {}
+                indexTasks(runtimeTasks);
+                if (state.flatTasks !== runtimeTasks) indexTasks(state.flatTasks);
                 let readProjected = null;
                 try { readProjected = globalThis.__tmCalendarKanbanCardHelpers?.createChildrenReader?.(); } catch (e) {}
                 if (typeof readProjected !== 'function') {
                     readProjected = (parentId) => globalThis.__tmCalendarKanbanCardHelpers?.getChildren?.(parentId) || [];
                 }
-                protoListChildContext = { cachedByParent, runtimeByParent, readProjected };
+                protoListChildContext = { cachedById, cachedByParent, runtimeByParent, readProjected };
                 return protoListChildContext;
+            };
+            const protoListReadSnapshot = (id) => {
+                const context = protoListChildContext;
+                if (!context?.snapshots) return getCalendarTaskSnapshotById(id);
+                if (!context.snapshots.has(id)) context.snapshots.set(id, getCalendarTaskSnapshotById(id, context));
+                return context.snapshots.get(id);
             };
             const protoListTaskChildren = (task, { includeCanceled = false } = {}) => {
                 const parentId = String(task?.id || '').trim();
@@ -36202,7 +36472,7 @@
                     if (childId && childId !== parentId && !byId.has(childId)) byId.set(childId, child);
                 });
                 const result = Array.from(byId.values())
-                    .map((child) => getCalendarTaskSnapshotById(String(child.id || child.blockId || '').trim()) || child)
+                    .map((child) => protoListReadSnapshot(String(child.id || child.blockId || '').trim()) || child)
                     .filter((child) => (includeCanceled || !protoListTaskCanceled(child)) && !globalThis.__tmProjectVisibility?.isTaskHidden(child));
                 return result;
             };
@@ -36553,7 +36823,7 @@
             const rows = protoListSortEvents(eventApis).map((eventApi) => protoListEventRow(eventApi, kind)).join('');
             return `<section class="tm-proto-list-group tm-proto-list-group--${esc(kind)}${collapsed ? ' is-collapsed' : ''}"><button type="button" class="tm-proto-list-group-toggle" data-tm-proto-list-action="toggle-group" data-tm-proto-list-group="${esc(groupKey)}" aria-expanded="${collapsed ? 'false' : 'true'}"><span>${esc(label)} · ${eventApis.length}</span><span class="tm-proto-list-group-chevron" aria-hidden="true"></span></button><div class="tm-proto-list-group-body">${rows}</div></section>`;
         };
-        const protoListDateCell = (date, focusDate, visibleKeys, events, settings) => {
+        const protoListDateCell = (date, focusDate, visibleKeys, events, settings, ranges) => {
             const key = protoDateKey(date);
             const focusKey = protoDateKey(focusDate);
             const todayKey = protoDateKey(protoDayStart(new Date()));
@@ -36566,7 +36836,7 @@
             const dateSubtextMarkup = dateSubtext ? `<small class="tm-proto-list-date-subtext" title="${esc(holidayLabel || lunarText)}">${esc(dateSubtext)}</small>` : '';
             const metaText = holidayShortText || (!holidayLabel && !holidayStatus ? lunarText : '');
             const statusMarkup = holidayStatus ? `<span class="tm-proto-list-date-status tm-proto-list-date-status--${esc(holidayStatus)}" title="${holidayStatus === 'work' ? __tmT("calendar.makeUpWorkday") : __tmT("calendar.restDay")}">${holidayStatus === 'work' ? __tmT("calendar.work") : __tmT("calendar.rest")}</span>` : '';
-            const hasEvents = protoRangeEvents(events, date, protoAddDays(date, 1)).length > 0;
+            const hasEvents = protoRangeEvents(events, date, protoAddDays(date, 1), ranges).length > 0;
             const classes = [
                 'tm-proto-list-date-cell',
                 key === focusKey ? 'is-selected' : '',
@@ -36659,37 +36929,46 @@
             return true;
         };
         const protoRenderList = (view, events, settings) => {
+            // One synchronous pass shares snapshots across filtering, sorting,
+            // date columns and children. Never reuse them after a local edit.
             protoListChildContext = null;
+            try {
+                if (events.some((event) => protoListIsTaskEvent(event) && protoListTaskId(event))) {
+                    const context = protoListGetChildContext();
+                    context.snapshots = new Map();
+                    context.doneByEvent = new Map();
+                }
+                return protoRenderListContent(view, events, settings);
+            } finally {
+                protoListChildContext = null;
+            }
+        };
+        const protoRenderListContent = (view, events, settings) => {
+            const ranges = new Map();
             const showCompletedTasks = protoListShowCompletedTasks();
             events = events.filter((eventApi) => !protoListIsTaskEvent(eventApi)
                 || !protoListTaskCanceled(protoListTaskSnapshot(eventApi)));
             const isVisibleByCompletion = (eventApi) => showCompletedTasks
                 || !protoListIsTaskEvent(eventApi) || !protoListEventDone(eventApi);
-            if (window.__tmCalendarAllTasksCache?.complete !== true && typeof window.tmWarmCalendarTaskCacheIfStale === 'function') {
-                try {
-                    const warmStarted = window.tmWarmCalendarTaskCacheIfStale({
-                        source: 'calendar-list-subtasks',
-                        refresh: true,
-                        requireCompleteCache: true,
-                        allowInactiveView: true,
-                    });
-                    if (warmStarted && typeof window.tmEnsureCalendarTaskCache === 'function') {
-                        setTimeout(() => {
-                            try {
-                                Promise.resolve(window.tmEnsureCalendarTaskCache({
-                                    source: 'calendar-list-subtasks',
-                                    refresh: true,
-                                    requireCompleteCache: true,
-                                    allowInactiveView: true,
-                                })).then(() => {
-                                    if (!prototypeSurface?.isConnected) return;
-                                    if (!isCalendarListViewType(String(getCalendarView(calendar)?.type || '').trim())) return;
-                                    state.queuePrototypeSurfaceRender?.();
-                                }).catch(() => {});
-                            } catch (e) {}
-                        }, 0);
-                    }
-                } catch (e) {}
+            if (protoListChildContext?.snapshots && !protoListWarmPending
+                && window.__tmCalendarAllTasksCache?.complete !== true
+                // A verified date window contains the entire document of each hit,
+                // including undated children. A separate reminder may be outside it.
+                && (!globalThis.__tmGetCalendarTaskDateWindow?.() || events.some(event => {
+                    const id = protoListIsTaskEvent(event) && protoListTaskId(event);
+                    return id && !protoListChildContext.cachedById.has(id);
+                }))
+                && typeof window.tmEnsureCalendarTaskCache === 'function') {
+                // Share the in-flight task read. A cache containing only new
+                // children need not change any event, so refresh the list too.
+                protoListWarmPending = true;
+                Promise.resolve().then(() => window.tmEnsureCalendarTaskCache({
+                    source: 'calendar-list-subtasks', refresh: true,
+                    requireCompleteCache: true, allowInactiveView: true,
+                })).then(() => {
+                    if (window.__tmCalendarAllTasksCache?.complete !== true || !prototypeSurface?.isConnected) return;
+                    if (isCalendarListViewType(getCalendarView(calendar)?.type)) state.queuePrototypeSurfaceRender?.();
+                }).catch(() => {}).finally(() => { protoListWarmPending = false; });
             }
             const focusDate = protoListFocusDate(view);
             const monthCursor = protoSafeDate(prototypeListState.monthCursor) || new Date(focusDate.getFullYear(), focusDate.getMonth(), 1);
@@ -36702,7 +36981,7 @@
             const cards = visibleDays.map((date) => {
                 const key = protoDateKey(date);
                 const isToday = key === todayKey;
-                const dayEvents = events.filter((eventApi) => protoListEventOverlapsDay(eventApi, date));
+                const dayEvents = protoListEventsForDay(events, date, ranges);
                 const scheduledTaskIds = new Set(
                     dayEvents
                         .filter(protoListIsScheduleEvent)
@@ -36741,19 +37020,23 @@
                 const expiredIds = new Set(expiredEvents.map((eventApi) => String(eventApi?.id || '')));
                 const regularEvents = visibleDayEvents.filter((eventApi) => !protoIsSpanEvent(eventApi) && !expiredIds.has(String(eventApi?.id || '')));
                 const specialGroups = `${protoListGroup(key, 'expired', __tmT("homepage.overdue3"), expiredEvents)}${protoListGroup(key, 'span', __tmT("calendar.multiDayTasks"), spanEvents)}`;
-                const regularRows = protoListSortEvents(regularEvents).map((eventApi) => protoListEventRow(eventApi)).join('');
-                const regularGroup = protoListGroup(key, 'regular', __tmT("calendar.todaySTasks"), regularEvents);
-                const groups = specialGroups ? `${specialGroups}${regularGroup}` : '';
-                const rows = specialGroups ? '' : regularRows;
-                const content = groups || rows ? `${groups}${rows}` : `<div class="tm-proto-list-empty">${__tmT("calendar.nothingScheduled")}</div>`;
+                const rows = specialGroups
+                    ? specialGroups + protoListGroup(key, 'regular', __tmT("calendar.todaySTasks"), regularEvents)
+                    : protoListSortEvents(regularEvents).map((eventApi) => protoListEventRow(eventApi)).join('');
+                const content = rows || `<div class="tm-proto-list-empty">${__tmT("calendar.nothingScheduled")}</div>`;
                 return `<section class="tm-proto-list-day${isToday ? ' is-today' : ''}" data-tm-proto-list-day="${esc(key)}"><header><div><b>${esc(protoListDateLabel(date))}</b><span>${__tmT("date.weekdayPrefix", { value1: protoWeekLabels[date.getDay()] })}</span>${isToday ? `<em>${__tmT("common.today")}</em>` : ''}</div><small>${visibleDayEvents.length ? __tmT("calendar.scheduled", { length: visibleDayEvents.length }) : __tmT("calendar.nothingScheduled")}</small></header>${content}</section>`;
             }).join('');
-            protoListChildContext = null;
+            // Older overdue rows belong in today's list, not in every cell's
+            // date-dot lookup. Narrow each grid to its interval just once.
             const visibleEvents = events.filter(isVisibleByCompletion);
-            const weekCells = weekDates.map((date) => protoListDateCell(date, focusDate, visibleKeys, visibleEvents, settings)).join('');
+            const gridEvents = (dates) => dates.length
+                ? protoRangeEvents(visibleEvents, dates[0], protoAddDays(dates[dates.length - 1], 1), ranges) : [];
+            const weekEvents = gridEvents(weekDates);
+            const monthEvents = gridEvents(monthDates);
+            const weekCells = weekDates.map((date) => protoListDateCell(date, focusDate, visibleKeys, weekEvents, settings, ranges)).join('');
             const weekdayCells = protoListWeekdayLabels(settings).map((label) => `<span class="weekday">${label}</span>`).join('');
             const monthCells = monthDates.map((date) => {
-                const cell = protoListDateCell(date, focusDate, visibleKeys, visibleEvents, settings);
+                const cell = protoListDateCell(date, focusDate, visibleKeys, monthEvents, settings, ranges);
                 return cell.replace('tm-proto-list-date-cell', `tm-proto-list-date-cell tm-proto-list-month-cell${date.getMonth() === monthCursor.getMonth() ? '' : ' is-outside'}`);
             }).join('');
             const calendarClasses = ['tm-proto-view', 'tm-proto-list', `is-day-count-${visibleDays.length}`, prototypeListState.calendarExpanded ? 'is-calendar-expanded' : '', prototypeListState.calendarTransition ? `is-calendar-transition-${prototypeListState.calendarTransition}` : ''].filter(Boolean).join(' ');
@@ -39397,6 +39680,7 @@
                          Array.from(prototypeListState.collapsedGroups).sort().join(','),
                          Array.from(protoListCollapsedTaskIds()).sort().join(','),
                         protoListShowCompletedTasks() ? 1 : 0,
+                        window.__tmCalendarAllTasksCache?.complete === true ? 1 : 0,
                          prototypeListState.selectionTransition,
                         prototypeListState.selectionTransitionFrom,
                         prototypeListState.selectionTransitionPhase,

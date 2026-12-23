@@ -31,7 +31,7 @@ assert.match(
 );
 assert.match(
     renderRuntime,
-    /isKanbanRenderMode = renderMode === 'kanban' \|\| renderMode === 'comboBoard'[\s\S]*?if \(isKanbanRenderMode \|\| renderMode === 'whiteboard'\)[\s\S]*?__tmSyncKanbanSubtaskWrappedTitleClasses\?\.\(state\.modal\)[\s\S]*?__tmEnsureKanbanSubtaskWrapAutoSync\?\.\(state\.modal\)/,
+    /isKanbanRenderMode = .*?renderMode === 'kanban' \|\| renderMode === 'comboBoard'[\s\S]*?if \(isKanbanRenderMode \|\| renderMode === 'whiteboard'\)[\s\S]*?__tmSyncKanbanSubtaskWrappedTitleClasses\?\.\(state\.modal\)[\s\S]*?__tmEnsureKanbanSubtaskWrapAutoSync\?\.\(state\.modal\)/,
     'kanban, board-set and whiteboard shells must install the automatic wrapped-title watcher',
 );
 assert.doesNotMatch(

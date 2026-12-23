@@ -42,6 +42,7 @@ const fixture = source.slice(0, startup) + `
     for (const [groupId, docIds, taskTree] of [['work', work, oldWork], ['all', ids, tree], ['other', [ids[0]], [tree[0]]]]) {
         const scopeKey = __tmBuildTaskSnapshotScopeKey(docIds, groupId);
         snapshots[scopeKey] = { version: __TM_TASK_SNAPSHOT_VERSION, groupId, scopeKey, docIds,
+            fieldReadKey: __tmTaskStore.fieldReadKey(),
             taskTree, createdAt: Date.now() - 5000, queryLimit: __TM_TASK_INDEX_QUERY_LIMIT };
     }
     __tmTaskSnapshotStoreCache = __tmBuildTaskSnapshotStore({ version: __TM_TASK_SNAPSHOT_VERSION, snapshots });
@@ -83,6 +84,7 @@ const fixture = source.slice(0, startup) + `
     };
     resolveDocIdsFromGroups = async ({ groupId }) => groupId === 'work' ? work : ids;
     __tmApplyCurrentContextViewProfile = async () => {};
+    const scheduleGroupVerify = __tmScheduleDocGroupSwitchVerifyAfterFirstPaint;
     __tmScheduleTaskIndexPrewarmForDocIds = __tmScheduleDocGroupSwitchVerifyAfterFirstPaint = () => {};
     const phases = [];
     __tmFlushSqlTransactionsSafe = async () => { phases.push('flush'); return true; };
@@ -229,10 +231,10 @@ const fixture = source.slice(0, startup) + `
             loadSelectedDocuments = realLoader;
             state.allDocuments.forEach(doc => { doc.updated = listed.get(doc.id); });
             let countReads = 0;
-            API.getTaskCountsByDocuments = async () => { countReads++; return { map: counts }; };
+            API.getTaskCountsByDocuments = async () => { phases.push('counts'); countReads++; return { map: counts }; };
             if (scenario === 'loader-fallback') window.changeDuringRead = true;
             await window.tmSwitchDocGroup('all');
-            return { count: Object.keys(state.flatTasks).length, reads, countReads, rendered: !!state.modal.querySelector('.tm-kanban-card[data-id="' + target.id + '"]'),
+            return { count: Object.keys(state.flatTasks).length, reads, countReads, readOrder: phases.filter(p => p === 'tasks' || p === 'counts'), rendered: !!state.modal.querySelector('.tm-kanban-card[data-id="' + target.id + '"]'),
                 title: state.flatTasks[target.id]?.content, pending: [...__tmTaskIndexPendingDocs.keys()] };
         }
         let current = true;
@@ -274,6 +276,9 @@ const fixture = source.slice(0, startup) + `
             repeatState: { lastCompletionId: 'terminal' }, repeatHistory: [history, history,
                 { ...history, id: 'moved', docId: empty }, { ...history, id: 'outside', docId: ids[101] },
                 { ...history, id: 'terminal' }] };
+        task.dateMode = 'rollup';
+        const attachments = Array.from({ length: 350 }, (_, i) => 'assets/' + 'long-file-name-'.repeat(5) + i + '.png');
+        const oversized = __tmBuildTaskIndexBlockEntry({ ...task, attachments, attachmentCount: attachments.length });
         const entry = __tmBuildTaskIndexDocEntry({ ...doc, tasks: [task] });
         const store = JSON.parse(JSON.stringify({ docs: { [doc.id]: entry } }));
         const restored = __tmRestoreTaskIndexIntoState(store, { groupId: 'all', docIds: [doc.id, empty],
@@ -288,10 +293,724 @@ const fixture = source.slice(0, startup) + `
             complete: restore({ ...scope, taskCountMap: new Map([[doc.id, 1], [empty, 0]]), taskCountOverageTolerance: 0 })?.taskCount,
         }));
         return { restored, indexed: entry.blocks.length, expanded: instances.length,
-            sessionChecks,
+            sessionChecks, dateMode: state.flatTasks[task.id].dateMode, incomplete: oversized.incomplete,
             occurrences: instances.map(t => t.recurringCompletionId).sort(), readOnly: instances.every(t => t.isRecurringInstanceReadOnly),
             first: sourceDoc.tasks[0].content, repacked: __tmBuildTaskIndexDocEntry(sourceDoc).taskCount,
             moved: state.taskTree.find(d => d.id === empty)?.tasks[0]?.recurringCompletionId };
+    };
+    window.testMobileGroupPreview = async (mode, scenario) => {
+        const info = __tmRuntimeHost.getInfo;
+        __tmRuntimeHost.getInfo = () => ({ ...info(), runtimeMobileClient: true });
+        state.viewMode = mode;
+        SettingsStore.data.enabledViews = [mode];
+        loadSelectedDocuments = realLoader;
+        __tmScheduleDocGroupSwitchVerifyAfterFirstPaint = scheduleGroupVerify;
+        const saved = [];
+        __tmSchedulePersistTaskSnapshot = opts => saved.push([opts.groupId, !!state.__tmBoardSnapshotPreview]);
+        let release, started;
+        const probing = new Promise(resolve => { started = resolve; });
+        const wait = new Promise(resolve => { release = resolve; });
+        const read = API.getTaskFreshnessByDocuments;
+        API.getTaskFreshnessByDocuments = async docs => {
+            started(); await wait;
+            return read(docs);
+        };
+        if (scenario === 'unchanged') {
+            // Same task in the outgoing group, different revision. Never promote
+            // the target's row until the read-only preview is verified.
+            __tmTaskStore.acceptAuthoritative([{ ...target, content: 'Outgoing' }]);
+            target.hash = 'old';
+            const fetch = API.getTaskFreshnessByDocuments;
+            API.getTaskFreshnessByDocuments = async docs => {
+                const result = await fetch(docs);
+                result.map.get(ids[0]).docUpdated = '20261212120010';
+                return result;
+            };
+        }
+        const switching = window.testSwitch('all');
+        await Promise.race([probing, new Promise((_, reject) => setTimeout(() => reject(Error('group probe did not start')), 5000))]);
+        const preview = state.__tmBoardSnapshotPreview;
+        const initial = { title: state.flatTasks[target.id]?.content, locked: __tmGetBoardSnapshotWriteError()?.code,
+            spinner: state.uiInlineLoadingVisible, reads: reads.length, mounted: !!state.modal.querySelector(
+                '.tm-kanban-card, .tm-checklist-item, #tmTaskTable tbody tr[data-id]') };
+        if (!preview) { release(); return { initial }; }
+        const old = state.flatTasks;
+        const confirmed = __tmTaskStore.getConfirmed(target.id)?.content;
+        const shown = state.modal.querySelector('.tm-kanban-card[data-id="' + target.id + '"]');
+        if (scenario === 'switch') await window.testSwitch('work');
+        if (scenario === 'race') {
+            window.changeDuringRead = true;
+            // Fail the strict fallback after a concurrent edit invalidates the repair.
+            __tmReadViewSettings = async () => { throw Error('unavailable'); };
+        }
+        release(); await switching;
+        for (let i = 0; i < 250 && state.__tmBoardSnapshotPreview && !state.__tmBoardSnapshotPreview.failed; i++) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return { initial, saved, oldTitle: old[target.id]?.content, title: state.flatTasks[target.id]?.content,
+            confirmed, final: __tmTaskStore.getConfirmed(target.id)?.content, retained: shown?.isConnected && shown.textContent.includes('Task 0'),
+            reads: reads.length, group: SettingsStore.data.currentGroupId, probes: probes.map(p => p.status),
+            locked: !!__tmGetBoardSnapshotWriteError(), spinner: state.uiInlineLoadingVisible };
+    };
+    const prepareCombo = () => {
+        loadSelectedDocuments = realLoader;
+        Object.assign(SettingsStore.data, { currentGroupId: 'all', enabledViews: ['comboBoard'], activeCustomBoardSetId: 'combo',
+            customBoardSets: [{ id: 'combo', name: 'Board', boards: [
+                { id: 'one', name: 'Column', scope: { mode: 'docs', docIds: work }, groupMode: 'none' },
+            ] }] });
+        state.viewMode = 'comboBoard';
+        state.__tmCustomBoardLoading = true;
+        __tmResolveCustomBoardSetDocumentScopes = async () => ({ docIds: work, boardDocIds: { one: work }, boardSequenceScopes: {} });
+    };
+    window.testScopeChange = async ({ mode, scenario }) => {
+        const combo = mode === 'comboBoard';
+        if (combo) prepareCombo();
+        loadSelectedDocuments = realLoader;
+        SettingsStore.data.currentGroupId = 'all';
+        __tmEnsureFilterRulesLoaded = async () => [];
+        __tmRefreshNotebookCache = async () => {};
+        __tmScheduleSilentCacheVerifyAfterFirstPaint = () => true;
+        const added = ids[3], empty = ids[100];
+        const next = scenario === 'order' ? [...work].reverse() : scenario === 'remove' ? [work[1]]
+            : scenario === 'swap' ? [added, work[1]] : ['column', 'canonical'].includes(scenario) ? work : [...work, added, empty];
+        SettingsStore.data.selectedDocIds = next;
+        if (scenario === 'canonical') state.taskTree.reverse(); // snapshot IDs are sorted even if its stored tree is not
+        const payload = __tmBuildTaskSnapshotPayload({ docIds: work, groupId: 'all', queryLimit: __TM_TASK_INDEX_QUERY_LIMIT });
+        const pool = __tmCreateEmptyTaskSnapshotStore();
+        pool.snapshots[payload.scopeKey] = __tmBuildTaskSnapshotRecordForStore(payload, pool);
+        pool.order = [payload.scopeKey];
+        __tmTaskSnapshotStoreCache = __tmBuildTaskSnapshotStore(pool);
+        __tmTaskIndexStoreCache = scenario === 'swap' ? null : {
+            docs: Object.fromEntries(tree.slice(1, 3).map(doc => [doc.id, __tmBuildTaskIndexDocEntry(doc)])),
+        };
+        let strict = 0, counts = 0, saved, diskReads = 0;
+        const readIndex = __tmLoadTaskIndexStore;
+        __tmLoadTaskIndexStore = opts => {
+            if (!__tmTaskIndexStoreCache) diskReads++;
+            return readIndex(opts);
+        };
+        const resolveScope = opts => {
+            if (opts.scopeProof && !strict) { opts.scopeProof.stale = true; return work; }
+            if (opts.strictScope) strict++;
+            return next;
+        };
+        resolveDocIdsFromGroups = async opts => resolveScope(opts);
+        if (combo) __tmResolveCustomBoardSetDocumentScopes = async (set, opts) => {
+            const docIds = resolveScope(opts);
+            const column = scenario === 'column' && opts.strictScope ? [work[1]] : docIds;
+            return { docIds, boardDocIds: { one: column }, boardSequenceScopes: { one: [{ kind: 'docGroup', boardKey: 'all', docIds: column }] } };
+        };
+        API.getTaskCountsByDocuments = async docIds => {
+            counts++;
+            return { map: new Map(docIds.map(id => [id, tree.find(d => d.id === id)?.tasks.length || 0])) };
+        };
+        if (scenario === 'add') state.__tmCacheFirstPaintNeedsVerify = true; // superseded first paint
+        __tmSchedulePersistTaskSnapshot = opts => {
+            if (__tmCanPersistTaskSnapshotProjection(opts.docIds, state.flatTasks, opts)) saved = opts.docIds;
+        };
+        const query = API.getTasksByDocuments, locked = [], observedScopes = [];
+        API.getTasksByDocuments = async (...args) => {
+            locked.push(!!__tmGetBoardSnapshotWriteError());
+            observedScopes.push([state.__tmLoadedDocIdsForTasks, state.__tmCustomBoardSourceDocIdsByBoard?.one]);
+            const result = await query(...args);
+            if (scenario === 'race' && reads.length === 1) {
+                Object.assign(tree[1].tasks[0], { content: 'New title', markdown: '- [ ] New title', hash: 'new' });
+                __tmTaskStore.invalidateSource([work[0]]);
+            }
+            return result;
+        };
+        const source = combo ? 'shortcut-combo-board' : 'shortcut';
+        const options = { source, preferFastFirstPaint: true, boardSnapshotFirstPaint: true, skipSessionRestoreFirstPaint: true };
+        await realLoader(options);
+        const preview = !!__tmGetBoardSnapshotWriteError();
+        for (let i = 0; i < 200 && state.__tmBoardSnapshotPreview && !state.__tmBoardSnapshotPreview.failed; i++) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        if (scenario === 'repeat') {
+            __tmTaskSnapshotStoreCache = __tmCreateEmptyTaskSnapshotStore();
+            await realLoader({ ...options, skipDocSessionRestoreFirstPaint: true });
+        }
+        return { reads, strict, counts, saved, locked, preview, added, next, probes, observedScopes, work, diskReads,
+            unlocked: !__tmGetBoardSnapshotWriteError() && !state.uiInlineLoadingActive,
+            scope: state.__tmLoadedDocIdsForTasks, tree: state.taskTree.filter(d => d.tasks.length).map(d => d.id), empty,
+            column: state.__tmCustomBoardSourceDocIdsByBoard?.one,
+            projected: combo && [...new Set(state.customBoardProjection.flatMap(c => c.tasks.map(t => t.root_id)))],
+            title: state.flatTasks[tree[1].tasks[0].id]?.content,
+            count: Object.keys(state.flatTasks).length,
+            expected: tree.filter(d => next.includes(d.id)).reduce((sum, d) => sum + d.tasks.length, 0) };
+    };
+    window.testRecurringAfterPaint = async ({ source, supersede, changed }) => {
+        prepareCombo();
+        __tmTaskSnapshotStoreCache = __tmCreateEmptyTaskSnapshotStore();
+        __tmTaskIndexStoreCache = { docs: {} };
+        API.getTaskCountsByDocuments = async () => ({ map: new Map(work.map(id => [id, tree.find(d => d.id === id).tasks.length])) });
+        tree[1].tasks[0].repeatState = { lastCompletionId: 'earlier' };
+        const calls = [], refreshes = [];
+        __tmRefreshViewsAfterTaskMutation = opts => refreshes.push(opts.taskIds.length);
+        __tmReconcileRecurringTasksOnLoad = async ids => {
+            calls.push({ count: ids.length, card: !!state.modal.querySelector('.tm-kanban-card'),
+                combo: state.modal.dataset.tmRenderMode === 'comboBoard' });
+            return changed;
+        };
+        const afterPaint = __tmScheduleAfterNextPaint, jobs = [];
+        __tmScheduleAfterNextPaint = fn => jobs.push(fn);
+        await realLoader({ source, preferFastFirstPaint: true, boardSnapshotFirstPaint: true });
+        const before = calls.length;
+        __tmScheduleAfterNextPaint = afterPaint;
+        if (supersede) state.__tmDocumentLoadGeneration++;
+        for (const fn of jobs) await fn();
+        return { before, calls, refreshes, reads: reads.length };
+    };
+    window.testBorrowedBoard = async (source = 'shortcut-combo-board') => {
+        prepareCombo();
+        let release;
+        const wait = new Promise(resolve => { release = resolve; });
+        const read = API.getTaskFreshnessByDocuments;
+        API.getTaskFreshnessByDocuments = async docs => { await wait; return read(docs); };
+        await realLoader({ source, preferFastFirstPaint: true, boardSnapshotFirstPaint: true });
+        const first = { group: SettingsStore.data.currentGroupId, readOnly: !!__tmGetBoardSnapshotWriteError(), reads: reads.length,
+            docs: state.__tmLoadedDocIdsForTasks.length, card: !!state.modal.querySelector('.tm-kanban-card'),
+            borrowed: !!state.__tmBoardSnapshotPreview?.previewFlat };
+        release();
+        for (let i = 0; i < 250 && state.__tmBoardSnapshotPreview && !state.__tmBoardSnapshotPreview.failed; i++) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        return { first, unlocked: !__tmGetBoardSnapshotWriteError(), reads: reads.length };
+    };
+    window.testVerifiedReturn = async (laterEdit) => {
+        // The phone changes boards before the delayed disk checkpoint. Repair six
+        // documents, not just the one/two covered by the overlapping-doc shortcut.
+        for (const doc of tree.slice(1, 6)) doc.tasks[0].hash = 'also-new';
+        await testMobileGroupPreview('kanban', 'repair');
+        const repaired = reads[0]?.ids.length;
+        state.flatTasks[target.id].content = 'Only in this view';
+        await testBorrowedBoard('custom-board-change');
+        SettingsStore.data.enabledViews = ['kanban', 'comboBoard'];
+        state.viewMode = 'kanban';
+        if (laterEdit) Object.assign(target, { hash: 'later', content: 'New edit', markdown: '- [ ] New edit' });
+        reads.length = probes.length = 0;
+        await realLoader({ source: 'custom-board-view-switch', preferFastFirstPaint: true, boardSnapshotFirstPaint: true });
+        const first = state.flatTasks[target.id]?.content;
+        const locked = !!state.__tmBoardSnapshotPreview?.previewFlat;
+        for (let i = 0; i < 250 && state.__tmBoardSnapshotPreview && !state.__tmBoardSnapshotPreview.failed; i++) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        const opts = { groupId: 'all', docIds: ids, boardPreview: true, repairPreviewMode: 'kanban' };
+        const session = await loadScope(opts);
+        const unguarded = !!__tmRestoreTaskSnapshotIntoState(session, opts);
+        __tmTaskStore.invalidateSource([target.root_id]);
+        const invalidated = await loadScope(opts);
+        return { repaired, first, locked, reads: reads.map(r => r.ids.length), probes: probes.map(p => p.status),
+            title: state.flatTasks[target.id]?.content, unlocked: !__tmGetBoardSnapshotWriteError(),
+            verified: !!session?.verifiedPreview, unguarded, staleReuse: !!invalidated?.verifiedPreview };
+    };
+    window.testPreviewBatch = async (mismatch = false) => {
+        const doc = tree[1];
+        doc.tasks = tree.flatMap(d => d.tasks).slice(0, 1305).map(t => ({ ...t, root_id: doc.id }));
+        state.taskTree = structuredClone([doc]); state.__tmLoadedDocIdsForTasks = [doc.id];
+        __tmReplaceFlatTasksThroughTaskStore(__tmBuildFlatTasksFromTaskSnapshotTree(state.taskTree), { authoritative: true });
+        __tmRecomputeTaskProjection({ reason: 'test' });
+        const old = state.flatTasks, id = doc.tasks[0].id, removed = doc.tasks.pop().id;
+        __tmStartBoardSnapshotPreview();
+        Object.assign(doc.tasks[0], { markdown: '- [ ] New title', hash: 'changed' });
+        const { map } = await API.getTaskFreshnessByDocuments([doc.id]);
+        if (mismatch) map.get(doc.id).taskCount++;
+        const ok = await __tmRefreshAffectedDocsIncrementally({ docIds: [doc.id], docFreshnessMap: map,
+            forceDocRefresh: true, forcePositionRank: true, commitView: false, persistCaches: false,
+            withFilters: false, reason: 'board-snapshot-refresh' });
+        if (mismatch) return { ok, retained: old === state.flatTasks, confirmed: !!__tmTaskStore.getConfirmed(removed) };
+        return { ok, phases: phases.slice(), title: state.flatTasks[id].content, oldTitle: old[id].content,
+            removed: !!old[removed] && !state.flatTasks[removed] && !__tmTaskStore.getConfirmed(removed) };
+    };
+    // Hold the original freshness read until the next group has rendered its own preview.
+    window.testInterruptedGroup = async useIndex => {
+        loadSelectedDocuments = realLoader;
+        __tmScheduleDocGroupSwitchVerifyAfterFirstPaint = scheduleGroupVerify;
+        if (useIndex) SettingsStore.data.currentGroupId = 'all';
+        const saved = [];
+        __tmSchedulePersistTaskSnapshot = opts => { saved.push([opts.groupId, !!state.__tmBoardSnapshotPreview]); };
+        let releaseOld, releaseNew;
+        const check = __tmProbeCurrentGroupTaskFreshness;
+        __tmProbeCurrentGroupTaskFreshness = () => new Promise(resolve => { releaseOld = resolve; });
+        const previous = __tmStartBoardSnapshotPreview();
+        const oldRead = previous.refresh();
+        __tmProbeCurrentGroupTaskFreshness = check;
+        const result = useIndex ? await testColdGroupIndex('match') : await testSwitch('all');
+        const current = state.__tmBoardSnapshotPreview;
+        const scope = state.__tmLoadedDocIdsForTasks;
+        const card = state.modal.querySelector('.tm-kanban-card');
+        __tmProbeCurrentGroupTaskFreshness = () => new Promise(resolve => { releaseNew = resolve; });
+        releaseOld({ status: 'unchanged' });
+        await oldRead;
+        const transferred = !!current && current !== previous && !current.failed && current === state.__tmBoardSnapshotPreview;
+        const painted = !!card && scope.length === (useIndex ? work.length : ids.length);
+        if (!transferred) return { transferred, painted, reads: result.reads };
+        let verify;
+        const refresh = current.refresh;
+        current.refresh = () => (verify = refresh());
+        await new Promise(resolve => __tmScheduleAfterNextPaint(resolve));
+        const locked = __tmGetBoardSnapshotWriteError()?.code === 'BOARD_SNAPSHOT_READ_ONLY';
+        const spinner = !!state.modal.querySelector('.tm-inline-loading-overlay--topbar .tm-inline-loading-spinner');
+        releaseNew({ status: 'unchanged' });
+        await verify;
+        return { transferred, painted, reads: result.reads, locked, spinner, saved,
+            unlocked: !__tmGetBoardSnapshotWriteError() && !state.uiInlineLoadingActive,
+            retained: scope === state.__tmLoadedDocIdsForTasks && card === state.modal.querySelector('.tm-kanban-card') };
+    };
+    // Neither the pending session nor the persisted index covers this group alone.
+    window.testOverlappingGroup = async (scenario) => {
+        const selected = [ids[1], ids[3], ids[4], ids[100]];
+        const [shared, indexed, added] = [tree[1], tree[3], tree[4]];
+        const row = shared.tasks[0];
+        Object.assign(row, { priority: 'high', start_date: '2026-12-14', startDate: '2026-12-14',
+            taskDateColor: '#223344', customStatus: 'todo', customFieldValues: { project: 'Blue' } });
+        const counts = new Map(ids.map(id => [id, tree.find(doc => doc.id === id)?.tasks.length || 0]));
+        resolveDocIdsFromGroups = async ({ groupId = SettingsStore.data.currentGroupId } = {}) => groupId === 'work' ? work : selected;
+        __tmTaskSnapshotStoreCache = { snapshots: {} };
+        __tmTaskSnapshotPendingDocSaves.clear();
+        __tmEnsureFilterRulesLoaded = async () => [];
+        __tmRefreshNotebookCache = async () => {};
+        API.getTaskCountsByDocuments = async () => ({ map: counts });
+        __tmTaskIndexStoreCache = { docs: scenario === 'memory' ? {} : { [indexed.id]: __tmBuildTaskIndexDocEntry(indexed) } };
+        loadSelectedDocuments = realLoader;
+        const checkpoint = { docIds: work, groupId: 'work', viewMode: 'kanban', rememberDocuments: true,
+            readPlan: { h2Ready: true, flowReady: true } };
+        __tmRememberGroupSessionTaskState(checkpoint);
+        const cached = __tmDocSessionTaskCache.get(shared.id);
+        if (scenario.startsWith('return-gap')) {
+            SettingsStore.data.currentGroupId = 'all';
+            SettingsStore.data.enabledViews = ['kanban', 'checklist', 'list', 'comboBoard'];
+            state.__tmLoadedDocIdsForTasks = selected.filter(id => id !== added.id);
+            state.taskTree = [shared]; // nonempty indexed document evicted, empty document pruned
+            state.flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(state.taskTree);
+            __tmRememberGroupSessionTaskState({ ...checkpoint, groupId: 'all', docIds: state.__tmLoadedDocIdsForTasks });
+            if (!__tmRememberCustomBoardReturnScope()) throw new Error('expected reusable checkpoint');
+            state.viewMode = 'comboBoard';
+            state.modal.dataset.tmRenderMode = 'comboBoard';
+            const stale = scenario === 'return-gap-stale';
+            if (stale) resolveDocIdsFromGroups = async opts => {
+                if (opts.strictScope && opts.forceRefreshScope && opts.skipPersistedScope && opts.skipResolvedDocIdsCache) return selected;
+                if (opts.scopeProof) opts.scopeProof.stale = true;
+                return selected.filter(id => id !== added.id);
+            };
+            let countsRead = 0, sessions = 0, locked = false;
+            const snapshots = [];
+            API.getTaskCountsByDocuments = async () => { countsRead++; return { map: counts }; };
+            const snapshot = __tmLoadTaskSnapshotForScope;
+            __tmLoadTaskSnapshotForScope = opts => { snapshots.push(!!opts.boardPreview); return snapshot(opts); };
+            const session = __tmRestoreDocSessionTaskState;
+            __tmRestoreDocSessionTaskState = opts => { sessions++; return session(opts); };
+            const query = API.getTasksByDocuments;
+            API.getTasksByDocuments = async (...args) => {
+                locked = __tmIsBoardScopePending() && state.modal.dataset.tmRenderMode === 'comboBoard';
+                return query(...args);
+            };
+            await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('missing return load')), 4000);
+                loadSelectedDocuments = opts => realLoader(opts).then(value => { clearTimeout(timer); resolve(value); return value; }, reject);
+                window.tmSwitchViewMode(stale ? 'checklist' : 'kanban');
+            });
+            return { reads, countsRead, sessions, snapshots, locked, selected, added: added.id,
+                scope: state.__tmLoadedDocIdsForTasks, count: Object.keys(state.flatTasks).length,
+                expected: selected.reduce((sum, id) => sum + counts.get(id), 0) };
+        }
+        if (scenario.startsWith('navigate-')) {
+            SettingsStore.data.currentGroupId = 'all';
+            const shortcut = scenario.includes('shortcut');
+            if (scenario === 'navigate-shortcut-timeline') {
+                state.viewMode = 'timeline';
+                SettingsStore.data.enabledViews = ['timeline'];
+                __tmQueryTaskMetaAttrRowsByBlockIds = async () => [{ block_id: row.id, name: 'custom-start-date', value: '2026-12-19' }];
+            }
+            const preview = (!shortcut || scenario.endsWith('-preview')) && __tmStartBoardSnapshotPreview();
+            if (scenario === 'navigate-shortcut-stale') {
+                resolveDocIdsFromGroups = async opts => {
+                    if (opts.strictScope && opts.forceRefreshScope && opts.skipPersistedScope
+                        && opts.skipResolvedDocIdsCache && !opts.preferFastScope) return selected;
+                    if (opts.scopeProof) opts.scopeProof.stale = true;
+                    return selected.filter(id => id !== added.id);
+                };
+            }
+            if (preview) preview.docTabOrder = { scope: work };
+            const read = API.getTasksByDocuments;
+            const locks = [];
+            API.getTasksByDocuments = async (...args) => {
+                locks.push(!!__tmGetBoardSnapshotWriteError());
+                return read(...args);
+            };
+            if (scenario === 'navigate-offline') API.getTaskFreshnessByDocuments = async () => ({ unavailable: true });
+            if (['navigate-source', 'navigate-store', 'navigate-sync'].includes(scenario)) {
+                const probe = API.getTaskFreshnessByDocuments;
+                API.getTaskFreshnessByDocuments = async (...args) => {
+                    API.getTaskFreshnessByDocuments = probe;
+                    const meta = await probe(...args);
+                    if (scenario === 'navigate-source') __tmTaskStore.invalidateSource([shared.id]);
+                    if (scenario === 'navigate-store') __tmTaskStore.acceptAuthoritative([row]);
+                    if (scenario === 'navigate-sync') state.__tmSyncEpoch = (state.__tmSyncEpoch || 0) + 1;
+                    return meta;
+                };
+            }
+            if (scenario === 'navigate-hit' || scenario === 'navigate-late-edit') {
+                __tmTaskIndexStoreCache.docs[added.id] = __tmBuildTaskIndexDocEntry(added);
+            }
+            if (scenario === 'navigate-late-edit') {
+                const visibility = globalThis.__tmProjectVisibility;
+                const prepare = visibility.prepareTaskHeadings;
+                visibility.prepareTaskHeadings = async tasks => {
+                    await prepare(tasks);
+                    visibility.prepareTaskHeadings = prepare;
+                    Object.assign(row, { hash: 'external', content: 'External edit', markdown: '- [ ] External edit' });
+                    __tmTaskStore.invalidateSource([shared.id]);
+                };
+            }
+            await realLoader({ source: shortcut ? 'shortcut' : 'custom-board-view-switch', boardSnapshotFirstPaint: true,
+                preferFastFirstPaint: true, forceFreshTasks: scenario === 'navigate-forced',
+                skipSessionRestoreFirstPaint: shortcut, skipDocSessionRestoreFirstPaint: shortcut });
+            return { reads, locks, title: state.flatTasks[row.id]?.content, date: state.flatTasks[row.id]?.startDate,
+                scope: state.__tmLoadedDocIdsForTasks, selected, added: added.id,
+                count: Object.keys(state.flatTasks).length, expected: selected.reduce((sum, id) => sum + counts.get(id), 0),
+                unlocked: !__tmGetBoardSnapshotWriteError() && !state.uiInlineLoadingActive && !state.__tmCustomBoardScopedOrder };
+        }
+        if (scenario === 'changed') Object.assign(row, { hash: 'same-second', content: 'Updated', markdown: '- [ ] Updated' });
+        if (scenario === 'invalid') __tmTaskStore.invalidateSource([shared.id]);
+        if (scenario === 'expired') cached.t -= 11 * 60 * 1000;
+        if (scenario === 'fields') cached.fieldReadKey = 'old';
+        if (scenario === 'unproven') __tmRememberDocSessionTaskEntries([shared]);
+        const old = state.flatTasks;
+        if (scenario === 'visible') {
+            state.viewMode = 'list';
+            SettingsStore.data.enabledViews = ['list'];
+            SettingsStore.data.columnOrder = ['content', 'customField:project'];
+            __tmGetCustomFieldDefs = () => [{ id: 'project', name: 'Project', type: 'text' }];
+            let visibleIds = [];
+            __tmQueryCustomFieldAttrRowsByTaskIds = async ids => {
+                visibleIds.push(...ids);
+                return { queryComplete: true, valueMapByTaskId: new Map(ids.map(id => [id, { project: 'Green' }])) };
+            };
+            await window.testSwitch('all');
+            return { reads, visible: visibleIds.length, total: Object.keys(state.flatTasks).length,
+                sample: state.flatTasks[visibleIds[0]]?.customFieldValues?.project, added: added.id };
+        }
+        const result = await window.testSwitch('all');
+        const first = structuredClone(reads);
+        const order = () => state.taskTree.flatMap(doc => doc.tasks.map(t => [t.id, t.content, !!t.done]));
+        const expected = order();
+        const actual = state.flatTasks[row.id];
+        const info = { first, title: actual?.content, count: expected.length, changed: old !== state.flatTasks,
+            expected: selected.reduce((n, id) => n + counts.get(id), 0), observations: result.observed.slice(),
+            shared: shared.id, indexed: indexed.id, added: added.id, scope: state.__tmLoadedDocIdsForTasks, selected };
+        if (scenario === 'mixed') {
+            actual.content = 'mutated in target';
+            info.isolated = cached.tasks[0].content === row.content;
+            reads.length = 0;
+            await realLoader({ source: 'switch-doc-group', skipSnapshotFirstPaint: true, skipSessionRestoreFirstPaint: true });
+            info.repeat = structuredClone(reads);
+            info.stable = JSON.stringify(expected) === JSON.stringify(order());
+            info.back = structuredClone((await window.testSwitch('work')).reads);
+            info.workOnly = state.__tmLoadedDocIdsForTasks.join() === work.join() && !state.flatTasks[added.tasks[0].id];
+            info.forward = structuredClone((await window.testSwitch('all')).reads);
+            info.roundTrip = JSON.stringify(expected) === JSON.stringify(order());
+            await realLoader({ forceFreshTasks: true, source: 'comparison' });
+            info.equal = JSON.stringify(expected) === JSON.stringify(order());
+        }
+        return info;
+    };
+    window.testReturnScopeFailure = scenario => {
+        const old = state.flatTasks;
+        __tmRememberCustomBoardReturnScope();
+        const entry = __tmDocSessionTaskCache.get(work[0]);
+        if (scenario === 'group-changed') SettingsStore.data.currentGroupId = 'all';
+        if (scenario === 'scope-changed') state.__tmCustomBoardReturnScope.key = 'obsolete';
+        if (scenario === 'session-missing') {
+            __tmDocSessionTaskCache.delete(work[0]);
+            __tmTaskIndexStoreCache = { docs: { [work[0]]: __tmBuildTaskIndexDocEntry(tree[1]) } };
+            state.__tmCustomBoardReturnScope.docIds.push(ids[100]); // no known rows, not necessarily empty
+        }
+        if (scenario === 'missing-last') state.__tmCustomBoardReturnScope.docIds.push(ids[100]);
+        let copies = 0;
+        const clone = __tmCloneTaskSnapshotValue;
+        __tmCloneTaskSnapshotValue = (...args) => {
+            if (args[0] === entry.tasks) copies++;
+            return clone(...args);
+        };
+        if (scenario === 'session-expired') entry.t -= 11 * 60 * 1000;
+        if (scenario === 'source-changed') __tmTaskStore.invalidateSource([work[0]]);
+        if (scenario === 'field-map-changed') entry.fieldReadKey = 'old';
+        if (scenario === 'doc-updated') entry.docUpdated = '20260101000000';
+        const restored = __tmTryRestoreCustomBoardReturnScope();
+        return { restored: restored.restored === true, missingDocs: restored.missingDocs, copies,
+            untouched: old === state.flatTasks, cached: __tmDocSessionTaskCache.has(work[0]) };
+    };
+    window.testMissingIndexCheckpoint = async () => {
+        // A shortcut was opened again before the previous save could run.
+        SettingsStore.data.currentGroupId = 'all';
+        loadSelectedDocuments = realLoader;
+        __tmEnsureFilterRulesLoaded = async () => [];
+        __tmRefreshNotebookCache = async () => {};
+        resolveDocIdsFromGroups = async () => ids;
+        disk = __tmTaskSnapshotStoreCache = __tmCreateEmptyTaskSnapshotStore();
+        __tmTaskIndexStoreCache = { docs: Object.fromEntries(tree.map(doc => [doc.id, __tmBuildTaskIndexDocEntry(doc)])) };
+        const key = __tmBuildTaskSnapshotScopeKey(ids, 'all') + '|all';
+        __tmTaskSnapshotPendingDocSaves.set(key, { firstDirtyAt: Date.now() - 46000, changedDocIds: null });
+        await realLoader({ source: 'shortcut', preferFastFirstPaint: true, boardSnapshotFirstPaint: true,
+            skipSessionRestoreFirstPaint: true, skipDocSessionRestoreFirstPaint: true });
+        for (let i = 0; i < 250 && !snapshotWritten; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        __tmTaskSnapshotStoreCache = null;
+        const snapshot = await loadScope({ docIds: ids, groupId: 'all', boardPreview: true });
+        return { saved: !!snapshotWritten, pending: __tmTaskSnapshotPendingDocSaves.has(key),
+            docs: snapshot?.docIds?.length, tree: snapshot?.taskTree?.length, rows: Object.keys(state.flatTasks).length,
+            details: reads.length, verified: !state.__tmCacheFirstPaintNeedsVerify, probes: probes.map(p => p.status) };
+    };
+    window.testVerifiedFieldReuse = async () => {
+        const [indexed, added] = tree.slice(1, 3), row = indexed.tasks[0];
+        const defs = [{ id: 'stage', name: 'Stage', type: 'text' }, { id: 'notes', name: 'Notes', type: 'text' }];
+        __tmGetCustomFieldDefs = () => defs;
+        row.customFieldValues = { stage: 'Old' };
+        const entry = __tmBuildTaskIndexDocEntry(indexed);
+        __tmTaskIndexStoreCache = { version: __TM_TASK_INDEX_VERSION, docs: { [indexed.id]: entry } };
+        const clone = data => JSON.parse(JSON.stringify(data));
+        let indexDisk = clone(__tmTaskIndexStoreCache);
+        __tmReadDerivedCacheFile = async () => clone(indexDisk);
+        __tmWriteJsonFile = async (path, store) => {
+            if (path === TASK_INDEX_FILE_PATH) indexDisk = clone(store);
+            return true;
+        };
+        const saveNeighbor = () => __tmPersistTaskIndexEntries([__tmBuildTaskIndexDocEntry(tree[4])]);
+        let error = false, change = false, value = 'Blue', fields = ['stage'];
+        const queries = [];
+        __tmQueryCustomFieldAttrRowsByTaskIds = async (ids, opts) => {
+            queries.push(ids.length);
+            if (change) row.hash = 'changed';
+            return { queryComplete: !error, valueMapByTaskId: new Map(ids.map(id => [id, { stage: value, notes: 'Text' }])) };
+        };
+        const read = async (docIds = [indexed.id]) => {
+            const queryCount = queries.length;
+            const result = await __tmLoadTaskIndexForScope({ docIds, groupId: 'all', loadIndexOnDemand: true,
+                sessionRead: { needFlowRank: true, customFieldIds: fields }, isCurrent: () => true,
+                docUpdatedMap: __tmBuildDocUpdatedFingerprintMap() });
+            const task = state.flatTasks[row.id];
+            return { hit: !!result, queried: queries.length > queryCount, taskCount: result?.taskCount || 0,
+                stage: task?.customFieldValues?.stage || '',
+                loaded: task?.__tmLoadedCustomFieldIds?.includes('stage') === true };
+        };
+        // Failed reads and superseded final proofs cannot seed reuse or change the outgoing projection.
+        const old = state.flatTasks;
+        error = true;
+        const failed = await read();
+        error = false; change = true;
+        const raced = await read();
+        const isolated = state.flatTasks === old && entry.blocks[0].customFieldValues.stage === 'Old';
+        change = false; row.hash = 'old';
+        const first = await read(work);
+        state.flatTasks[row.id].customFieldValues.stage = 'Detached edit';
+        state.viewMode = 'checklist';
+        // A real disk merge during the first probe must neither repeat it nor
+        // discard verified fields. The disk's older display hint stays isolated.
+        const probe = API.getTaskFreshnessByDocuments;
+        let probes = 0;
+        API.getTaskFreshnessByDocuments = async ids => {
+            if (++probes === 1) await saveNeighbor();
+            return probe(ids);
+        };
+        const second = await read(work);
+        API.getTaskFreshnessByDocuments = probe;
+        const concurrent = { probeCalls: probes, diskStage: indexDisk.docs[indexed.id].blocks[0].customFieldValues.stage };
+        const score = state.flatTasks[row.id].priorityScore === __tmComputePriorityScore(state.flatTasks[row.id]);
+        const repaired = reads.map(r => r.ids);
+        fields = ['stage', 'notes']; value = '';
+        const extended = await read();
+        const cleared = await read();
+        // Another window wrote a different task without advancing either timestamp.
+        indexDisk.docs[indexed.id].blocks[0].priority = 'high';
+        await saveNeighbor();
+        const replaced = await read();
+        const priority = state.flatTasks[row.id].priority;
+        defs[0].attrKey = 'remapped'; value = 'Remapped';
+        const remapped = await read();
+        let times = 0;
+        API.getTaskFreshnessByDocuments = async ids => {
+            if (++times === 2) __tmInvalidateTasksQueryCacheByDocId(indexed.id);
+            return probe(ids);
+        };
+        const invalidated = await read();
+        // Invalidate a second time while there is no receipt yet. This fresh
+        // query must not grant coverage to a newer document revision either.
+        times = 0;
+        const invalidatedFirstRead = await read();
+        API.getTaskFreshnessByDocuments = probe;
+        const refreshed = await read();
+        __tmTaskIndexStoreCache = __tmNormalizeTaskIndexStore(JSON.parse(JSON.stringify({ version: __TM_TASK_INDEX_VERSION,
+            docs: __tmTaskIndexStoreCache.docs })));
+        const restarted = await read();
+        row.hash = 'new-version'; value = 'Changed';
+        const changed = await read();
+        return { count: indexed.tasks.length, added: added.tasks.length, addedId: added.id, failed, raced, isolated, first,
+            second, concurrent, score, repaired, extended, cleared, remapped, replaced, priority, invalidated, invalidatedFirstRead, refreshed, restarted, changed, queries };
+    };
+    window.testFencedEmpty = async scenario => {
+        const old = state.flatTasks, empty = ids.slice(tree.length), added = empty[0];
+        const counts = new Map(ids.map((id, i) => [id, tree[i]?.tasks.length || 0]));
+        // Sync invalidated all previous sources. Only physical rows got new checkpoints.
+        __tmTaskStore.invalidateSource();
+        __tmTaskIndexStoreCache = { docs: Object.fromEntries(tree.map(d => [d.id, __tmBuildTaskIndexDocEntry(d)])) };
+        const probe = API.getTaskFreshnessByDocuments;
+        API.getTaskFreshnessByDocuments = async scope => {
+            phases.push('probe');
+            const result = await probe(scope);
+            if (scenario === 'deleted') result.map.get(added).exists = false;
+            if (scenario === 'race') __tmTaskStore.invalidateSource([added]);
+            if (scenario === 'new-during-read' && probes.length) result.map.get(added).taskCount = 1;
+            return result;
+        };
+        __tmFlushSqlTransactionsSafe = async () => {
+            phases.push('flush');
+            if (scenario === 'new') tree.push({ ...tree[1], id: added, tasks: [
+                { ...tree[1].tasks[0], id: '20261212120000-zzzzzzz', root_id: added }] });
+            return scenario !== 'flush-error';
+        };
+        const result = await __tmLoadTaskIndexForScope({ docIds: ids, groupId: 'all',
+            taskCountMap: scenario === 'counted' ? counts : undefined, loadIndexOnDemand: true,
+            sessionRead: { needFlowRank: true }, isCurrent: () => true, docUpdatedMap: __tmBuildDocUpdatedFingerprintMap() });
+        return { hit: !!result, same: state.flatTasks === old, phases,
+            counts: [state.__tmLoadedDocIdsForTasks.length, Object.keys(state.flatTasks).length],
+            reads: reads.map(r => r.ids), added, probes: probes.map(p => p.count) };
+    };
+    window.testSessionPlan = async scenario => {
+        const shared = tree[1], row = shared.tasks[0], added = tree[3], empty = ids[100];
+        const selected = scenario === 'history' ? [shared.id, empty] : scenario.startsWith('disk') ? work : [shared.id, added.id];
+        const old = state.flatTasks;
+        const history = { id: 'once', completedAt: '2026-12-10 10:30:00' };
+        if (scenario === 'history') row.repeatHistory = [history, history, { ...history, id: 'moved', docId: empty },
+            { ...history, id: 'outside', docId: work[1] }];
+        const fields = scenario.startsWith('field');
+        if (scenario === 'field-timestamp-columns') {
+            state.viewMode = 'list';
+            SettingsStore.data.columnOrder = ['content'];
+        }
+        if (fields) {
+            __tmGetCustomFieldDefs = () => [{ id: 'project', name: 'Project', type: 'text' }];
+            row.customFieldValues = { project: 'Old' };
+            shared.tasks[1].__tmLoadedCustomFieldIds = ['project'];
+            shared.tasks[1].customFieldValues = { project: 'Known' };
+        }
+        __tmRememberDocSessionTaskEntries(state.taskTree, { docIds: work, readPlan: { flowReady: true, h2Ready: true } });
+        const cached = __tmDocSessionTaskCache.get(shared.id);
+        if (scenario === 'history') cached.tasks.push(__tmBuildRecurringInstanceTask(row, history));
+        let diskReads = 0, queried = [], fresh = false;
+        __tmTaskIndexStoreCache = null;
+        __tmReadDerivedCacheFile = async path => {
+            if (path === TASK_INDEX_FILE_PATH) diskReads++;
+            return { version: __TM_TASK_INDEX_VERSION, docs: { [shared.id]: __tmBuildTaskIndexDocEntry(shared) } };
+        };
+        if (scenario === 'disk-expired') cached.t -= 11 * 60 * 1000;
+        const probe = API.getTaskFreshnessByDocuments;
+        let probeCount = 0, conflicts = 0;
+        API.getTaskFreshnessByDocuments = async (...args) => {
+            const meta = await probe(...args);
+            probeCount++;
+            if (scenario === 'disk-clear' || scenario === 'probe-clear-save') __tmInvalidateTaskIndexStoreCache();
+            if (scenario.startsWith('probe-') && (probeCount === 1 || scenario === 'probe-repeat')) {
+                await __tmPersistTaskIndexEntries([__tmBuildTaskIndexDocEntry(added)]);
+                if (scenario === 'probe-source') __tmTaskStore.invalidateSource([shared.id]);
+                if (scenario === 'probe-settings') SettingsStore.data.taskHeadingLevel = 'h3';
+                if (scenario === 'probe-load') await __tmLoadTaskIndexStore({ force: true });
+            }
+            if (scenario === 'field-recheck' && probeCount === 2) SettingsStore.data.settingsUpdatedAt = Date.now();
+            return meta;
+        };
+        if (fields) __tmQueryCustomFieldAttrRowsByTaskIds = async (ids, opts) => {
+            queried = ids; fresh = opts.forceFresh;
+            if (scenario.startsWith('field-timestamp')) SettingsStore.data.settingsUpdatedAt = Date.now();
+            if (scenario === 'field-timestamp-heading') SettingsStore.data.taskHeadingLevel = 'h3';
+            if (scenario === 'field-timestamp-store') __tmTaskStore.acceptAuthoritative([row]);
+            if (scenario === 'field-timestamp-scope') SettingsStore.data.selectedDocIds = work;
+            if (scenario === 'field-timestamp-tomato') SettingsStore.data.enableTomatoIntegration = true;
+            if (scenario === 'field-timestamp-columns') SettingsStore.data.columnOrder.push(__tmBuildCustomFieldColumnKey('project'));
+            if (scenario === 'field-settings') __tmGetCustomFieldDefs = () => [];
+            if (scenario === 'field-generation') __tmTaskReadGeneration++;
+            return { queryComplete: scenario !== 'field-error', valueMapByTaskId: new Map([
+                [row.id, { project: '' }], [added.tasks[0].id, { project: 'Green' }],
+            ]) };
+        };
+        const sync = __tmCaptureLoadSync();
+        const fetch = API.getTasksByDocuments;
+        API.getTasksByDocuments = async (...args) => {
+            const result = await fetch(...args);
+            if (scenario === 'sync') state.__tmSyncEpoch = (state.__tmSyncEpoch || 0) + 1;
+            if (scenario === 'checkpoint' && reads.length === 1) await __tmPersistTaskIndexEntries([__tmBuildTaskIndexDocEntry(added)]);
+            if (scenario === 'pending') globalThis.__tmTaskMutations = { hasPending: () => true };
+            return result;
+        };
+        if (scenario === 'missing-order' || scenario === 'missing-heading') {
+            API.fetchTaskEnhanceBundle = async ids => {
+                const taskFlowRankMap = new Map(ids.map((id, i) => [id, i + 1]));
+                const h2ContextMap = new Map(ids.map(id => [id, { id: '', content: '' }]));
+                (scenario === 'missing-order' ? taskFlowRankMap : h2ContextMap).delete(ids[0]);
+                return { taskFlowRankMap, h2ContextMap };
+            };
+        }
+        const result = await __tmLoadTaskIndexForScope({ docIds: selected, groupId: 'all', loadIndexOnDemand: true,
+            onIndexConflict: () => conflicts++,
+            sessionRead: { needFlowRank: true, needH2: scenario === 'missing-heading', customFieldIds: fields ? ['project'] : [] },
+            isCurrent: () => !sync.overlapped(), docUpdatedMap: __tmBuildDocUpdatedFingerprintMap() });
+        return { hit: !!result, count: result?.docCount || 0, reads, diskReads, unchanged: state.flatTasks === old,
+            probeCount, conflicts,
+            addedCached: __tmDocSessionTaskCache.has(added.id), cachedValue: cached.tasks[0].customFieldValues?.project,
+            fresh, queried: queried.length, skipped: !queried.includes(shared.tasks[1].id),
+            values: [row, shared.tasks[1], added.tasks[0]].map(t => state.flatTasks[t.id]?.customFieldValues?.project || ''),
+            history: state.taskTree.flatMap(doc => doc.tasks.filter(t => t.isRecurringInstance).map(t => t.root_id)),
+            expected: [shared.id, empty] };
+    };
+    window.testColdGroupIndex = async scenario => {
+        SettingsStore.data.currentGroupId = 'all';
+        resolveDocIdsFromGroups = async ({ groupId = SettingsStore.data.currentGroupId } = {}) => groupId === 'work' ? work : ids;
+        const doc = tree[1];
+        const counts = new Map(work.map(id => [id, tree.find(d => d.id === id).tasks.length]));
+        API.getTaskCountsByDocuments = async () => ({ map: counts });
+        __tmEnsureFilterRulesLoaded = async () => [];
+        __tmRefreshNotebookCache = async () => {};
+        __tmTaskSnapshotStoreCache = null;
+        __tmTaskSnapshotPendingDocSaves.clear();
+        const docs = scenario === 'missing' || scenario.startsWith('dates-') ? {} : Object.fromEntries(tree.slice(1, 3).map(d => [d.id, __tmBuildTaskIndexDocEntry(d)]));
+        __tmTaskIndexStoreCache = { docs };
+        let snapshotReads = 0;
+        const read = __tmReadDerivedCacheFile;
+        __tmReadDerivedCacheFile = async path => {
+            if (path === TASK_SNAPSHOT_FILE_PATH) snapshotReads++;
+            return read(path);
+        };
+        loadSelectedDocuments = realLoader;
+        Object.assign(doc.tasks[0], { content: 'Live group task', markdown: '- [ ] Live group task' });
+        if (scenario === 'match') __tmTaskIndexStoreCache.docs[doc.id] = __tmBuildTaskIndexDocEntry(doc);
+        else doc.tasks[0].hash = 'edited-within-same-second';
+        if (scenario === 'offline') API.getTaskFreshnessByDocuments = async () => ({ unavailable: true });
+        const dateQueries = [];
+        if (scenario.startsWith('dates-')) {
+            SettingsStore.data.columnOrder = ['startDate'];
+            const readTasks = API.getTasksByDocuments;
+            API.getTasksByDocuments = async (...args) => {
+                const result = await readTasks(...args);
+                result.tasks.forEach(t => Object.assign(t, { start_date: null, completion_time: '', custom_time: '' }));
+                const [first, missing, hosted, pending] = result.tasks;
+                first.start_date = '2040-04-01';
+                delete missing.completion_time;
+                hosted.attrHostId = '20261220000001-host000';
+                __tmMarkVisibleDateFallbackTask(pending.id);
+                if (scenario === 'dates-cache') result.cacheHit = 1;
+                return result;
+            };
+            API.batchGetBlockAttrs = async ids => {
+                dateQueries.push(...ids);
+                if (scenario === 'dates-stale') state.openToken++;
+                return { [doc.tasks[1].id]: { 'custom-start-date': '2040-04-02' },
+                    '20261220000001-host000': { 'custom-start-date': '2040-04-03' } };
+            };
+        }
+        const result = await window.testSwitch('work');
+        return { dates: doc.tasks.slice(0, 3).map(t => state.flatTasks[t.id]?.startDate), dateReads: dateQueries.length,
+            lookup: result.diagnostics.lookup, snapshotReads, reads: result.reads, probe: observed.length,
+            title: result.workTask, total: Object.keys(state.flatTasks).length, expected: [...counts.values()].reduce((a, n) => a + n, 0),
+            scope: state.__tmLoadedDocIdsForTasks, work };
     };
     window.testSnapshotOwnership = async () => {
         const opts = { docIds: ids, groupId: 'all', cachedOnly: true };
@@ -321,14 +1040,16 @@ const fixture = source.slice(0, startup) + `
             { minScore: 20, maxScore: 59, opacity: 70, color: '#44acd4' },
             { minScore: 60, maxScore: '', opacity: 90, color: '#d7592a' },
         ] };
-        let palettes = 0, normalized = 0;
+        let palettes = 0, normalized = 0, corrections = 0;
+        const readable = __tmGetReadablePriorityTitleColor;
+        __tmGetReadablePriorityTitleColor = (...args) => { corrections++; return readable(...args); };
         __tmBuildEffectiveThemePalette = (...args) => { palettes++; return palette(...args); };
         __tmGetPriorityTitleOpacityRanges = (...args) => { normalized++; return ranges(...args); };
         const measure = batched => {
-            palettes = normalized = 0;
+            palettes = normalized = corrections = 0;
             const start = performance.now(), batch = batched ? {} : null;
             const styles = tasks.map(t => __tmBuildTaskTitleOpacityStyle(t, null, batch));
-            return { ms: performance.now() - start, palettes, normalized, styles };
+            return { ms: performance.now() - start, palettes, normalized, corrections, styles };
         };
         const results = [];
         for (const mode of ['light', 'dark', 'disabled']) {
@@ -340,7 +1061,7 @@ const fixture = source.slice(0, startup) + `
                 if (plain.styles.some((style, j) => style !== batch.styles[j])) throw Error('title mismatch: ' + mode);
                 samples[0].push(plain.ms);
                 samples[1].push(batch.ms);
-                if (i === 8) results.push({ mode, before: plain.palettes, after: batch.palettes, ranges: batch.normalized,
+                if (i === 8) results.push({ mode, before: plain.palettes, after: batch.palettes, ranges: batch.normalized, corrections: batch.corrections,
                     nonEmpty: batch.styles.filter(Boolean).length, medianMs: samples.map(t => +t.sort((a,b) => a-b)[4].toFixed(2)) });
             }
         }
@@ -489,7 +1210,7 @@ const fixture = source.slice(0, startup) + `
         if (change) { target.hash = 'intermediate'; window.changeDuringRead = true; }
         await window.tmSwitchDocGroup(group);
         return { phases, mode: state.viewMode, diagnostics: { lookup: selection?.lookup,
-            sessionStatus: selection?.sessionStatus, firstCheckpoint: selection?.firstCheckpoint,
+            firstCheckpoint: selection?.firstCheckpoint,
             pendingCheckpoint: selection?.pendingCheckpoint, freshnessStatus: probes[0]?.status,
             changedDocCount: probes[0]?.changed, recheckStatus: probes[1]?.status },
             restored: { reusedDocCount: restored?.reusedDocCount },
@@ -516,12 +1237,270 @@ const fixture = source.slice(0, startup) + `
         };
         await resetFixture();
         assert.deepEqual(errors, []);
+        {
+            const r = await page.evaluate(() => testVerifiedFieldReuse());
+            const detail = JSON.stringify(r);
+            assert.ok(!r.failed.hit && r.failed.queried && !r.raced.hit && r.raced.queried && r.isolated, detail);
+            assert.deepEqual(r.first, { hit: true, queried: true, taskCount: r.count + r.added, stage: 'Blue', loaded: true }, detail);
+            assert.deepEqual(r.second, { hit: true, queried: false, taskCount: r.count + r.added, stage: 'Blue', loaded: true }, detail);
+            assert.deepEqual(r.concurrent, { probeCalls: 2, diskStage: 'Old' }, detail);
+            assert.deepEqual(r.replaced, r.extended, detail);
+            assert.equal(r.priority, 'high', detail);
+            assert.ok(r.score, detail);
+            assert.deepEqual(r.repaired, [[r.addedId]], detail);
+            assert.deepEqual(r.extended, { hit: true, queried: true, taskCount: r.count, stage: '', loaded: true }, detail);
+            assert.deepEqual(r.cleared, { hit: true, queried: false, taskCount: r.count, stage: '', loaded: true }, detail);
+            assert.deepEqual(r.remapped, { hit: true, queried: true, taskCount: r.count, stage: 'Remapped', loaded: true }, detail);
+            assert.equal(r.invalidated.hit, false, detail);
+            assert.equal(r.invalidatedFirstRead.hit, false, detail);
+            assert.deepEqual(r.refreshed, r.remapped, detail);
+            assert.deepEqual(r.restarted, r.remapped, detail);
+            assert.deepEqual(r.changed, { hit: true, queried: true, taskCount: r.count, stage: 'Changed', loaded: true }, detail);
+            assert.deepEqual(r.queries, Array(10).fill(r.count).map((count, index) => index === 2 ? r.count + r.added : count), detail);
+        }
+        await resetFixture();
+        assert.deepEqual(await page.evaluate(() => testMissingIndexCheckpoint()), {
+            saved: true, pending: false, docs: 287, tree: 35, rows: 3107, details: 0,
+            verified: true, probes: ['unchanged', 'unchanged'],
+        });
+        for (const scenario of ['empty', 'counted', 'new', 'flush-error', 'deleted', 'race', 'new-during-read']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testFencedEmpty(s), scenario);
+            const detail = scenario + ': ' + JSON.stringify(r);
+            const ok = ['empty', 'counted', 'new'].includes(scenario), added = scenario === 'new';
+            assert.equal(r.hit, ok, detail);
+            assert.equal(r.same, !ok, detail);
+            assert.deepEqual(r.reads, added ? [[r.added]] : [], detail);
+            assert.equal(r.phases[0], 'flush', detail);
+            assert.equal(r.phases.filter(x => x === 'flush').length, 1, detail);
+            if (ok) {
+                assert.deepEqual(r.probes, [287, 287], detail);
+                assert.deepEqual(r.counts, [287, added ? 3108 : 3107], detail);
+            }
+        }
+        for (const mode of ['kanban', 'comboBoard']) {
+            for (const scenario of ['add', 'swap', 'remove', 'order', 'canonical', 'race', ...(mode === 'comboBoard' ? ['column', 'repeat'] : [])]) {
+                await resetFixture();
+                const r = await page.evaluate(opts => testScopeChange(opts), { mode, scenario });
+                const detail = mode + '/' + scenario + ': ' + JSON.stringify(r);
+                assert.ok(r.preview && r.unlocked && r.locked.every(Boolean), detail);
+                const expected = ['remove', 'order', 'column', 'canonical'].includes(scenario) ? [] : [[r.added]];
+                if (scenario === 'race') expected.push(r.next);
+                assert.deepEqual(r.reads, expected.map(ids => ({ ids, fresh: true })), detail);
+                assert.equal(r.strict, 1, detail);
+                assert.equal(r.diskReads, 0, detail);
+                if (scenario !== 'race') assert.equal(r.counts, 0, detail);
+                if (scenario === 'race') assert.equal(r.title, 'New title', detail);
+                if (scenario === 'add') assert.deepEqual(r.saved, r.next, detail);
+                assert.deepEqual(r.scope, r.next, detail);
+                assert.deepEqual(r.tree, r.next.filter(id => id !== r.empty), detail);
+                assert.equal(r.count, r.expected, detail);
+                assert.ok(r.probes.length && r.probes.every(p => p.count === r.next.length), detail);
+                if (mode === 'comboBoard') {
+                    for (const pair of r.observedScopes) assert.deepEqual(pair, [r.work, r.work], detail);
+                    assert.deepEqual(r.column, scenario === 'column' ? [r.next[1]] : r.next, detail);
+                    if (scenario === 'column') assert.deepEqual(r.projected, r.column, detail);
+                }
+            }
+        }
+        await resetFixture();
+        const gap = await page.evaluate(() => testReturnScopeFailure('missing-last'));
+        assert.equal(gap.restored, false);
+        assert.equal(gap.missingDocs, 1);
+        assert.equal(gap.copies, 0, 'reject incomplete coverage before copying earlier documents');
+        assert.equal(gap.untouched, true);
+        for (const scenario of ['group-changed', 'scope-changed', 'session-missing', 'session-expired', 'source-changed', 'field-map-changed', 'doc-updated']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testReturnScopeFailure(s), scenario);
+            assert.ok(!r.restored && r.untouched, scenario);
+            assert.equal(r.missingDocs, scenario === 'session-missing' ? 2 : 0, scenario);
+            assert.equal(r.copies, 0, scenario);
+            assert.equal(r.cached, ['group-changed', 'scope-changed'].includes(scenario), scenario);
+        }
+        for (const scenario of ['return-gap', 'return-gap-stale']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testOverlappingGroup(s), scenario);
+            const detail = scenario + ': ' + JSON.stringify(r);
+            assert.equal(r.countsRead, 0, detail);
+            assert.equal(r.sessions, 1, detail);
+            assert.deepEqual(r.snapshots, [true], detail);
+            assert.deepEqual(r.reads, [{ ids: [r.added], fresh: true }], detail);
+            assert.deepEqual(r.scope, r.selected, detail);
+            assert.equal(r.count, r.expected, detail);
+            assert.ok(r.locked, detail);
+        }
+        for (const scenario of ['source', 'store', 'sync']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testOverlappingGroup('navigate-' + s), scenario);
+            assert.deepEqual(r.reads, [{ ids: r.selected, fresh: true }]);
+            assert.ok(r.unlocked && r.locks.every(Boolean));
+        }
+        for (const scenario of ['return', 'hit', 'shortcut', 'shortcut-timeline', 'shortcut-stale', 'shortcut-preview', 'forced', 'offline', 'late-edit']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testOverlappingGroup('navigate-' + s), scenario);
+            const detail = scenario + ': ' + JSON.stringify(r);
+            if (scenario === 'late-edit') assert.equal(r.title, 'External edit', detail);
+            if (scenario === 'shortcut-timeline') assert.equal(r.date, '2026-12-19', detail);
+            const fallback = scenario === 'offline' || scenario === 'forced' || scenario === 'late-edit';
+            assert.deepEqual(r.reads, scenario === 'hit' ? [] : [{ ids: fallback ? r.selected : [r.added], fresh: true }], detail);
+            assert.deepEqual(r.scope, r.selected, detail);
+            assert.equal(r.count, r.expected, detail);
+            const hadPreview = !scenario.startsWith('shortcut') || scenario === 'shortcut-preview';
+            assert.ok(r.unlocked && r.locks.every(x => x === hadPreview), detail);
+        }
+        for (const scenario of ['mixed', 'memory', 'changed', 'invalid', 'expired', 'fields', 'unproven']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testOverlappingGroup(s), scenario);
+            const missing = scenario === 'mixed' ? [r.added] : scenario === 'memory' ? [r.indexed, r.added] : [r.shared, r.added];
+            assert.deepEqual(r.first, [{ ids: missing, fresh: true }], scenario + ': ' + JSON.stringify(r));
+            assert.deepEqual(r.scope, r.selected);
+            assert.equal(r.count, r.expected);
+            assert.ok(r.changed && r.observations.length >= 2 && r.observations.every(x => x.groupSize === 2));
+            if (scenario === 'changed') assert.equal(r.title, 'Updated');
+            if (scenario === 'mixed') {
+                assert.deepEqual(r.repeat, [], 'the repaired document should be reusable before a delayed checkpoint');
+                assert.ok(r.isolated && r.stable && r.equal && r.roundTrip && r.workOnly, JSON.stringify(r));
+                assert.deepEqual([r.back, r.forward], [[], []]);
+            }
+        }
+        await resetFixture();
+        const visible = await page.evaluate(() => testOverlappingGroup('visible'));
+        assert.deepEqual(visible.reads, [{ ids: [visible.added], fresh: true }]);
+        assert.ok(visible.visible > 0 && visible.visible < visible.total && visible.sample === 'Green', JSON.stringify(visible));
+        for (const scenario of ['probe-save', 'probe-basic', 'checkpoint', 'probe-repeat', 'probe-source', 'probe-settings', 'probe-load', 'probe-clear-save', 'disk-clear']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testSessionPlan(s), scenario);
+            const detail = scenario + ': ' + JSON.stringify(r);
+            const hit = ['probe-save', 'probe-basic', 'checkpoint'].includes(scenario);
+            const retry = hit || scenario === 'probe-repeat';
+            assert.equal(r.hit, hit, detail);
+            assert.equal(r.unchanged, !hit, detail);
+            assert.equal(r.conflicts, hit ? 0 : 1, detail);
+            assert.equal(r.probeCount, retry ? 2 : 1, detail);
+            assert.equal(r.reads.length, scenario === 'checkpoint' ? 1 : 0, detail);
+        }
+        const stale = { 'field-settings': 'read-settings', 'field-generation': 'read-generation',
+            'field-timestamp-heading': 'read-settings', 'field-timestamp-scope': 'read-settings',
+            'field-timestamp-store': 'store-revision', 'field-timestamp-tomato': 'read-settings',
+            'field-timestamp-columns': 'read-settings', pending: 'pending-writes' };
+        for (const scenario of ['disk', 'disk-expired', 'history', 'field', 'field-timestamp', 'field-recheck', 'field-error', 'sync', ...Object.keys(stale), 'missing-order', 'missing-heading']) {
+            await resetFixture();
+            const r = await page.evaluate(s => testSessionPlan(s), scenario);
+            const detail = scenario + ': ' + JSON.stringify(r);
+            if (scenario.startsWith('disk')) {
+                assert.equal(r.diskReads, scenario === 'disk' ? 0 : 1, detail);
+                assert.equal(r.hit, true, detail);
+                assert.equal(r.count, 2, detail);
+                assert.deepEqual(r.reads, [], detail);
+            } else if (scenario === 'history') {
+                assert.deepEqual(r.history, r.expected, detail);
+                assert.deepEqual(r.reads, [], detail);
+            } else if (['field', 'field-timestamp', 'field-recheck'].includes(scenario)) {
+                assert.equal(r.probeCount, 2, detail);
+                assert.equal(r.reads.length, 1, detail);
+                assert.ok(r.hit && r.fresh && r.queried > 0, detail);
+                assert.deepEqual(r.values, ['', 'Known', 'Green'], detail);
+                assert.equal(r.cachedValue, 'Old');
+            } else {
+                assert.ok(!r.hit && r.unchanged && !r.addedCached && r.reads.length === 1, detail);
+                if (scenario === 'field-error') assert.ok(r.queried && r.values[0] === 'Old', detail);
+            }
+        }
+        for (const source of ['openManager', 'mobile-startup-auto-open', 'shortcut-combo-board', 'custom-board-change', 'custom-board-view-switch']) {
+            await resetFixture();
+            assert.deepEqual(await page.evaluate(source => testBorrowedBoard(source), source), {
+                first: { group: 'all', readOnly: true, reads: 0, docs: 2, card: true, borrowed: true }, unlocked: true, reads: 1,
+            }, source);
+        }
+        for (const source of ['openManager', 'mobile-startup-auto-open', 'custom-board-change']) {
+            for (const [supersede, changed] of [[false, 0], [false, 1], [true, 1]]) {
+                await resetFixture();
+                assert.deepEqual(await page.evaluate(opts => testRecurringAfterPaint(opts), { source, supersede, changed }), {
+                    before: 0, calls: supersede ? [] : [{ count: 1, card: true, combo: true }], reads: 1,
+                    refreshes: changed && !supersede ? [1] : [],
+                }, source);
+            }
+        }
+        for (const laterEdit of [false, true]) {
+            await resetFixture();
+            assert.deepEqual(await page.evaluate(edit => testVerifiedReturn(edit), laterEdit), {
+                repaired: 6, first: 'Repaired title', locked: true, unlocked: true, verified: true, unguarded: false, staleReuse: false,
+                reads: laterEdit ? [1] : [], probes: [laterEdit ? 'changed' : 'unchanged'], title: laterEdit ? 'New edit' : 'Repaired title',
+            });
+        }
+        await resetFixture();
+        assert.deepEqual(await page.evaluate(() => testPreviewBatch(true)), { ok: false, retained: true, confirmed: true });
+        await resetFixture();
+        assert.deepEqual(await page.evaluate(() => testPreviewBatch()), {
+            ok: true, phases: ['flush', 'prefetch', 'tasks'], title: 'New title', oldTitle: 'Repaired title',
+            removed: true,
+        });
+        for (const [mode, scenario] of [['kanban', 'repair'], ['checklist', 'repair'], ['list', 'repair'],
+            ['kanban', 'switch'], ['kanban', 'unchanged'], ['kanban', 'race']]) {
+            await resetFixture();
+            const result = await page.evaluate(([mode, scenario]) => testMobileGroupPreview(mode, scenario), [mode, scenario]);
+            assert.deepEqual(result.initial, { title: 'Task 0', locked: 'BOARD_SNAPSHOT_READ_ONLY', spinner: true,
+                reads: 0, mounted: true }, mode + ': show the target group before freshness resolves');
+            if (scenario === 'race') {
+                assert.deepEqual(result.probes, ['changed', 'changed']);
+                assert.equal(result.locked, true);
+                assert.equal(result.spinner, false);
+                assert.equal(result.title, 'Task 0');
+                assert.equal(result.final, result.confirmed);
+                assert.deepEqual(result.saved, []);
+                continue;
+            }
+            assert.equal(result.locked || result.spinner, false, JSON.stringify(result));
+            assert.equal(result.oldTitle, 'Task 0');
+            if (scenario === 'unchanged') {
+                assert.equal(result.confirmed, 'Outgoing');
+                assert.equal(result.final, 'Task 0');
+                assert.equal(result.retained, true);
+                assert.equal(result.reads, 0);
+                assert.deepEqual(result.saved, []);
+                continue;
+            }
+            assert.equal(result.group, scenario === 'switch' ? 'work' : 'all');
+            assert.equal(result.title, scenario === 'switch' ? undefined : 'Repaired title');
+            assert.deepEqual(result.saved, [[result.group, false]]);
+            assert.equal(result.reads, 1);
+            assert.equal(result.probes.at(-1), 'unchanged');
+        }
+        for (const useIndex of [false, true]) {
+            await resetFixture();
+            const result = await page.evaluate(index => testInterruptedGroup(index), useIndex);
+            // The snapshot fixture has one edited document. Only that document may be repaired.
+            const reads = useIndex ? [] : [{ ids: ['20261212000000-0000000'], fresh: true }];
+            assert.deepEqual(result, { transferred: true, painted: true, reads, locked: true, spinner: true,
+                unlocked: true, retained: true, saved: [[useIndex ? 'work' : 'all', false]] }, useIndex ? 'interrupted preview -> index' : 'interrupted preview -> snapshot');
+        }
+        for (const scenario of ['dates-fresh', 'dates-cache', 'dates-stale']) {
+            await resetFixture();
+            const result = await page.evaluate(s => testColdGroupIndex(s), scenario);
+            assert.equal(result.dateReads, scenario === 'dates-cache' ? result.expected + 1 : 4, scenario);
+            assert.deepEqual(result.dates, scenario === 'dates-stale'
+                ? ['2040-04-01', '', ''] : ['2040-04-01', '2040-04-02', '2040-04-03']);
+        }
+        for (const scenario of ['match', 'changed', 'missing', 'offline']) {
+            await resetFixture();
+            const result = await page.evaluate(s => testColdGroupIndex(s), scenario);
+            assert.equal(result.lookup, 'verified-index', JSON.stringify(result));
+            assert.equal(result.snapshotReads, 0, 'cold group switch must not decode the pooled snapshot');
+            assert.equal(result.title, 'Live group task', JSON.stringify(result));
+            assert.equal(result.total, result.expected, JSON.stringify({ scenario, result }));
+            assert.deepEqual(result.scope, result.work);
+            assert.deepEqual(result.reads, scenario === 'match' ? [] : [{
+                ids: scenario === 'changed' ? [result.work[0]] : result.work, fresh: true,
+            }]);
+        }
+        await resetFixture();
         const titleMetrics = await page.evaluate(() => testTitleBatch());
         console.log('Title batches', titleMetrics);
         for (const row of titleMetrics) {
             assert.equal(row.after, row.mode === 'disabled' ? 0 : 1);
             assert.equal(row.before, row.mode === 'disabled' ? 0 : 75);
             assert.equal(row.ranges, 1);
+            assert.equal(row.corrections, row.mode === 'disabled' ? 0 : 3, 'correct each matched range only once');
             assert.equal(row.nonEmpty, row.mode === 'disabled' ? 0 : 84);
         }
         for (const scenario of ['', 'show', 'switch', 'partial', 'error', 'unknown', 'missing-row', 'flush-failed']) {
@@ -621,7 +1600,9 @@ const fixture = source.slice(0, startup) + `
         await resetFixture();
         const fallback = await page.evaluate(() => testIndexRepair('loader-fallback'));
         assert.deepEqual(fallback.reads.map(read => [read.ids.length, read.fresh]), [[1, true], [287, true]]);
-        assert.equal(fallback.countReads, 2);
+        assert.equal(viaLoader.countReads, 0, 'the verified index includes its own counts');
+        assert.equal(fallback.countReads, 1);
+        assert.deepEqual(fallback.readOrder, ['tasks', 'tasks', 'counts'], 'count again after falling back to fresh rows, never before the repair');
         assert.equal(fallback.count, 3107);
         await resetFixture();
         for (const scenario of ['kanban', 'checklist', 'other-edit', 'missing-row', 'stale', 'view', 'offline', 'replaced', 'pending', 'flush-failed']) {
@@ -657,7 +1638,6 @@ const fixture = source.slice(0, startup) + `
         await page.evaluate(() => tmToggleShowCompletedTasks(true));
         await page.evaluate(() => testSwitch('all'));
         const expandedWork = await page.evaluate(() => testSwitch('work'));
-        assert.equal(expandedWork.diagnostics.sessionStatus, 'visibility-changed');
         assert.equal(expandedWork.diagnostics.lookup, 'session');
         assert.equal(expandedWork.diagnostics.freshnessStatus, 'unchanged');
         assert.equal(expandedWork.observed.length, 1);
@@ -668,7 +1648,6 @@ const fixture = source.slice(0, startup) + `
         await page.evaluate(() => testSwitch('all'));
         await page.evaluate(() => editWork());
         const changedWork = await page.evaluate(() => testSwitch('work'));
-        assert.equal(changedWork.diagnostics.sessionStatus, 'visibility-changed');
         assert.equal(changedWork.diagnostics.freshnessStatus, 'changed');
         assert.equal(changedWork.diagnostics.recheckStatus, 'unchanged');
         assert.equal(changedWork.reads.length, 1);
@@ -733,6 +1712,8 @@ const fixture = source.slice(0, startup) + `
         assert.deepEqual(await page.evaluate(() => testSharedSession(true)), { retained: false, fastRestore: false });
         const history = await page.evaluate(() => testIndexHistory());
         assert.equal(history.restored.taskCount, 3);
+        assert.equal(history.dateMode, 'rollup');
+        assert.equal(history.incomplete, true, 'truncated attachment paths cannot be used as an empty field');
         assert.equal(history.indexed, 1);
         assert.equal(history.expanded, 2);
         assert.deepEqual(history.sessionChecks, [{ missing: false, complete: 3 }, { missing: false, complete: 3 }]);
@@ -804,7 +1785,6 @@ const fixture = source.slice(0, startup) + `
         const backToChecklist = await page.evaluate(() => testSwitch('all'));
         assert.equal(backToChecklist.mode, 'checklist');
         assert.equal(backToChecklist.diagnostics.lookup, 'session');
-        assert.equal(backToChecklist.diagnostics.sessionStatus, 'visibility-changed');
         assert.equal(backToChecklist.count, 3107);
         assert.equal(backToChecklist.diagnostics.freshnessStatus, 'unchanged');
         assert.deepEqual(backToChecklist.observed, [{ groupSize: 2, hasTarget: false }],

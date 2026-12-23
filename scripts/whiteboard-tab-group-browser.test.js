@@ -17,6 +17,7 @@ runtime = runtime.slice(0, startup) + `
         key: __tmBuildDocTabCustomGroupActiveId,
         setBoard: __tmSetWhiteboardGlobalBoardState,
         setLinks: __tmSetWhiteboardGlobalTaskLinks,
+        redrawEdges: __tmRenderWhiteboardEdges,
         getBoard: __tmGetWhiteboardGlobalBoardState,
         outline: __tmBuildWhiteboardTaskOutlineModel,
         timelineLinks: __tmGetTimelineDependencyLinks,
@@ -159,6 +160,18 @@ runtime = runtime.slice(0, startup) + `
         await hiddenNote.waitFor({ state: 'hidden' });
         await subtaskToggle.evaluate(button => button.click());
         await hiddenNote.waitFor({ state: 'visible' });
+        const emptyEdges = await page.evaluate(() => {
+            whiteboardTest.setLinks([], whiteboardTest.key('tabs-a'));
+            whiteboardTest.mount({ isMobile: true });
+            const body = document.querySelector('.tm-whiteboard-doc-body');
+            const layers = [...body.querySelectorAll('.tm-whiteboard-edges')];
+            layers.forEach(layer => { layer.innerHTML = '<path d="M0 0 L10 10"/>'; });
+            let measures = 0;
+            body.getBoundingClientRect = () => { measures++; return new DOMRect(); };
+            whiteboardTest.redrawEdges();
+            return { measures, paths: layers.map(layer => layer.childElementCount) };
+        });
+        assert.deepEqual(emptyEdges, { measures: 0, paths: [0, 0] }, 'removing the last link clears both layers without measuring the canvas');
         assert.deepEqual(errors,[],'whiteboard UI must not report browser errors');
         console.log('whiteboard tab-group browser behavior tests passed');
     } finally {

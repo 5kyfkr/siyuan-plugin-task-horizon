@@ -35,7 +35,7 @@ assert.equal(
 );
 assert.match(
     services,
-    /async getTaskById\(id\)[\s\S]*?WHERE \$\{compatTaskAliasTypeCondition\('task'\)\}[\s\S]*?AND task\.subtype = 't'[\s\S]*?AND task\.id = '\$\{tid\}'/,
+    /async getTaskById\(id[^)]*\)[\s\S]*?WHERE \$\{compatTaskAliasTypeCondition\('task'\)\}[\s\S]*?AND task\.subtype = 't'[\s\S]*?AND task\.id = '\$\{tid\}'/,
     'getTaskById must not return ordinary blocks as tasks'
 );
 assert.match(

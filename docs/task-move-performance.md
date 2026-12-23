@@ -1,12 +1,11 @@
-# Task move performance: diagnostics removed
+# Task move performance: r7 child-list lookup
 
-After user confirmation, the temporary move-performance logger, its call sites,
-timing wrappers, frame-delay probes and trace-only metadata were removed from
-the runtime. The local-refresh, placement and websocket-coalescing fixes remain.
-Normal error reporting remains available. No logging switch is required.
+Temporary move diagnostics, timing wrappers and trace-only metadata have been
+removed. The measurements below are historical; normal error reporting remains.
 
-The versioned timings below are historical investigation records, not enabled
-diagnostics in the current package.
+In r7 child moves delegate unknown list discovery to the kernel, rather than
+repeating a block read in the queue worker. The view interaction guard and
+WebSocket refresh policy are unchanged.
 
 ## Changes
 
@@ -183,3 +182,46 @@ the exact source revision: do not infer inclusion of every later placement fix.
 The unrelated startup warning comes from `siyuan-plugin-math-enhance` and says
 its relative asset location cannot be determined. No evidence in this excerpt
 links that warning to the task move or the websocket refresh timings.
+
+## r6 user sample: 2026-12-18
+
+The supplied 116-line console excerpt records three successful moves. Optimistic publication took 16-26 ms. Request-to-settlement took 509, 254 and 292 ms; the kernel gateway itself took 237, 225 and 261 ms. In the first move, 226 ms elapsed between worker start and gateway start. That sample did not isolate the child-list lookup within this interval.
+
+The first WebSocket batch exactly matched the moved task ID. Its incremental refresh took 241 ms; the later kanban column scoped refresh took 20 ms after an interaction deferral reported 349 ms. The next view path ran 501 ms after that deferral log. A later refresh reported 190 ms incremental work and repeated 408/436 ms interaction waits, but its records only overlapped recent moves by document ID, so this excerpt cannot prove those waits were caused by either later move. Both observed view refresh paths were kanban-column-scoped; no whole-view fallback appears in the excerpt.
+
+The `siyuan-plugin-math-enhance` relative-asset warning is emitted during that separate plugin startup. The excerpt contains no evidence connecting it to Task Horizon movement or refresh.
+
+## Second r6 sample: 2026-12-19 (Shanghai time), before r7
+
+All four moves confirmed placement. Timings in ms; publication and rendering
+are different events. The gateway interval overlaps projection work.
+
+| Move | Optimistic publish | First render batch run | Worker lookup | Gateway | Queue to settled |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Cross-document child | 22 | 151 | Known list | 227 | 268 |
+| Same-document heading | 12 | 60 | Not applicable | 248 | 274 |
+| Cross-document child | 16 | 74 | 142, no list found | 213 | 385 |
+| Same-document child | 7 | 63 | Known list | 135 | 151 |
+
+For move 3, the first projection batch finished at +137 ms, commit projection
+at +425 ms and the later WebSocket-associated view update at +1865 ms. The
+WebSocket batch matched the task ID. Incremental refresh took 185 ms. The
+view scheduler reported 502 ms of task-mutation protection, then 456 ms of
+kanban-pan-start protection. The scoped kanban refresh itself took 23 ms.
+These reported waits are not measured paint times. A separate batch matched
+only document IDs; neither batch showed a whole-view fallback.
+
+### r7 change and verification
+
+- Row drops still read target blocks to retain existing list and sibling hints.
+  An empty result no longer triggers a second read for an anchor.
+- The worker uses a supplied list ID or passes a stable creation hint to the
+  kernel. The kernel checks the live tree first. Only confirmed placement
+  identifies the final parent list for single and batch commits. Clients
+  unable to generate an ID can still look up an existing list.
+- An isolated comparison with the prior package counted client-side
+  `getChildBlocks` calls for a row drop through worker dispatch. Existing
+  list: 1 to 1; content block only: 2 to 1; empty block response: 3 to 1.
+  These counts exclude kernel reads. Removing the 142 ms preflight in this
+  sample does not predict a 142 ms end-to-end saving: it overlapped rendering.
+- Seven subsequent r7 moves settled in 263, 124, 287, 263, 180, 136 and 152 ms.

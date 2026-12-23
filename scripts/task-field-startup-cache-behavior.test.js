@@ -275,6 +275,20 @@ test('structured field key order does not cause a false cache change', () => {
     assert.equal(context.buildVerifyTaskFieldSignature(first), context.buildVerifyTaskFieldSignature(second));
 });
 
+test('only board comparisons ignore the anchor of a disabled repeat rule', () => {
+    const { context, task } = createContext();
+    const signature = context.buildVerifyTaskFieldSignature;
+    const board = { ignoreDisabledRepeatAnchor: true };
+    const rule = Object.freeze({ enabled: false, type: 'none', anchorDate: '2026-09-12' });
+    const first = { ...task, repeatRule: rule };
+    const next = { ...task, repeat_rule: JSON.stringify({ ...rule, anchorDate: '2026-09-13' }) };
+    assert.equal(signature(first, board), signature(next, board));
+    assert.notEqual(signature(first), signature(next));
+    assert.notEqual(signature(first, { ...board, raw: true }), signature(next, { ...board, raw: true }));
+    assert.notEqual(signature(first, board), signature({ ...task, repeatRule: { ...rule, every: 2 } }, board));
+    assert.notEqual(signature(first, board), signature({ ...task, repeatRule: { ...rule, enabled: true, type: 'daily' } }, board));
+});
+
 test('JSON-looking titles remain exact text rather than structured metadata', () => {
     const { context, task } = createContext();
     assert.notEqual(context.buildVerifyTaskFieldSignature({ ...task, content: '{"a":1,"b":2}' }),

@@ -357,6 +357,7 @@ test('failed batch transport does not fan out, while SQL compatibility fallback 
         __tmCaptureTaskReadToken: () => ({}), __tmShouldReadRepeatAttrsInline: () => false,
         __tmGetTaskQueryCache: () => null, __tmRememberTaskQueryCache: () => { cached++; },
         compatTaskAliasTypeCondition: () => "type = 'i'", compatTaskMarkdownCondition: () => '1 = 1',
+        __tmGetTaskInlineAttrSpecs: () => [{ alias: 'custom_priority' }],
         __tmBuildTaskInlineAttrAggregateSql: () => '', __tmBuildTaskInlineAttrNamesSql: () => "'custom-priority'",
         __tmCloneTaskQueryResult: (value) => structuredClone(value), __tmCloneTaskQueryRows: (rows) => structuredClone(rows),
     });
@@ -405,6 +406,7 @@ test('a task read invalidated by SQL completion skips attribute and custom-field
         __tmCloneTaskQueryResult: (value) => structuredClone(value),
         __tmShouldReadRepeatAttrsInline: () => false,
         __tmBuildTaskInlineAttrNamesSql: () => "'custom-priority'",
+        __tmGetTaskInlineAttrSpecs: () => ['custom_priority', 'date_mode', 'task_date_color', 'task_background_color', 'attachment_meta'].map(alias => ({ alias })),
         __tmBuildTaskInlineAttrAggregateSql: () => "'' AS custom_priority",
         compatTaskAliasTypeCondition: () => "type = 'i'",
         compatTaskMarkdownCondition: () => '1 = 1',
@@ -412,7 +414,8 @@ test('a task read invalidated by SQL completion skips attribute and custom-field
         __tmAttachCustomFieldAttrsToTasks: async () => { customReads += 1; return {}; },
     });
     vm.runInContext(`API.getTasksByDocuments = ({${method('getTasksByDocuments')}}).getTasksByDocuments;`, h.context);
-    h.api.call = async () => {
+    h.api.call = async (_, { stmt }) => {
+        for (const { alias } of h.context.__tmGetTaskInlineAttrSpecs()) assert.ok(stmt.includes('attr.' + alias), alias);
         current = false;
         return { code: 0, data: [] };
     };
@@ -453,6 +456,18 @@ function queryHarness(count) {
     const load = options => api.getTasksByDocuments(ids, 20000, { customFieldIds: [], ...options });
     return { api, ids, calls, load, context };
 }
+
+test('65 documents split into bounded SQL reads, concurrent reads share rows and cached results stay reusable', async () => {
+    const { load, calls } = queryHarness(65);
+    const options = { customFieldIds: ['private-field'], skipDocJoin: true, forceFresh: true };
+    const [result, shared] = await Promise.all([load(options), load(options)]);
+    assert.equal(result.tasks.length, 65);
+    assert.deepEqual(result, shared);
+    assert.deepEqual(calls.map(batch => batch.length), [24, 24, 17]);
+    const cached = await load({ ...options, forceFresh: false });
+    assert.equal(cached.cacheHit, 1);
+    assert.equal(calls.length, 3);
+});
 
 test('cancelling the first, middle or final SQL batch cannot cache a partial document scope', async () => {
     for (const [count, cancelAt] of [[24, 1], [25, 1], [49, 2], [49, 3], [287, 1]]) {
@@ -528,13 +543,14 @@ test('document loader discards superseded batches, insertion retries and incompl
     const to = loader.indexOf('            const limitReachedDocIds = Array.isArray(res?.limitReachedDocIds)', from);
     assert.ok(from >= 0 && to > from);
     const query = new vm.Script('(async () => { let cancelReason;\n' + loader.slice(from, to) + '\nreturn res.tasks; })()');
-    for (const stage of ['batch', 'retry', 'repair', 'repair-failed', 'complete']) {
+    for (const stage of ['batch', 'failed', 'retry', 'retried', 'repair', 'repair-failed', 'complete']) {
         const { api, context, ids, calls } = queryHarness(49);
         let current = true, invalidations = 0, repairs = 0;
         const sql = api.call;
         api.call = async (...args) => {
             const reply = await sql(...args);
             if (stage === 'batch') current = false;
+            if (stage === 'failed') return { code: -1, readFailure: true, msg: 'transport failure' };
             return reply;
         };
         api.getTasksByDocument = async (docId, limit, opts) => {
@@ -543,20 +559,26 @@ test('document loader discards superseded batches, insertion retries and incompl
             return { tasks: [{ id: docId }, { id: 'extra' }], stale: !opts.isCurrent(), readFailure: stage === 'repair-failed' };
         };
         Object.assign(context, {
-            allDocIds: ids, sourceLabel: 'switch-doc-group', effectiveQueryLimit: 20000, queryForceFresh: false,
+            allDocIds: ids, sourceLabel: 'switch-doc-group', effectiveQueryLimit: 20000, queryForceFresh: true,
+            options: {}, activeBoardPreview: {}, compareBoardPreview: false, startedOnBoard: false, stabilizeSwitchGroupView: true,
             bulkCustomFieldPlan: { bulkFieldIds: [] }, forceSyncFlowRank: false, insertedBlockIds: [], deletedBlockIds: [],
             isTokenCurrent: () => current, abortSnapshotCacheVerifyIfContextChanged: () => false,
-            __tmFlushSqlTransactionsSafe: async label => { if (stage === 'retry' && label.includes('retry')) current = false; },
-            __tmCollectMissingEditorTaskIds: () => stage === 'retry' ? ['not-yet-indexed'] : [],
+            __tmFlushSqlTransactionsSafe: async label => {
+                if (stage === 'retry' && label.includes('retry')) current = false;
+                return true;
+            },
+            __tmCollectMissingEditorTaskIds: () => (stage === 'retry' || (stage === 'retried' && !invalidations)) ? ['not-yet-indexed'] : [],
             __tmInvalidateTasksQueryCacheByDocId: () => { invalidations++; },
             __tmFilterDeletedTaskRowsForDocumentRefresh: rows => rows,
             ensureTaskCountMapForCacheRestore: async () => ({ map: new Map([[ids[0], 2]]) }),
         });
-        const rows = await query.runInContext(context);
-        assert.equal(calls.length, stage === 'batch' ? 1 : 3, stage);
-        assert.equal(invalidations, 0, 'an obsolete retry cannot invalidate fresh cache entries');
+        const read = query.runInContext(context);
+        const rows = stage === 'failed' ? await assert.rejects(read, /transport failure/) : await read;
+        if (stage === 'failed') continue;
+        assert.equal(calls.length, stage === 'batch' ? 1 : stage === 'retried' ? 6 : 3, stage);
+        assert.equal(invalidations, stage === 'retried' ? ids.length : 0, 'only an active retry invalidates the cache');
         assert.equal(repairs, stage === 'batch' || stage === 'retry' ? 0 : 1, stage);
-        if (stage === 'complete') assert.equal(rows.length, 50);
+        if (stage === 'complete' || stage === 'retried') assert.equal(rows.length, 50);
         else assert.equal(rows, false, stage);
     }
 });

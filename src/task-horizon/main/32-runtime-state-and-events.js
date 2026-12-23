@@ -9,6 +9,7 @@
     const pendingOverlayKeysByTask = new Map();
     const taskStoreDocRevisions = new Map();
     let taskStoreRevision = 0;
+    let taskMirrorRevision = 0;
     let taskStoreUnscopedRevision = 0;
     const TASK_STORE_STRUCTURAL_COMMIT_TYPES = new Set([
         'createTaskInDoc',
@@ -120,6 +121,40 @@
         return taskStoreRevision;
     };
 
+    // A source change is not a store hydration. Fence older reads and derived
+    // records without adding unloaded tasks to the current view. Session tags
+    // avoid comparing wall clocks across devices or same-millisecond updates.
+    const sourceSession = `${Date.now()}-${Math.random()}`;
+    const sourceChanges = new Map();
+    let sourceRevision = 0;
+    const invalidateSource = (docIds = null) => {
+        if (docIds !== null && !docIds.length) return;
+        sourceRevision = bumpTaskStoreRevision(docIds || []);
+        if (docIds === null) sourceChanges.clear();
+        for (const id of docIds || ['*']) sourceChanges.set(id, sourceRevision);
+    };
+    const sourceVersion = (docIds = null) => {
+        if (!sourceRevision) return undefined;
+        let revision = docIds === null ? sourceRevision : (sourceChanges.get('*') || 0);
+        for (const id of docIds || []) revision = Math.max(revision, sourceChanges.get(id) || 0);
+        return revision ? `${sourceSession}:${revision}` : undefined;
+    };
+    // Block hashes do not change when the user remaps an attribute. Stamp
+    // derived records with the read configuration, not unrelated UI settings.
+    const fieldReadKey = () => {
+        const data = SettingsStore.data;
+        return __tmHashTaskSnapshotText(JSON.stringify([
+            data.taskMetaAttrKeys, data.taskMetaAttrKeyAliases, data.customFieldDefsVersion,
+            data.enableTomatoIntegration, data.tomatoSpentAttrKeyMinutes,
+            data.tomatoSpentAttrKeyHours, data.tomatoCountAttrKey, data.tomatoEstimateAttrKey,
+        ]));
+    };
+    const isSourceCurrent = (record, docIds) => {
+        if (record?.fieldReadKey !== fieldReadKey()) return false;
+        const version = sourceVersion(docIds);
+        return !version || record?.sourceVersion === version;
+    };
+
     const captureTaskStoreRead = (docIds = []) => {
         const normalizedDocIds = Array.from(new Set((Array.isArray(docIds) ? docIds : [docIds]).map(normalizeId).filter(Boolean)));
         return {
@@ -132,6 +167,9 @@
 
     const isTaskStoreReadCurrent = (token) => {
         if (!token || typeof token !== 'object') return false;
+        // Every scoped and unscoped change advances this counter. Repeated guards
+        // inside one load need not rebuild and scan the document list until then.
+        if (token.revision === taskStoreRevision && token.unscopedRevision === taskStoreUnscopedRevision) return true;
         const docIds = Array.isArray(token.docIds) ? token.docIds.map(normalizeId).filter(Boolean) : [];
         if (!docIds.length) return Math.max(0, Number(token.revision) || 0) === taskStoreRevision;
         if (Math.max(0, Number(token.unscopedRevision) || 0) !== taskStoreUnscopedRevision) return false;
@@ -143,13 +181,10 @@
 
     const cloneTaskRecord = (task) => {
         if (!(task && typeof task === 'object')) return null;
-        return {
-            ...task,
-            ...(task.customFieldValues && typeof task.customFieldValues === 'object'
-                ? { customFieldValues: { ...task.customFieldValues } }
-                : {}),
-            ...(Array.isArray(task.children) ? { children: task.children.slice() } : {}),
-        };
+        const copy = { ...task };
+        if (task.customFieldValues && typeof task.customFieldValues === 'object') copy.customFieldValues = { ...task.customFieldValues };
+        if (Array.isArray(task.children)) copy.children = task.children.slice();
+        return copy;
     };
 
     const applyTaskStoreAttachmentPatch = (task, value) => {
@@ -317,16 +352,19 @@
         return syncTaskStorePriorityScore(projected, priorityScoreDirty);
     };
 
-    const projectTaskRead = (task) => {
-        const source = cloneTaskRecord(task);
-        const tid = normalizeId(source?.id);
-        if (!source || !tid) return source;
+    const projectTaskRead = (task, { reuseIfUnchanged = false } = {}) => {
+        const tid = normalizeId(task?.id);
+        if (!tid) return cloneTaskRecord(task);
         try {
             if (isPendingDeletedTaskId(tid)) return null;
         } catch (e) {}
-        let projected = source;
-        let priorityScoreDirty = false;
         const overlayKeys = pendingOverlayKeysByTask.get(tid);
+        // A snapshot merge already owns its row. Avoid copying every field and
+        // assigning it back unchanged when there is no optimistic edit.
+        if (reuseIfUnchanged && !overlayKeys?.size) return task;
+        const projected = cloneTaskRecord(task);
+        if (!projected) return null;
+        let priorityScoreDirty = false;
         for (const overlayKey of (overlayKeys instanceof Set ? overlayKeys : [])) {
             const overlay = pendingTaskOverlays.get(overlayKey);
             if (!overlay) continue;
@@ -1125,6 +1163,9 @@
     };
 
     const markTaskStoreDirty = () => {
+        // Some local mirror changes don't advance the confirmed read revision.
+        taskMirrorRevision += 1;
+        state.__tmKanbanRenderIndexCache = null;
         try { state.listDomRenderSignature = ''; } catch (e) {}
         try { state.listRenderSignature = ''; } catch (e) {}
         try { if (typeof __tmInvalidateFilteredTaskDerivedStateCache === 'function') __tmInvalidateFilteredTaskDerivedStateCache(); } catch (e) {}
@@ -1153,7 +1194,8 @@
             });
             nextMap = normalized;
         }
-        if (opts.authoritative === true || confirmedTaskBase.size === 0) {
+        // A read-only stale board may replace the UI mirror, not the confirmed base.
+        if (!opts.previewOnly && (opts.authoritative === true || confirmedTaskBase.size === 0)) {
             confirmedTaskBase.clear();
             Object.entries(nextMap).forEach(([key, task]) => {
                 const tid = normalizeId(task?.id || key);
@@ -1310,7 +1352,8 @@
                     if (Object.keys(protectedPatch).length) applyOverlayPatch(confirmed, protectedPatch);
                 }
             } catch (e) {}
-            if (confirmed) confirmedTaskBase.set(taskId, confirmed);
+            if (confirmed) confirmedTaskBase.set(taskId, syncTaskStorePriorityScore(confirmed,
+                opts.changedFieldTaskIds?.has(taskId)));
         });
         bumpTaskStoreRevision(docIds);
         globalThis.__tmScheduleDateRollupReconcile?.(docIds);
@@ -1546,6 +1589,7 @@
         touched = applyTaskStorePatch(task, nextPatch) || touched;
         touched = visitTaskStoreListsById(aliases, (taskLike) => applyTaskStorePatch(taskLike, nextPatch)) || touched;
         if (touched) {
+            taskMirrorRevision += 1;
             const affectsPriorityScore = typeof __tmDoesPatchAffectPriorityScore === 'function'
                 && __tmDoesPatchAffectPriorityScore(nextPatch);
             try {
@@ -1568,6 +1612,7 @@
         const nextTask = (task && typeof task === 'object') ? task : null;
         const tid = normalizeId(nextTask?.id);
         if (!nextTask || !tid) return null;
+        taskMirrorRevision += 1;
         const opts = (options && typeof options === 'object') ? options : {};
         try {
             if (!state.flatTasks || typeof state.flatTasks !== 'object') state.flatTasks = {};
@@ -1653,6 +1698,7 @@
             if (pruneList(state.otherBlocks)) removed = true;
         } catch (e) {}
         if (removed) {
+            taskMirrorRevision += 1;
             try { state.listDomRenderSignature = ''; } catch (e) {}
             try { state.listRenderSignature = ''; } catch (e) {}
             try { if (typeof __tmInvalidateFilteredTaskDerivedStateCache === 'function') __tmInvalidateFilteredTaskDerivedStateCache(); } catch (e) {}
@@ -1867,6 +1913,7 @@
             }
         } catch (e) {}
         if (changed) {
+            taskMirrorRevision += 1;
             try { state.listDomRenderSignature = ''; } catch (e) {}
             try { state.listRenderSignature = ''; } catch (e) {}
             try { MetaStore?.remapId?.(from, to); } catch (e) {}
@@ -2675,11 +2722,47 @@
         upsertLocal: upsertTaskLocal,
         replaceFlat: replaceFlatTasksLocal,
         acceptAuthoritative: acceptAuthoritativeTasksLocal,
+        invalidateSource,
+        fieldReadKey,
+        sourceVersion,
+        isSourceCurrent,
         captureRead: captureTaskStoreRead,
         isReadCurrent: isTaskStoreReadCurrent,
         revision: () => taskStoreRevision,
+        mirrorRevision: () => taskMirrorRevision,
         getConfirmed: (taskId) => cloneTaskRecord(confirmedTaskBase.get(normalizeId(taskId))),
-        getProjected: (taskId) => projectTaskFromBase(taskId, getTaskById(taskId, { includePending: true, preferPending: true })),
+        hasPendingOverlay: (taskId) => pendingOverlayKeysByTask.has(normalizeId(taskId)),
+        // projectTaskFromBase prefers the confirmed record. Avoid resolving the
+        // pending/flat aliases for every card when that fallback cannot be used.
+        getProjected: (taskId) => {
+            // Overlapping groups can have different revisions of the same row.
+            // Render the mounted preview, not the outgoing group's confirmed base.
+            const preview = state.__tmBoardSnapshotPreview?.previewFlat;
+            if (preview && preview === state.flatTasks && preview[taskId]) return projectTaskRead(preview[taskId]);
+            return projectTaskFromBase(taskId, confirmedTaskBase.has(normalizeId(taskId))
+                ? null : getTaskById(taskId, { includePending: true, preferPending: true }));
+        },
+        // One synchronous pass only. Allow indexes and counters to read the mirror
+        // without cloning whole records, never handing out the confirmed base itself.
+        createProjectedFieldMatcher: () => {
+            const hasDeletes = Object.keys(state.pendingDeletedTasks || {}).length > 0;
+            const hasInserts = Object.keys(state.pendingInsertedTasks || {}).length > 0;
+            return (task, fields) => {
+                const id = normalizeId(task?.id);
+                if (!id || pendingOverlayKeysByTask.has(id)) return false;
+                if (hasDeletes && isPendingDeletedTaskId(id)) return false;
+                const base = confirmedTaskBase.get(id);
+                // A read-only preview need not populate the confirmed store. With no
+                // pending records, getProjected would clone this exact flat row.
+                if (!base) return !hasDeletes && !hasInserts && state.flatTasks?.[id] === task;
+                for (const key of fields) {
+                    if (Object.is(base[key], task[key])) continue;
+                    if (key === 'children' && !base.children?.length && !task.children?.length) continue;
+                    return false;
+                }
+                return true;
+            };
+        },
         listProjectedDirectChildren,
         createDirectChildrenReader,
         projectRead: projectTaskRead,

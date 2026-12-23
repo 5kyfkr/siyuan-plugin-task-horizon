@@ -1122,16 +1122,16 @@
         const sourceTask = (taskLike && typeof taskLike === 'object') ? taskLike : null;
         if (!sourceTask) return taskLike || null;
         if (__tmIsTaskDetailWhiteboardSnapshotTask(sourceTask)) return sourceTask;
-        // Host reads must not expose partially hydrated attributes to other views.
-        const task = { ...sourceTask };
         const opts = (options && typeof options === 'object') ? options : {};
-        const tid = String(opts.taskId || task.id || '').trim();
+        const tid = String(opts.taskId || sourceTask.id || '').trim();
+        const store = globalThis.__tmTaskStore;
+        // Read into a detached, unprojected task. Queue values belong only to the UI.
+        const task = (store?.hasPendingOverlay?.(tid) && store.getConfirmed(tid)) || { ...sourceTask };
         const shouldForce = opts.force === true;
         const hasCustomFieldDefs = opts.skipCustomFields !== true && typeof __tmGetCustomFieldDefs === 'function'
             && __tmGetCustomFieldDefs().length > 0;
         const customFieldsComplete = !hasCustomFieldDefs || task.__tmLoadedAllCustomFields === true;
-        const beforeRemark = __tmGetTaskDetailRemarkRaw(task);
-        const beforeCustomFields = JSON.stringify(task.customFieldValues || {});
+        const before = { ...sourceTask };
         const getQueuedPatch = () => {
             try {
                 if (!tid || typeof __tmBuildQueuedTaskFieldPatchMap !== 'function') return null;
@@ -1185,10 +1185,13 @@
             return globalThis.__tmTaskStore?.getProjected?.(tid)
                 || globalThis.__tmTaskBoundary?.getTask?.(tid) || sourceTask;
         }
+        const latestQueuedPatch = getQueuedPatch();
+        const receipt = { ...task };
+        normalizeTaskFields(receipt, task.doc_name || task.docName || __tmT("kernel.untitledDocument"), { receiptOnly: true });
+        receipt.customFieldValues = { ...__tmGetTaskCustomFieldRawValues(receipt), ...receipt.customFieldValues };
         // Replay every protected field, including recurrence and dates, after
         // the asynchronous reads. The queue may have changed while awaiting them.
         try { __tmMergeLocalTaskPatchIntoTask(task); } catch (e) {}
-        const latestQueuedPatch = getQueuedPatch();
         if (latestQueuedPatch) {
             try {
                 if (typeof __tmApplyQueuedTaskFieldPatchToTask === 'function') {
@@ -1209,32 +1212,25 @@
         // Detail reads must advance the confirmed base as well as the mounted
         // task mirrors; subsequent renders project from that base.
         if (tid) {
-            globalThis.__tmTaskStore?.acceptAuthoritative?.([{
-                ...resolvedTask,
-                customFieldValues: {
-                    ...__tmGetTaskCustomFieldRawValues(resolvedTask),
-                    ...(resolvedTask.customFieldValues || {}),
-                },
-            }]);
-            if (beforeCustomFields !== JSON.stringify(resolvedTask.customFieldValues || {})) {
+            const patch = __tmBuildTaskBlockVisibleDomPatch(before, resolvedTask, { includeRepeat: true });
+            // File metadata affects the same mounted cells as the path list.
+            if ('attachmentMeta' in patch) patch.attachments = __tmGetTaskAttachmentPaths(resolvedTask);
+            const changed = Object.keys(patch).length > 0;
+            if (changed && typeof __tmEnsureTaskPriorityScore === 'function') __tmEnsureTaskPriorityScore(resolvedTask, { force: true });
+            store?.acceptAuthoritative?.([receipt], { changedFieldTaskIds: changed ? new Set([tid]) : null });
+            if (changed) {
+                if (opts.fieldPatch) Object.assign(opts.fieldPatch, patch);
                 try {
                     globalThis.__tmTaskSnapshotService?.schedulePersist?.({
                         changedDocIds: [resolvedTask.root_id || resolvedTask.docId].filter(Boolean),
                     });
                 } catch (e) {}
-            }
-        }
-        if (tid) {
-            try {
-                const afterRemark = __tmGetTaskDetailRemarkRaw(resolvedTask);
-                if (beforeRemark !== afterRemark && typeof __tmRefreshTaskFieldsAcrossViews === 'function') {
-                    __tmRefreshTaskFieldsAcrossViews(tid, { remark: true }, {
-                        reason: `${String(opts.source || 'detail-field-attrs').trim() || 'detail-field-attrs'}:remark`,
-                        fallback: false,
-                        skipDetailPatch: true,
+                try {
+                    __tmRefreshTaskFieldsAcrossViews(tid, patch, {
+                        reason: String(opts.source || 'detail-field-attrs'), fallback: false, skipDetailPatch: true,
                     });
-                }
-            } catch (e) {}
+                } catch (e) {}
+            }
         }
         return resolvedTask;
     }
@@ -1244,40 +1240,6 @@
     }
 
     const __tmTaskDetailFieldAttrHydrateMarks = new Map();
-
-    function __tmBuildTaskDetailFieldAttrSignature(taskLike) {
-        const task = (taskLike && typeof taskLike === 'object') ? taskLike : {};
-        const read = (value) => String(value ?? '').trim();
-        const readStructured = (value) => {
-            if (value == null || value === '') return '';
-            if (typeof value === 'string') return value.trim();
-            try { return JSON.stringify(value); } catch (e) { return String(value || '').trim(); }
-        };
-        let attachments = [];
-        try { attachments = __tmGetTaskAttachmentPaths(task); } catch (e) { attachments = []; }
-        const customFieldValues = {};
-        try {
-            __tmGetCustomFieldDefMap().forEach((field, fieldId) => {
-                customFieldValues[fieldId] = __tmNormalizeCustomFieldValue(field, __tmGetTaskCustomFieldValue(task, fieldId));
-            });
-        } catch (e) {}
-        return JSON.stringify({
-            customStatus: read(task.customStatus || task.custom_status),
-            priority: read(task.priority || task.custom_priority),
-            startDate: read(task.startDate || task.start_date),
-            completionTime: read(task.completionTime || task.completion_time),
-            taskCompleteAt: read(task.taskCompleteAt || task.task_complete_at),
-            duration: read(task.duration || task.custom_duration),
-            tomatoEstimateCount: read(task.tomatoEstimateCount || task.tomato_estimate_count),
-            tomatoCount: read(task.tomatoCount || task.tomato_count),
-            pinned: !!(task.pinned === true || task.pinned === 1 || task.pinned === '1' || read(task.custom_pinned) === '1'),
-            remark: String(task.remark ?? task.custom_remark ?? ''),
-            repeatRule: readStructured(task.repeatRule || task.repeat_rule),
-            repeatState: readStructured(task.repeatState || task.repeat_state),
-            attachments,
-            customFieldValues,
-        });
-    }
 
     function __tmScheduleTaskDetailFieldAttrHydration(taskId, taskLike, options = {}) {
         const tid = String(taskId || taskLike?.id || '').trim();
@@ -1306,54 +1268,10 @@
                     ? __tmGetChecklistDetailTaskById(tid, { includePending: true, preferPending: true, includeWhiteboard: true })
                     : __tmGetTaskDetailTaskById(tid, { includePending: true, preferPending: true, includeWhiteboard: true })) || null);
             if (!task) return;
-            const before = __tmBuildTaskDetailFieldAttrSignature(task);
-            const hydrated = await __tmEnsureTaskDetailFieldAttrs(task, {
-                taskId: tid,
-                source,
-                force: true,
-                isCurrent,
-            }) || task;
-            if (!isCurrent()) return;
-            const after = __tmBuildTaskDetailFieldAttrSignature(hydrated);
-            if (before === after) return;
-            let beforeState = {};
-            let afterState = {};
-            try { beforeState = JSON.parse(before || '{}') || {}; } catch (e) {}
-            try { afterState = JSON.parse(after || '{}') || {}; } catch (e) {}
             const fieldPatch = {};
-            [
-                'customStatus',
-                'priority',
-                'startDate',
-                'completionTime',
-                'taskCompleteAt',
-                'duration',
-                'tomatoEstimateCount',
-                'tomatoCount',
-                'pinned',
-                'remark',
-                'attachments',
-            ].forEach((field) => {
-                if (JSON.stringify(beforeState?.[field] ?? null) !== JSON.stringify(afterState?.[field] ?? null)) {
-                    fieldPatch[field] = true;
-                }
-            });
-            if (JSON.stringify(beforeState?.customFieldValues || {}) !== JSON.stringify(afterState?.customFieldValues || {})) {
-                fieldPatch.customFieldValues = afterState?.customFieldValues || {};
-            }
-            const repeatChanged = ['repeatRule', 'repeatState'].some((field) => (
-                JSON.stringify(beforeState?.[field] ?? null) !== JSON.stringify(afterState?.[field] ?? null)
-            ));
-            try {
-                if (fieldPatch.remark === true
-                    && typeof __tmRefreshTaskFieldsAcrossViews === 'function') {
-                    __tmRefreshTaskFieldsAcrossViews(tid, { remark: true }, {
-                        reason: `${source}:hydrated-remark`,
-                        fallback: false,
-                        skipDetailPatch: true,
-                    });
-                }
-            } catch (e) {}
+            await __tmEnsureTaskDetailFieldAttrs(task, { taskId: tid, source, force: true, isCurrent, fieldPatch });
+            if (!isCurrent() || !Object.keys(fieldPatch).length) return;
+            const repeatChanged = ['repeatRule', 'repeatState', 'repeatHistory'].some(field => field in fieldPatch);
             const detailStillVisible = mode === 'kanban'
                 ? __tmAreTaskDetailIdsEquivalent(state.kanbanDetailTaskId, tid)
                 : __tmAreTaskDetailIdsEquivalent(state.detailTaskId, tid);
@@ -8791,7 +8709,8 @@
                         anchorEl: button,
                         skipDetailPatch: true,
                         allowMountedInactive: true,
-                        broadcast: false,
+                        // The picker owns its preview; document labels still need the field event.
+                        broadcast: true,
                         onAfterSave: () => {}
                     });
                 });
@@ -10194,28 +10113,24 @@
         return signature;
     }
 
+    // A real repeat-history change requires rebuilding its section. Do not
+    // flag it on every ordinary refresh: it would cancel all in-place updates.
+    const defaultDetailPatch = Object.freeze({
+        done: true, customStatus: true, priority: true, pinned: true,
+        startDate: true, completionTime: true, taskCompleteAt: true, repeatRule: true, repeatState: true,
+        duration: true, tomatoEstimateCount: true, tomatoCount: true,
+        remark: true, attachments: true, customFieldValues: true, location: true,
+    });
+
     function __tmBuildChecklistSelectionSignature(task, options = {}) {
         const taskLike = (task && typeof task === 'object') ? task : null;
         const opts = (options && typeof options === 'object') ? options : {};
-        const customValues = (taskLike?.customFieldValues && typeof taskLike.customFieldValues === 'object' && !Array.isArray(taskLike.customFieldValues))
-            ? taskLike.customFieldValues
-            : {};
-        let customSig = '';
-        try { customSig = JSON.stringify(customValues); } catch (e) { customSig = String(Object.keys(customValues).length || 0); }
         return JSON.stringify({
             selectedId: String(taskLike?.id || '').trim(),
             locationSignature: __tmBuildTaskDetailLocationSignature(taskLike),
-            done: !!taskLike?.done,
-            customStatus: String(taskLike?.customStatus || taskLike?.custom_status || '').trim(),
-            priority: String(taskLike?.priority || '').trim(),
-            startDate: String(taskLike?.startDate || taskLike?.start_date || '').trim(),
-            completionTime: String(taskLike?.completionTime || taskLike?.completion_time || '').trim(),
+            fields: taskLike ? buildVerifyTaskFieldSignature(taskLike) : '',
             taskCompleteAt: __tmResolveTaskCompletedAtRaw(taskLike),
-            duration: String(taskLike?.duration || '').trim(),
-            pinned: !!(taskLike?.pinned === true || taskLike?.pinned === '1' || taskLike?.pinned === 1 || String(taskLike?.custom_pinned || '').trim() === '1'),
-            content: String(taskLike?.content || '').trim(),
             remark: __tmGetTaskDetailRemarkRaw(taskLike),
-            customSig,
             sheetOpen: !!opts.sheetOpen,
             dismissed: !!opts.dismissed,
         });
@@ -10326,7 +10241,7 @@
             const sheet = modal.querySelector('#tmChecklistSheet, #tmTaskDetailSheet');
             if (backdrop instanceof HTMLElement) backdrop.classList.toggle('tm-checklist-sheet-backdrop--open', !!(sheetMode && state.checklistDetailSheetOpen && task));
             if (sheet instanceof HTMLElement) __tmSyncDetailSheetVisualState(sheet, !!(sheetMode && state.checklistDetailSheetOpen && task));
-            try { modal.__tmChecklistSelectionSignature = nextSignature; } catch (e) {}
+            // Don't mark fields as rendered while the editor is deferring a refresh.
             return true;
         }
         if (task && selectedId && __tmKeepTaskDetailNoteViewDuringRefresh(panel, task, selectedId)) {
@@ -10378,24 +10293,7 @@ return true;
         }
         if (keepExistingDetail) {
             try {
-                __tmPatchTaskDetailPanelInPlace(panel, selectedId, {
-                    content: true,
-                    done: true,
-                    customStatus: true,
-                    priority: true,
-                    startDate: true,
-                    completionTime: true,
-                    taskCompleteAt: true,
-                    repeatHistory: true,
-                    duration: true,
-                    tomatoEstimateCount: true,
-                    tomatoCount: true,
-                    pinned: true,
-                    remark: true,
-                    attachments: true,
-                    customFieldValues: true,
-                    location: true,
-                });
+                __tmPatchTaskDetailPanelInPlace(panel, selectedId, { content: true, ...defaultDetailPatch });
             } catch (e) {}
         } else {
             const detailDraftSnapshot = __tmCaptureTaskDetailSubtaskDraftSnapshot(panel, selectedId);
@@ -10594,24 +10492,7 @@ return true;
             && !locationChanged;
         if (keepExistingDetail) {
             try {
-                __tmPatchTaskDetailPanelInPlace(panel, selectedId, {
-                    content: true,
-                    done: true,
-                    customStatus: true,
-                    priority: true,
-                    startDate: true,
-                    completionTime: true,
-                    taskCompleteAt: true,
-                    repeatHistory: true,
-                    duration: true,
-                    tomatoEstimateCount: true,
-                    tomatoCount: true,
-                    pinned: true,
-                    remark: true,
-                    attachments: true,
-                    customFieldValues: true,
-                    location: true,
-                });
+                __tmPatchTaskDetailPanelInPlace(panel, selectedId, { content: true, ...defaultDetailPatch });
             } catch (e) {}
         } else {
             const detailDraftSnapshot = __tmCaptureTaskDetailSubtaskDraftSnapshot(panel, selectedId);
@@ -11004,8 +10885,9 @@ return true;
         }
 
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'customFieldValues')) {
-            const customValues = (nextPatch.customFieldValues && typeof nextPatch.customFieldValues === 'object') ? nextPatch.customFieldValues : {};
-            Object.keys(customValues).forEach((fieldId) => {
+            const fieldIds = nextPatch.customFieldValues === true
+                ? Array.from(__tmGetCustomFieldDefMap().keys()) : Object.keys(nextPatch.customFieldValues || {});
+            fieldIds.forEach((fieldId) => {
                 const fid = String(fieldId || '').trim();
                 if (!fid) return;
                 const field = __tmGetCustomFieldDefMap().get(fid);
@@ -11102,22 +10984,6 @@ return true;
 
         } catch (e) {}
         let refreshed = false;
-        const defaultDetailPatch = {
-            done: true,
-            customStatus: true,
-            priority: true,
-            startDate: true,
-            completionTime: true,
-            taskCompleteAt: true,
-            duration: true,
-            tomatoEstimateCount: true,
-            tomatoCount: true,
-            pinned: true,
-            remark: true,
-            attachments: true,
-            customFieldValues: true,
-            location: true,
-        };
         const detailPatch = targetedPatch || defaultDetailPatch;
         const patchVisibleDetailPanel = (panel) => __tmPatchTaskDetailPanelInPlace(panel, tid, detailPatch);
         if (__tmIsChecklistSelectionContext(state.modal) && __tmAreTaskDetailIdsEquivalent(state.detailTaskId, tid)) {

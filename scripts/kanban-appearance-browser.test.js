@@ -236,9 +236,19 @@ runtime = runtime.slice(0, startup) + `
             return result;
         });
         assert.deepEqual(nativeSweep,{bodyReplacements:0,bodyKept:true,cardKept:true},'repeated native synchronization of hidden completed tasks must not rebuild the mobile board');
-        await page.evaluate(() => { kanbanTest.state.modal.classList.add('tm-modal--mobile'); kanbanTest.mount(); });
+        const mobileMounted = await page.evaluate(() => {
+            kanbanTest.state.modal.classList.add('tm-modal--mobile');
+            kanbanTest.mount();
+            const firstBody = kanbanTest.state.modal.querySelector('.tm-body--kanban');
+            kanbanTest.mount();
+            window.supersededBody = firstBody;
+            return { cards: !!document.querySelector('.tm-kanban-card'), canvas: !!kanbanTest.session() };
+        });
+        assert.deepEqual(mobileMounted, { cards: true, canvas: false }, 'fullscreen mobile mounts cards before the lane canvas');
         // Let content-visibility and the initial ResizeObserver delivery settle.
-        await page.waitForFunction(() => !kanbanTest.session().frame);
+        await page.waitForFunction(() => kanbanTest.session() && !kanbanTest.session().frame);
+        assert.equal(await page.evaluate(() => !!supersededBody.querySelector('canvas')), false,
+            'an outdated layout callback must not paint a detached body');
         await settle();
         const laneUpdates = await page.evaluate(async () => {
             const session = kanbanTest.session();
@@ -625,6 +635,63 @@ runtime = runtime.slice(0, startup) + `
                 }
             }
         }
+        const hostHandoff = await page.evaluate(async () => {
+            const tab = document.querySelector('#manager');
+            kanbanTest.cleanup();
+            kanbanTest.state.modal?.remove();
+            kanbanTest.state.modal = null;
+            kanbanTest.state.viewMode = 'kanban';
+            kanbanTest.SettingsStore.data.kanbanBoardMode = 'heading';
+            kanbanTest.SettingsStore.data.kanbanAppearance = 'lanes';
+            kanbanTest.applyFilters();
+            tab.classList.add('tm-tab-root');
+            tab.dataset.tmHostMode = 'tab';
+            tab.style.cssText = 'width:1200px;height:800px;position:relative;display:inline-block;vertical-align:top';
+            kanbanTest.setMount(tab);
+            kanbanTest.render();
+            const dock = document.createElement('main');
+            Object.assign(dock.dataset, { taskHorizonDockRoot: '1', tmHostMode: 'dock', tmUiMode: 'mobile' });
+            dock.style.cssText = 'width:360px;height:800px;position:relative;display:inline-block;vertical-align:top';
+            document.body.append(dock);
+            const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await nextFrame();
+            const sample = canvas => {
+                const ctx = canvas?.getContext('2d');
+                return canvas && ctx ? { width: canvas.width, height: canvas.height, pixels: canvas.toDataURL(), pixel: Array.from(ctx.getImageData(Math.min(60, canvas.width - 1), 12, 1, 1).data) } : null;
+            };
+            const results = [];
+            for (const [from, to] of [[tab, dock], [dock, tab], [tab, dock], [dock, tab]]) {
+                const live = from.querySelector('.tm-body--kanban .tm-kanban-lane-background > canvas');
+                const before = sample(live);
+                const display = from.style.display;
+                from.style.display = 'none';
+                kanbanTest.session()?.schedule?.();
+                await new Promise(requestAnimationFrame);
+                kanbanTest.setMount(to);
+                kanbanTest.render();
+                await nextFrame();
+                const snapshot = from.querySelector('[data-task-horizon-dock-snapshot]');
+                const frozen = snapshot?.querySelector('.tm-body--kanban .tm-kanban-lane-background > canvas');
+                const restored = to.querySelector('.tm-body--kanban .tm-kanban-lane-background > canvas');
+                results.push({
+                    kind: snapshot?.dataset.taskHorizonSnapshotKind || '',
+                    tinted: before?.pixel?.[0] > before?.pixel?.[1] && before?.pixel?.[3] > 0,
+                    preserved: !!before && !!frozen && frozen.width > 0 && frozen.toDataURL() === before.pixels,
+                    restored: !!restored && restored.width > 0 && sample(restored)?.pixel?.[3] > 0,
+                });
+                from.style.display = display;
+            }
+            dock.remove();
+            tab.classList.remove('tm-tab-root');
+            delete tab.dataset.tmHostMode;
+            return results;
+        });
+        assert.deepEqual(hostHandoff, [
+            { kind: 'tab', tinted: true, preserved: true, restored: true },
+            { kind: 'dock', tinted: true, preserved: true, restored: true },
+            { kind: 'tab', tinted: true, preserved: true, restored: true },
+            { kind: 'dock', tinted: true, preserved: true, restored: true },
+        ], 'ordinary kanban keeps lane colors across repeated tab/Dock host handoffs');
         for (const appearance of ['lanes','classic']) {
             for (const hostMode of ['mobile','dock','dock-host','tab']) {
                 const avoidance = await page.evaluate(({appearance,hostMode}) => {

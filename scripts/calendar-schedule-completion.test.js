@@ -244,6 +244,50 @@ const stamp = Date.parse('2026-09-28T08:00:00');
     check.checked=false;
     await context.handleCalendarEventCheckboxToggle(check,null,null,repeating[0].extendedProps={...repeating[0].extendedProps,__tmScheduleCompletionIndependent:false},'task');
     assert.equal(api.counters.taskWrites,1,'explicit linked mode writes the task even for a recurring schedule');
+    check.checked=true;
+    await context.handleCalendarEventCheckboxToggle(check,null,null,repeating[0].extendedProps,'task');
+    assert.equal(api.tasks.task,true,'the ordinary task is still completed in linked mode');
+    assert.equal(api.counters.taskWrites,2);
+    assert.equal(context.resolveCalendarEventDoneState(repeating[0].extendedProps),true,
+        'the checked occurrence must survive the task-completion refresh');
+    assert.equal(context.isScheduleOccurrenceDone((await api.loadScheduleAll()).find(item=>item.id==='repeat'),stamp),true,
+        'a non-recurring task linked to a repeating schedule must persist the clicked occurrence');
+    const completedLinkedOccurrence=api.events().find(event=>event.extendedProps.__tmScheduleId==='repeat'
+        && Number(event.extendedProps.__tmOccurrenceStartMs)===stamp);
+    for(const [mode,viewType] of [['chip','dayGridMonth'],['allday','timeGridWeek'],['allday','timeGridDay'],['chip','timeGridWeek']]){
+        const markup=context.buildSharedPrototypeEventMarkup(completedLinkedOccurrence,mode,false,'',api.settings,{viewType});
+        assert.match(markup,/tm-proto-event-check[^>]*\bchecked\b/,
+            `the persisted linked occurrence stays checked in ${mode}/${viewType}`);
+    }
+    check.checked=false;
+    await context.handleCalendarEventCheckboxToggle(check,null,null,repeating[0].extendedProps,'task');
+    assert.equal(api.tasks.task,false);
+    assert.equal(context.resolveCalendarEventDoneState(repeating[0].extendedProps),false);
+    assert.equal(context.isScheduleOccurrenceDone((await api.loadScheduleAll()).find(item=>item.id==='repeat'),stamp),false,
+        'unchecking persists both the task and the occurrence undo');
+    api.seed([{...base,id:'oneoff',completionMode:'linked',scheduleDone:undefined}]);
+    api.tasks.task=false;
+    check.checked=true;
+    const oneoffExt=eventExt('oneoff');
+    await context.handleCalendarEventCheckboxToggle(check,null,null,oneoffExt,'task');
+    assert.equal(api.tasks.task,true);
+    assert.equal(oneoffExt.__tmTaskDone,true,'a linked one-off all-day schedule records the confirmed task state');
+    assert.equal(context.resolveCalendarEventDoneState(oneoffExt),true);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('oneoff')),true,'a fresh source rebuild also reads the completed task');
+    check.checked=false;
+    await context.handleCalendarEventCheckboxToggle(check,null,null,oneoffExt,'task');
+    assert.equal(api.tasks.task,false);
+    assert.equal(context.resolveCalendarEventDoneState(eventExt('oneoff')),false);
+    const ordinaryTaskDate={__tmSource:'taskdate',__tmTaskId:'task',__tmTaskDone:false,__tmTaskDateReadOnly:false};
+    check.checked=true;
+    await context.handleCalendarEventCheckboxToggle(check,null,null,ordinaryTaskDate,'task');
+    assert.equal(ordinaryTaskDate.__tmTaskDone,true,'a non-recurring task date records its confirmed checked state');
+    assert.equal(context.resolveCalendarEventDoneState(ordinaryTaskDate),true);
+    check.checked=false;
+    await context.handleCalendarEventCheckboxToggle(check,null,null,ordinaryTaskDate,'task');
+    assert.equal(ordinaryTaskDate.__tmTaskDone,false);
+    assert.equal(context.resolveCalendarEventDoneState(ordinaryTaskDate),false);
+    assert.equal(api.counters.taskWrites,7);
     await context.setCalendarTaskCompletionMode('task',false);
     const savedModes = Array.from(await api.loadScheduleAll(), item => item.completionMode);
     api.fail();

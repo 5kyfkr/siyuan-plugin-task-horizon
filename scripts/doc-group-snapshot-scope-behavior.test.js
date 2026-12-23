@@ -86,6 +86,22 @@ function createRuntime(snapshot, expectedDocIds = [docB], resolveScope) {
 }
 
 async function mainTest() {
+    const traced = createRuntime(makeSnapshot([docB]));
+    let rendered = 0, verifyOptions = null;
+    traced.state.modal = { isConnected: true, querySelector: selector => selector === '.tm-kanban-card' };
+    traced.context.__tmRenderPreservingCalendarSideDock = () => { rendered++; };
+    traced.context.__tmScheduleDocGroupSwitchVerifyAfterFirstPaint = options => { verifyOptions = options; };
+    await traced.context.window.tmSwitchDocGroup('group-a');
+    assert.equal(traced.restores.length + traced.loads.length + rendered, 0, 'selecting the current group is not a switch');
+    await traced.context.window.tmSwitchDocGroup('group-b');
+    assert.equal(traced.restores.length, 1);
+    assert.equal(traced.loads.length, 0);
+    assert.equal(rendered, 1);
+    assert.equal(traced.state.openToken, 2);
+    assert.deepEqual(Array.from(traced.state.__tmLoadedDocIdsForTasks), [docB]);
+    assert.equal(verifyOptions.source, 'switch-doc-group:snapshot-verify');
+    assert.equal(traced.events.length, 0);
+
     for (const [label, snapshot, expectedDocIds] of [
         ['same-sized scope from another group', makeSnapshot([docA]), [docB]],
         ['tree outside its declared scope', makeSnapshot([docB], [docA]), [docB]],
@@ -212,6 +228,7 @@ async function mainTest() {
         assert.equal(runtime.restores.length, Number(slowSuccess));
         assert.equal(runtime.loads.length, Number(!slowSuccess));
         if (scenario === 'freshness' || scenario === 'recheck') assert.equal(runtime.loads[0].forceFreshTasks, true);
+        assert.equal(runtime.events.length, 0, `${scenario}: timeout fallback should not surface an error`);
         assert.equal(timers.size, 0);
     }
     const writeDuringRead = createRuntime(makeSnapshot([docB]));

@@ -93,3 +93,39 @@ assert.equal(registered.find((item) => item.name === 'query_plugin_settings').ef
 assert.equal(Object.prototype.hasOwnProperty.call(context, '__taskHorizonAgentActionDescriptors'), false);
 
 console.log('SiYuan 3.8 capability compatibility contract tests passed');
+
+require('node:test')('explicit global scope registers configured documents without exposing IDs or changing default routing', async () => {
+    const action = registered.find(item => item.name === 'get_task_view_context');
+    assert.ok(action.inputSchema.properties.scope.enum.includes('all_configured'));
+    const docs = Array.from({ length: 520 }, (_, i) => `20261212000000-${String(i).padStart(7, '0')}`);
+    const calls = [];
+    plugin.resolveActiveAgentTaskScope = () => ({ scope: 'focused_document', documentID: docs[0], source: 'note' });
+    const api = {
+        getConfiguredDocIds: options => options.completeScope ? docs : [],
+        getDocumentTaskReadScope: (ids, options) => {
+            assert.equal(options.forceFresh, true);
+            return { scopeID: ids.join(','), taskValues: [], virtualTasks: [] };
+        },
+    };
+    context[plugin.name] = { aiBridge: api };
+    plugin.kernel = { rpc: { call: { taskHorizonRegisterTaskScope(args) {
+        calls.push(args);
+        return { ok: true, data: { scopeID: args.scopeID, scopeToken: 'token', taskCount: args.documentIDs.length * 30 } };
+    } } } };
+    const global = await action.handler({ scope: 'all_configured' });
+    assert.equal(global.error, undefined);
+    assert.equal(JSON.parse(global.result).visibleTaskCount, 15600);
+    assert.equal(JSON.parse(global.result).documentCount, 520);
+    assert.ok(!global.result.includes('20261212000000-'));
+    assert.deepEqual(Array.from(calls[0].documentIDs), docs);
+    assert.equal(calls[0].taskIDs.length, 0);
+    assert.equal(calls[0].scopeMode, 'documents');
+    assert.equal(JSON.parse((await action.handler({})).result).documentID, docs[0]);
+    api.getConfiguredDocIds = () => [];
+    await action.handler({ scope: 'all_configured' });
+    assert.equal(calls[2].scopeMode, 'tasks');
+    assert.equal(calls[2].taskIDs.length, 0);
+    api.getConfiguredDocIds = () => { throw Error('scope unavailable'); };
+    assert.equal((await action.handler({ scope: 'all_configured' })).error, 'scope unavailable');
+    assert.equal(calls.length, 3);
+});

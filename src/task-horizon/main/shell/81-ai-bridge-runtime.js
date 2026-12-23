@@ -166,35 +166,9 @@
     async function __tmAiGetDocumentSnapshot(docId, options = {}) {
         const did = await __tmAiResolveDocumentId(docId);
         if (!did) return null;
-        let tasks = [];
-        try {
-            const limit = Number.isFinite(Number(options.limit))
-                ? Math.max(50, Math.min(__TM_TASK_INDEX_QUERY_LIMIT, Math.round(Number(options.limit))))
-                : __TM_TASK_INDEX_QUERY_LIMIT;
-            const res = await API.getTasksByDocument(did, limit, { doneOnly: false });
-            tasks = Array.isArray(res?.tasks) ? res.tasks.map((task) => {
-                const next = { ...task };
-                try {
-                    const parsed = API.parseTaskStatus(next.markdown);
-                    next.done = !!parsed?.done;
-                    next.content = String(parsed?.content || next.content || next.raw_content || '').trim();
-                } catch (e) {}
-                try { normalizeTaskFields(next, String(next.doc_name || next.docName || '').trim()); } catch (e) {}
-                return next;
-            }) : [];
-        } catch (e) {
-            tasks = [];
-        }
-        if (!tasks.length) {
-            try {
-                tasks = Object.values(state.flatTasks || {}).filter((task) => {
-                    const rootId = String(task?.root_id || task?.docId || '').trim();
-                    return rootId && rootId === did;
-                }).map((task) => ({ ...task }));
-            } catch (e) {
-                tasks = tasks || [];
-            }
-        }
+        const rows = await __tmAiGetSummaryTasksByDocIds([did], options);
+        const limit = Number.isFinite(Number(options.limit)) ? Math.max(50, Math.round(Number(options.limit))) : Infinity;
+        const tasks = rows.filter(task => !task.isRecurringInstance && !String(task.id).startsWith('repeatinst:')).slice(0, limit);
         try {
             const h2Map = await API.fetchH2Contexts(tasks.map((task) => String(task?.id || '').trim()).filter(Boolean));
             tasks.forEach((task) => {
@@ -486,12 +460,12 @@
         };
     }
 
-    async function __tmAiGetDocumentTaskReadScope(docIds) {
+    async function __tmAiGetDocumentTaskReadScope(docIds, options = {}) {
         const documentIDs = Array.from(new Set((Array.isArray(docIds) ? docIds : [])
             .map((id) => String(id || '').trim())
             .filter((id) => /^[0-9]{14}-[A-Za-z0-9]+$/.test(id))));
         if (!documentIDs.length) return { documentIDs: [], taskIDs: [], taskValues: [], virtualTasks: [], taskCount: 0 };
-        const tasks = await __tmAiGetSummaryTasksByDocIds(documentIDs, { ignoreExcludeCompleted: true });
+        const tasks = await __tmAiGetSummaryTasksByDocIds(documentIDs, options);
         const taskMap = new Map();
         const virtualTaskMap = new Map();
         (Array.isArray(tasks) ? tasks : []).forEach((task) => {
@@ -561,10 +535,10 @@
         return groupDocIdSet.has(activeDocId) ? new Set([activeDocId]) : new Set();
     }
 
-    async function __tmAiGetCurrentViewTasks(limit = 5) {
+    async function __tmAiGetCurrentViewTasks(limit = 5, scope = null) {
         const hasLimit = Number.isFinite(Number(limit)) && Number(limit) > 0;
         const max = hasLimit ? Math.max(1, Math.min(5000, Number(limit) || 5)) : Infinity;
-        const allowedDocIds = await __tmAiGetCurrentViewDocIdSet();
+        const allowedDocIds = scope || await __tmAiGetCurrentViewDocIdSet();
         if (!allowedDocIds.size) return [];
         const filtered = Array.isArray(state.filteredTasks) ? state.filteredTasks : [];
         const list = filtered
@@ -582,63 +556,24 @@
     async function __tmAiGetCurrentGroupTasks(limit = 0, options = {}) {
         const hasLimit = Number.isFinite(Number(limit)) && Number(limit) > 0;
         const max = hasLimit ? Math.max(1, Math.min(2000, Number(limit) || 20)) : Infinity;
-        const includeDone = !!(options && typeof options === 'object' && options.includeDone);
         const docIds = await __tmAiGetCurrentGroupDocIds();
-        const docIdSet = new Set(docIds);
-        if (!docIdSet.size) return [];
-        const out = [];
-        const seenTaskIds = new Set();
-        const walk = (tasks) => {
-            (Array.isArray(tasks) ? tasks : []).forEach((task) => {
-                if (out.length >= max || !task || typeof task !== 'object') return;
-                const taskId = String(task.id || '').trim();
-                const docId = __tmAiTaskDocId(task);
-                if (taskId && (includeDone || !task.done) && docIdSet.has(docId) && !seenTaskIds.has(taskId)) {
-                    seenTaskIds.add(taskId);
-                    out.push(__tmAiClone(task));
-                }
-                if (out.length < max) walk(task.children || []);
-            });
-        };
-        try {
-            (Array.isArray(state.taskTree) ? state.taskTree : []).forEach((doc) => {
-                if (out.length >= max) return;
-                walk(doc?.tasks || []);
-            });
-        } catch (e) {}
-        return (hasLimit ? out.slice(0, max) : out).filter(Boolean);
+        const tasks = await __tmAiGetSummaryTasksByDocIds(docIds, options);
+        return tasks.filter(task => options?.includeDone || !task.done).slice(0, max);
     }
 
     async function __tmAiGetCurrentGroupDocIds() {
         const currentGroupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
-        try {
-            const docIds = await resolveDocIdsFromGroups({ groupId: currentGroupId, includeQuickAddDoc: true });
-            return Array.from(new Set((Array.isArray(docIds) ? docIds : []).map((id) => String(id || '').trim()).filter(Boolean)));
-        } catch (e) {
-            return [];
-        }
+        return __tmResolveCompleteTaskDocIds(currentGroupId);
     }
 
     async function __tmAiGetDocumentGroupSnapshot() {
         const groups = Array.isArray(SettingsStore.data.docGroups) ? SettingsStore.data.docGroups : [];
-        const resolvedGroups = [];
-        for (const group of groups) {
-            const groupID = String(group?.id || '').trim();
-            if (!groupID) continue;
-            let documentIDs = [];
-            try {
-                documentIDs = await resolveDocIdsFromGroups({ groupId: groupID, includeQuickAddDoc: false });
-            } catch (e) {}
-            let name = String(group?.name || groupID).trim() || groupID;
+        const scopes = await __tmResolveCompleteTaskGroupScopes(groups);
+        const resolvedGroups = scopes.map(({ group, gid, ids }) => {
+            let name = String(group.name || gid).trim() || gid;
             try { name = __tmResolveDocGroupName(group) || name; } catch (e) {}
-            resolvedGroups.push({
-                id: groupID,
-                name,
-                documentIDs: Array.from(new Set((Array.isArray(documentIDs) ? documentIDs : [])
-                    .map((id) => String(id || '').trim())
-                    .filter(Boolean))),
-            });
-        }
+            return { id: gid, name, documentIDs: ids };
+        });
         const resolvedTabGroups = (typeof __tmGetDocTabCustomGroups === 'function' ? __tmGetDocTabCustomGroups() : [])
             .map((group) => {
                 const groupID = String(group?.id || '').trim();
@@ -654,7 +589,7 @@
         return { groups: resolvedGroups, tabGroups: resolvedTabGroups };
     }
 
-    async function __tmAiGetCurrentViewContext() {
+    async function __tmAiGetCurrentViewContext(options = {}) {
         const currentGroupId = String(SettingsStore.data.currentGroupId || 'all').trim() || 'all';
         const groups = Array.isArray(SettingsStore.data.docGroups) ? SettingsStore.data.docGroups : [];
         const currentGroup = currentGroupId === 'all'
@@ -662,7 +597,7 @@
             : groups.find((group) => String(group?.id || '').trim() === currentGroupId) || null;
         let groupLabel = currentGroupId === 'all' ? __tmT("settings.allGroups") : String(currentGroup?.name || currentGroup?.label || currentGroup?.title || currentGroupId).trim();
         try { groupLabel = currentGroupId === 'all' ? __tmT("settings.allGroups") : (__tmResolveDocGroupName(currentGroup) || groupLabel); } catch (e) {}
-        const activeDocId = String(state.activeDocId || 'all').trim() || 'all';
+        const activeDocId = options.wholeGroup ? 'all' : String(state.activeDocId || 'all').trim() || 'all';
         let activeDocLabel = activeDocId === 'all' ? __tmT("task.allTabs2") : activeDocId;
         try {
             if (__tmIsOtherBlockTabId(activeDocId)) activeDocLabel = __tmT("task.otherBlocks");
@@ -680,8 +615,14 @@
             archiveMode: state.docTabsArchiveMode === true,
             showCompleted: state.showCompletedTasks === true,
         };
-        const documentIDs = Array.from(await __tmAiGetCurrentViewDocIdSet());
-        const allTasks = await __tmAiGetCurrentViewTasks(0);
+        if (options.wholeGroup) {
+            const documentIDs = await __tmResolveCompleteTaskDocIds(currentGroupId);
+            return { scopeID: `${currentGroupId}|group`, groupID: currentGroupId, groupLabel,
+                activeDocID: 'all', view, viewLabel, documentIDs, visibleTaskIDs: [], taskValues: [], virtualTasks: [] };
+        }
+        const allowedDocIds = await __tmAiGetCurrentViewDocIdSet();
+        const documentIDs = Array.from(allowedDocIds);
+        const allTasks = await __tmAiGetCurrentViewTasks(0, allowedDocIds);
         const visibleTaskIDs = Array.from(new Set(allTasks.map((task) => __tmAiTaskBlockId(task)).filter(Boolean)));
         const taskValues = allTasks.map((task) => __tmAiTaskReadValues(task)).filter(Boolean);
         const virtualTasks = allTasks.map((task) => __tmAiVirtualTaskDTO(task)).filter(Boolean);
@@ -835,7 +776,7 @@
     try { globalThis.__taskHorizonQuickbarInvalidateDocScope = __tmInvalidateQuickbarConfiguredDocIdsCache; } catch (e) {}
 
     async function __tmAiGetSummaryTasksByDocIds(docIds, options = {}) {
-        return await __tmSummaryLoadTasksByDocs(docIds, { ignoreExcludeCompleted: options?.ignoreExcludeCompleted === true });
+        return __tmSummaryLoadTasksByDocs(docIds, { forceFresh: options?.forceFresh === true });
     }
 
     function __tmAiNormalizeKernelTask(task) {
@@ -1127,8 +1068,8 @@
         async getCurrentViewTasks(limit) {
             return await __tmAiGetCurrentViewTasks(limit);
         },
-        async getCurrentViewContext() {
-            return await __tmAiGetCurrentViewContext();
+        async getCurrentViewContext(options) {
+            return __tmAiGetCurrentViewContext(options);
         },
         async getTaskReadValues(taskIds) {
             return await __tmAiGetTaskReadValues(taskIds);
@@ -1136,14 +1077,17 @@
         async getTaskReadScope(taskIds) {
             return await __tmAiGetTaskReadScope(taskIds);
         },
-        async getDocumentTaskReadScope(docIds) {
-            return await __tmAiGetDocumentTaskReadScope(docIds);
+        async getDocumentTaskReadScope(docIds, options) {
+            return await __tmAiGetDocumentTaskReadScope(docIds, options);
         },
         async getCurrentFilteredTasks(limit) {
             return await __tmAiGetCurrentFilteredTasks(limit);
         },
-        async getCurrentGroupTasks(limit) {
-            return await __tmAiGetCurrentGroupTasks(limit);
+        async getCurrentGroupTasks(limit, options) {
+            return __tmAiGetCurrentGroupTasks(limit, options);
+        },
+        getTaskReadRevision() {
+            return [globalThis.__tmTaskStore?.revision?.() || 0, SettingsStore.data.settingsUpdatedAt || 0];
         },
         async getCurrentGroupDocIds() {
             return await __tmAiGetCurrentGroupDocIds();
@@ -1155,6 +1099,7 @@
             return await __tmAiGetSummaryTasksByDocIds(docIds, options);
         },
         async getConfiguredDocIds(options = {}) {
+            if (options?.completeScope) return __tmResolveCompleteTaskDocIds('all');
             return await __tmQuickbarResolveConfiguredDocIds(options?.forceRefresh === true);
         },
         async isDocIdConfigured(docId, options = {}) {
@@ -1218,28 +1163,8 @@
     __tmNs.applyTaskAttrUpdateWithUndo = __tmApplyTaskAttrUpdateWithUndo;
     __tmNs.applyTaskMetaPatchWithUndo = __tmApplyTaskMetaPatchWithUndo;
 
-    function __tmIsQuickbarTaskDone(task) {
-        if (!(task && typeof task === 'object')) return false;
-        if (task.done === true) return true;
-        const statusId = String(task.customStatus || task.custom_status || '').trim();
-        if (statusId) {
-            try {
-                if (typeof __tmDoesStatusIdResolveToDone === 'function' && __tmDoesStatusIdResolveToDone(statusId, SettingsStore?.data?.customStatusOptions || [])) return true;
-            } catch (e) {}
-        }
-        try {
-            const marker = typeof __tmResolveTaskMarker === 'function' ? __tmResolveTaskMarker(task, SettingsStore?.data?.customStatusOptions || []) : '';
-            return typeof __tmIsTaskMarkerDone === 'function' ? __tmIsTaskMarkerDone(marker) : false;
-        } catch (e) {
-            return false;
-        }
-    }
-
     function __tmBuildQuickbarTaskCustomProps(task) {
         if (!(task && typeof task === 'object')) return null;
-        const normalizeDate = (value) => {
-            try { return value ? __tmNormalizeDateOnly(value) : ''; } catch (e) { return String(value || '').trim(); }
-        };
         const readMeta = (field) => {
             try {
                 return typeof __tmReadTaskMetaAttrValue === 'function'
@@ -1249,22 +1174,22 @@
                 return '';
             }
         };
-        const done = __tmIsQuickbarTaskDone(task);
+        const done = __tmIsTaskDoneEffective(task);
         const props = {
-            'custom-priority': String(task.priority || task.custom_priority || readMeta('priority') || 'none').trim() || 'none',
-            'custom-status': String(task.customStatus || task.custom_status || readMeta('customStatus') || '').trim(),
-            'custom-completion-time': normalizeDate(task.completionTime || task.completion_time || readMeta('completionTime') || ''),
-            'custom-start-date': normalizeDate(task.startDate || task.start_date || readMeta('startDate') || ''),
-            'custom-duration': String(task.duration || task.custom_duration || readMeta('duration') || '').trim(),
+            'custom-priority': String(task.priority ?? task.custom_priority ?? readMeta('priority')).trim() || 'none',
+            'custom-status': __tmResolveTaskStatusId(task),
+            'custom-completion-time': String(task.completionTime ?? task.completion_time ?? readMeta('completionTime')).trim(),
+            'custom-start-date': String(task.startDate ?? task.start_date ?? readMeta('startDate')).trim(),
+            'custom-duration': String(task.duration ?? task.custom_duration ?? readMeta('duration')).trim(),
             'custom-tomato-estimate-count': __tmGetTaskTomatoEstimateCount(task),
             'custom-tomato-count': __tmGetTaskTomatoCount(task),
             'custom-focus-summary': __tmGetTaskTomatoSummaryText(task),
             'custom-focus-spent-display': __tmGetTaskSpentDisplay(task),
-            'custom-remark': String(task.remark || task.custom_remark || readMeta('remark') || '').trim(),
+            'custom-remark': String(task.remark ?? task.custom_remark ?? readMeta('remark')).trim(),
             'custom-pinned': String(task.pinned || task.custom_pinned || readMeta('pinned') || '').trim(),
             'bookmark': String(task.bookmark || '').trim(),
             done,
-            taskCompleteAt: done ? __tmResolveTaskCompletedAtRaw(task, { completedOnly: false }) : '',
+            taskCompleteAt: done || __tmIsTaskCanceled(task) ? __tmResolveTaskCompletedAtRaw(task, { completedOnly: false }) : '',
         };
         try {
             const mirrorStorageKey = (field, stableKey, value) => {
@@ -1297,39 +1222,26 @@
         const requestedId = String(taskIdOrBlockId || '').trim();
         if (!requestedId) return null;
         const opts = (options && typeof options === 'object') ? options : {};
+        // Read-only: a late editor read must never replace the manager's confirmed task.
+        const store = globalThis.__tmTaskStore;
+        let task = opts.forceFresh === true ? null : store?.getProjected?.(requestedId);
         let binding = null;
-        try { binding = await __tmResolveTaskBindingFromAnyBlockId(requestedId); } catch (e) { binding = null; }
-        const taskId = String(binding?.taskId || requestedId).trim();
-        let task = null;
-        if (opts.forceFresh === true) {
-            try { task = await __tmAiGetTaskSnapshot(taskId || requestedId, { forceFresh: true }); } catch (e) { task = null; }
-        }
-        if (!task) task = (binding?.task && typeof binding.task === 'object') ? binding.task : null;
-        if (!task && taskId) {
-            try { task = __tmAiReadTask(taskId); } catch (e) {}
-        }
-        if (!task && taskId) {
-            try { task = await __tmEnsureTaskInStateById(taskId); } catch (e) { task = null; }
-        }
-        if (!task && taskId) {
-            try { task = await __tmBuildTaskLikeFromBlockId(taskId); } catch (e) { task = null; }
-        }
-        if (!task && requestedId && requestedId !== taskId) {
-            try { task = await __tmBuildTaskLikeFromBlockId(requestedId); } catch (e) { task = null; }
-        }
-        if (task && typeof task === 'object') {
-            try {
-                task = __tmCacheTaskInState(task, {
-                    docNameFallback: task.doc_name || task.docName || __tmT("kernel.untitledDocument")
-                }) || task;
-            } catch (e) {}
+        if (!task) {
+            const readOptions = { preferLocal: false, forceFresh: opts.forceFresh === true };
+            binding = await __tmResolveTaskBindingFromAnyBlockId(requestedId, readOptions);
+            const row = binding?.task || (binding?.taskId && await API.getTaskById(binding.taskId, readOptions));
+            if (!row) return null;
+            // Derive status and custom fields from the projected row, not the older SQL snapshot.
+            task = store?.projectRead ? store.projectRead(row) : { ...row };
+            if (!task) return null;
+            normalizeTaskFields(task, task.doc_name || task.docName, { receiptOnly: true });
         }
         const props = __tmBuildQuickbarTaskCustomProps(task);
         if (!props) return null;
         const result = {
             requestedId,
-            taskId: String(task?.id || taskId || requestedId).trim(),
-            attrHostId: String(binding?.attrHostId || __tmGetTaskAttrHostId(task) || taskId || requestedId).trim(),
+            taskId: String(task.id || requestedId).trim(),
+            attrHostId: String(binding?.attrHostId || __tmGetTaskAttrHostId(task) || requestedId).trim(),
             props,
         };
         if (opts.includeContext === true && task && typeof task === 'object') {
@@ -1579,6 +1491,9 @@
     }
 
     __tmNs.quickbarBridge = {
+        mirrorNativeDocTaskPriorityAttr(detail) {
+            return __tmMirrorNativeDocTaskPriorityAttr(detail);
+        },
         createCustomFieldOptionSearch(list, onChange) {
             return __tmCreateCustomFieldOptionSearch(list, onChange);
         },

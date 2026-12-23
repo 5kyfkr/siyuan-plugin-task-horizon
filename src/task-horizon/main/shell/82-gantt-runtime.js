@@ -1094,7 +1094,7 @@
                 if (groupRow.kind === 'time') {
                     return `<span class="tm-gantt-group-chip">${toggle}<span class="tm-group-label" style="color:${labelColor};">${esc(groupRow.label || '')}</span>${countHtml}${durationHtml}</span>`;
                 }
-                if (groupRow.kind === 'h2') {
+                if (groupRow.kind === 'h2' || groupRow.kind === 'heading-name') {
                     return `<span class="tm-gantt-group-chip">${toggle}<span class="tm-group-label" style="color:${labelColor};">${__tmRenderHeadingLevelIconLabel(groupRow.label || '', groupRow.headingLevel || SettingsStore.data.taskHeadingLevel || 'h2')}</span>${countHtml}</span>`;
                 }
                 if (groupRow.kind === 'quadrant') {
@@ -1108,7 +1108,7 @@
                     if (r.kind === 'doc') labelColor = String(r.labelColor || 'var(--tm-group-doc-label-color)');
                     else if (r.kind === 'task') labelColor = String(r.labelColor || 'var(--tm-primary-color)');
                     else if (r.kind === 'time') labelColor = String(r.labelColor || 'var(--tm-text-color)');
-                    else if (r.kind === 'h2') labelColor = String(r.labelColor || __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark));
+                    else if (r.kind === 'h2' || r.kind === 'heading-name') labelColor = String(r.labelColor || __tmGetHeadingSubgroupLabelColor('var(--tm-group-doc-label-color)', isDark));
                     else if (r.kind === 'quadrant') {
                         const colorMap = { red: 'var(--tm-quadrant-red)', yellow: 'var(--tm-quadrant-yellow)', blue: 'var(--tm-quadrant-blue)', green: 'var(--tm-quadrant-green)' };
                         labelColor = colorMap[String(r.color || '')] || 'var(--tm-text-color)';

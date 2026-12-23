@@ -243,6 +243,16 @@ assert.equal(context.__tmResolveTaskTitleOpacity(zeroScoreTask), 0.5,
 assert.equal(context.__tmEnsureTaskPriorityScore(zeroScoreTask), 0,
     'an explicit zero must remain a valid cached score');
 
+// Open ranges use the current score as the missing end when comparing spans.
+const overlapping = [
+    { minScore: 5, maxScore: 10, opacity: 0.4 },
+    { minScore: -Infinity, maxScore: 13, opacity: 0.6 },
+    { minScore: 12, maxScore: Infinity, opacity: 0.8 },
+];
+for (const [priorityScore, expected] of [[5, 0.4], [8, 0.4], [9, 0.6], [12, 0.8], [13, 0.6], [14, 0.8]]) {
+    assert.equal(context.__tmMatchPriorityTitleRange({ priorityScore }, overlapping).opacity, expected);
+}
+
 const loadPlan = vm.runInContext(`__tmCollectCustomFieldLoadPlan({
     viewMode: 'list',
     colOrder: ['customField:stage'],

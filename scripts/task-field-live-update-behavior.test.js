@@ -322,6 +322,10 @@ function prepareDetailHydration(h) {
         __tmBuildQueuedTaskFieldPatchMap: () => new Map(),
         __tmTaskHasOwnHeadingContextFields: () => true,
     });
+    for (const name of [
+        '__tmTaskBlockScalarValue', '__tmTaskBlockStringValue', '__tmTaskBlockJsonValue',
+        '__tmNormalizeTaskBlockMarkdownWithoutMarker', '__tmBuildTaskBlockVisibleDomPatch',
+    ]) vm.runInContext(extract(storeSource, name), h.context);
     vm.runInContext(extract(read('task-runtime/53-list-render-and-document-loader.js'), '__tmCacheTaskInState'), h.context);
     vm.runInContext(extract(detailSource, '__tmEnsureTaskDetailFieldAttrs'), h.context);
 }
@@ -404,6 +408,18 @@ test('detail hydration replays the current queue instead of a patch captured bef
     const result = await h.context.__tmEnsureTaskDetailFieldAttrs(h.store.get('task-a'), { force: true });
     assert.equal(result.completionTime, '2026-10-24');
     assert.equal(h.store.get('task-a').completionTime, '2026-10-24');
+    assert.equal(h.store.getConfirmed('task-a').completionTime, '2026-10-22', 'the local queue is not an authoritative receipt');
+});
+
+test('detail reads confirm host fields without committing another optimistic field', async () => {
+    const h = createHarness({ priority: 'low', remark: 'before' });
+    prepareDetailHydration(h);
+    h.mutate('optimistic', { priority: 'high' });
+    h.context.__tmApplyTaskAttrHostOverrides = async ([task]) => { task.remark = 'fresh'; };
+    await h.context.__tmEnsureTaskDetailFieldAttrs(h.store.get('task-a'), { force: true });
+    assert.equal(h.store.getProjected('task-a').priority, 'high');
+    assert.equal(h.store.getConfirmed('task-a').priority, 'low');
+    assert.equal(h.store.getConfirmed('task-a').remark, 'fresh');
 });
 
 const timelineCases = [

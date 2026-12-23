@@ -56,7 +56,7 @@ function createHarness(taskOverrides = {}) {
         __tmBuildCustomFieldOptionRuntime: () => ({ pathById: new Map() }),
     });
     for (const name of [
-        '__tmFindCustomFieldOption', '__tmNormalizeCustomFieldValue', '__tmSerializeCustomFieldValue',
+        '__tmHashTaskSnapshotText', '__tmFindCustomFieldOption', '__tmNormalizeCustomFieldValue', '__tmSerializeCustomFieldValue',
         '__tmGetTaskCustomFieldRawValues', '__tmNormalizeTaskCustomFieldValues',
     ]) vm.runInContext(extract(stores, name), context);
     for (const name of ['__tmNormalizeQueueTaskValue', '__tmApplyQueuedTaskFieldPatchToTask']) {
@@ -92,7 +92,7 @@ function createHydrationHarness() {
         },
     });
     h.context.state.viewMode = 'list';
-    for (const name of ['__tmStableSettingsJsonValue', '__tmNormalizeCustomFieldIdList', '__tmHydrateMissingRuntimeCustomFields', '__tmHydrateVisibleListCustomFields']) {
+    for (const name of ['__tmStableSettingsJsonValue', '__tmNormalizeCustomFieldIdList', '__tmHasLoadedCustomFields', '__tmHydrateMissingRuntimeCustomFields', '__tmHydrateVisibleListCustomFields']) {
         vm.runInContext(extract(stores, name), h.context);
     }
     return { ...h, saves };
@@ -591,10 +591,15 @@ test('checklist detail attribute hydration updates the confirmed data used on th
                 task.customFieldValues = h.context.__tmNormalizeTaskCustomFieldValues(h.context.__tmGetTaskCustomFieldRawValues(task));
             },
         });
+        loadFieldDiff(h.context);
+        const fieldPatch = {}, notifications = [];
+        h.context.__tmRefreshTaskFieldsAcrossViews = (id, patch) => notifications.push([id, clone(patch)]);
         vm.runInContext(extract(list, '__tmCacheTaskInState'), h.context);
         vm.runInContext(extract(detail, '__tmEnsureTaskDetailFieldAttrs'), h.context);
         const sourceTask = useProjected ? h.store.getProjected('task-a') : h.mirrors[0];
-        await h.context.__tmEnsureTaskDetailFieldAttrs(sourceTask, { force: true });
+        await h.context.__tmEnsureTaskDetailFieldAttrs(sourceTask, { force: true, fieldPatch });
+        assert.equal(fieldPatch.customFieldValues.stage, 'new');
+        assert.deepEqual(notifications, [['task-a', clone(fieldPatch)]]);
         assert.equal(h.store.getProjected('task-a').customFieldValues.stage, 'new');
         assert.equal(h.saves.length, 1);
         assert.equal(h.saves[0].tree[0].tasks[0].customFieldValues.stage, 'new');
@@ -629,7 +634,7 @@ test('saved custom fields survive JSON storage and replace the old baseline when
         '__tmRestoreTaskSnapshotIntoState',
     ]) vm.runInContext(extract(stores, name), h.context);
     await h.context.__tmHydrateVisibleListCustomFields(['stage', 'labels', 'notes']);
-    const saved = clone({ docIds: ['doc-a'], taskTree: [{ id: 'doc-a', tasks: [
+    const saved = clone({ fieldReadKey: h.store.fieldReadKey(), docIds: ['doc-a'], taskTree: [{ id: 'doc-a', tasks: [
         h.context.__tmCompactTaskSnapshotTaskForStore(h.saves[0].tree[0].tasks[0]),
     ] }] });
     h.store.replaceFlat({ 'task-a': clone(h.original) }, { authoritative: true, mergeOtherBlocks: false });
@@ -639,6 +644,8 @@ test('saved custom fields survive JSON storage and replace the old baseline when
     assert.deepEqual(clone(h.store.getProjected('task-a').customFieldValues), {
         stage: 'new', labels: ['b'], notes: '补读的备注',
     });
+    h.context.SettingsStore.data.taskMetaAttrKeys = { priority: 'custom-other-priority' };
+    assert.equal(h.context.__tmRestoreTaskSnapshotIntoState(saved), null, 'same blocks no longer prove mapped attributes');
 });
 
 test('a date edit and clear survive refresh without changing the schedule or other fields', () => {
@@ -733,6 +740,15 @@ test('checklist detail updates custom fields locally while preserving the active
     h.mutate('local', { customFieldValues: { stage: '' } });
     h.context.__tmPatchTaskDetailPanelInPlace(panel, 'task-a', { customFieldValues: { stage: '' } });
     assert.equal(selectValue.innerHTML, '未设置');
+    h.mutate('local', { customFieldValues: { stage: 'new', notes: '' } });
+    const applyAll = () => h.context.__tmPatchTaskDetailPanelInPlace(panel, 'task-a', { customFieldValues: true });
+    assert.equal(applyAll(), true);
+    assert.equal(selectValue.innerHTML, 'new');
+    assert.equal(textarea.value, '', 'the cleared field is absent from the new values but is still mounted');
+    h.context.document.activeElement = textarea;
+    textarea.value = '保留草稿';
+    applyAll();
+    assert.equal(textarea.value, '保留草稿');
 });
 
 test('timeline custom field cells receive the same local patch as other views', () => {
@@ -755,4 +771,86 @@ test('timeline custom field cells receive the same local patch as other views', 
     const patch = { customFieldValues: { stage: 'new' } };
     assert.equal(context.controllers.timeline.patchTask('task-a', patch), true);
     assert.deepEqual(calls, [[row, task, patch]]);
+});
+
+function loadFieldDiff(c) {
+    vm.runInContext(read('09-task-field-schema.js'), c);
+    for (const name of [
+        '__tmTaskBlockScalarValue', '__tmTaskBlockStringValue', '__tmTaskBlockJsonValue',
+        '__tmNormalizeTaskBlockMarkdownWithoutMarker', '__tmBuildTaskBlockVisibleDomPatch', '__tmCanApplyTaskBlockDomPatch',
+    ]) vm.runInContext(extract(stores, name), c);
+    c.__tmGetTaskAttachmentPaths = task => task.attachments || [];
+}
+
+test('single-block refresh detects field changes and clears before choosing a DOM-only update', () => {
+    const { context: c } = createHarness();
+    loadFieldDiff(c);
+    c.state.viewMode = 'list';
+    c.__tmDoesPatchAffectCurrentGroupOrOrder = () => false;
+    const diff = c.__tmBuildTaskBlockVisibleDomPatch;
+    const canPatch = patch => c.__tmCanApplyTaskBlockDomPatch('task-a', patch);
+    const changes = {
+        priority: 'high', customStatus: 'doing', milestone: true, pinned: true, allDayBottom: true,
+        startDate: '2026-12-01', completionTime: '2026-12-15', customTime: '15:30', taskCompleteAt: '2026-12-15 15:30',
+        taskDateColor: '#112233', taskBackgroundColor: 'pink', dateMode: 'rollup', duration: '45m', durationSource: 'manual',
+        tomatoMinutes: 0, tomatoHours: 1, tomatoCount: 2, tomatoEstimateCount: 3, taskMarker: '/', remark: 'note',
+        attachments: ['file'], attachmentMeta: { file: { title: 'renamed' } }, customFieldValues: { stage: 'new' },
+    };
+    for (const [field, value] of Object.entries(changes)) {
+        const task = { [field]: value };
+        assert.deepEqual(clone(diff({}, task)), task, field);
+        assert.deepEqual(Object.keys(diff(task, {})), [field], 'clear ' + field);
+        assert.deepEqual(clone(diff(task, clone(task))), {}, 'same ' + field);
+    }
+    assert.deepEqual(clone(diff({ custom_priority: 'high' }, { priority: 'high' })), {});
+    assert.deepEqual(clone(diff({}, { pinned: false, milestone: false, allDayBottom: false })), {});
+    assert.equal(diff({}, { repeatState: { count: 1 } }), null);
+    assert.equal(canPatch({ customFieldValues: { stage: 'new' } }), false);
+    assert.equal(canPatch({ priority: 'high' }), true);
+    c.__tmDoesPatchAffectCurrentGroupOrOrder = () => true;
+    assert.equal(canPatch({ priority: 'high' }), false);
+});
+
+test('reading a different custom field cannot confirm a pending edit, even when the host returns no row for it', async () => {
+    const h = createHydrationHarness();
+    const c = h.context;
+    vm.runInContext(read('09-task-field-schema.js'), c);
+    c.__tmMergeLocalTaskPatchIntoTask = task => Object.assign(task, h.store.projectRead(task));
+    c.__tmAttachCustomFieldAttrsToTasks = async ([task]) => {
+        task.__customFieldRawValues = { ...task.__customFieldRawValues, notes: '已确认' };
+        task.__tmLoadedCustomFieldIds = ['notes'];
+        return { queryComplete: true };
+    };
+    h.mutate('optimistic', { customFieldValues: { stage: 'new' } });
+    await c.__tmHydrateMissingRuntimeCustomFields(['notes']);
+    assert.deepEqual(clone(h.store.getProjected('task-a').customFieldValues), { stage: 'new', notes: '已确认' });
+    assert.deepEqual(clone(h.store.getConfirmed('task-a').customFieldValues), { notes: '已确认' });
+    h.mutate('rollback', {}, { inversePatch: { customFieldValues: { stage: '' } } });
+    assert.deepEqual(clone(h.store.getProjected('task-a').customFieldValues), { notes: '已确认' });
+});
+
+test('field remapping during a freshness probe invalidates verification without publishing old values', async () => {
+    const { context: c } = createHydrationHarness();
+    vm.runInContext(extract(foundation, '__tmVerifyCachedTaskScope'), c);
+    c.__tmProbeCurrentGroupTaskFreshness = async () => {
+        c.SettingsStore.data.taskMetaAttrKeys = { priority: 'custom-new-importance' };
+        return { status: 'unchanged' };
+    };
+    assert.equal((await c.__tmVerifyCachedTaskScope()).complete, false);
+    assert.equal((await c.__tmVerifyCachedTaskScope()).complete, true);
+});
+
+test('deferred list fields are chosen after bulk fields determine the visible order', async () => {
+    const { context: c, tasks, database } = createAggregateHarness();
+    try {
+        vm.runInContext(extract(foundation, '__tmVerifyCachedTaskScope'), c);
+        c.__tmBuildRuntimeCustomFieldLoadPlan = () => ({ bulkFieldIds: ['stage'], deferredListFieldIds: ['notes'] });
+        c.__tmProbeCurrentGroupTaskFreshness = async () => ({ status: 'unchanged' });
+        c.__tmRecomputeTaskProjection = () => { c.state.filteredTasks = [tasks[1]]; };
+        c.__tmCollectVisibleListTasks = () => c.state.filteredTasks.slice(0, 1);
+        const verified = await c.__tmVerifyCachedTaskScope();
+        assert.equal(verified.complete, true);
+        assert.equal(tasks[0].customFieldValues.notes, undefined);
+        assert.equal(tasks[1].customFieldValues.notes, '任务备注 1');
+    } finally { database.close(); }
 });

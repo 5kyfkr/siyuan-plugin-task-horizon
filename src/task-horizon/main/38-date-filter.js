@@ -426,9 +426,13 @@
             trigger.hidden = !supported() || mode !== 'rail';
             if (mode !== 'rail') { closePopup();if (panel.parentElement !== dock) dock.append(panel); }
             else if (popup.hidden && panel.parentElement !== popup) popup.append(panel);
-            const theme = getComputedStyle(host);
-            ['--tm-bg-color', '--tm-header-bg', '--tm-text-color', '--tm-secondary-text', '--tm-border-color', '--tm-primary-color', '--tm-hover-bg'].forEach(name => popup.style.setProperty(name, theme.getPropertyValue(name)));
-            popup.style.zIndex = String(Math.max(100, Number(getComputedStyle(host).zIndex) || 0) + 20);
+            // Only the rail popup lives outside the themed host. In particular,
+            // don't force a style flush for the hidden mobile drawer on every render.
+            if (mode === 'rail') {
+                const theme = getComputedStyle(host);
+                ['--tm-bg-color', '--tm-header-bg', '--tm-text-color', '--tm-secondary-text', '--tm-border-color', '--tm-primary-color', '--tm-hover-bg'].forEach(name => popup.style.setProperty(name, theme.getPropertyValue(name)));
+                popup.style.zIndex = String(Math.max(100, Number(theme.zIndex) || 0) + 20);
+            }
             refresh();
         }
 

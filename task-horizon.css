@@ -11971,6 +11971,13 @@ select.tm-btn-secondary {
     box-shadow: none;
 }
 
+/* Fullscreen mobile defers the measured lane canvas until after first paint. */
+.tm-modal--mobile .tm-body--kanban[data-kanban-appearance="lanes"] .tm-kanban:not(:has(> .tm-kanban-lane-background)) > .tm-kanban-col {
+    background-image: linear-gradient(to bottom,
+        color-mix(in srgb, var(--tm-kanban-lane-color, var(--tm-primary-color)) var(--tm-kanban-lane-strength, 15%), transparent),
+        transparent);
+}
+
 .tm-body--kanban[data-kanban-appearance="lanes"] .tm-kanban-col:hover {
     box-shadow: none;
 }
@@ -13071,6 +13078,23 @@ select.tm-btn-secondary {
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-node.tm-kanban-card {
     content-visibility: visible;
     contain-intrinsic-size: auto;
+}
+
+/* Only defer plain, absolutely positioned leaves on the live canvas.
+   Parents, link endpoints and the id-less PNG clone need exact geometry.
+   Leave room for connection handles outside the border. */
+@supports (content-visibility: auto) and (overflow-clip-margin: 20px) {
+    #tmWhiteboardWorld .tm-whiteboard-doc-body:not(:has(.tm-whiteboard-node--has-links)) .tm-whiteboard-node--root:not(.tm-whiteboard-node--parent, .tm-whiteboard-node--has-links, .tm-whiteboard-card--selected, .tm-whiteboard-node--link-hover, .tm-kanban-card--has-remark, .tm-kanban-card--childroot, :hover, :focus-within) {
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto 39px;
+        overflow-clip-margin: 20px;
+    }
+
+    .tm-whiteboard-stream-task {
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto 32px;
+        overflow-clip-margin: 20px;
+    }
 }
 
 .tm-whiteboard.tm-kanban--clean :where(.tm-whiteboard-card.tm-kanban-card) {

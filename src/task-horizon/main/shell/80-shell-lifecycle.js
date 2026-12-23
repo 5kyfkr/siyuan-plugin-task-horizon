@@ -131,9 +131,19 @@ if (shouldMarkDirty) {
             } catch (e) {}
             try {
                 const runtimeMobile = __tmIsRuntimeMobileClient();
-                const initWarmDelayMs = runtimeMobile ? 2200 : 1800;
-                globalThis.__tmTaskSnapshotService?.warm?.(initWarmDelayMs);
-                __tmScheduleWarmTaskIndexStore(runtimeMobile ? 2400 : 1200);
+                if (runtimeMobile && globalThis.__taskHorizonMobileColdStartPending === true) {
+                    // requestIdleCallback's timeout isn't a delay. Give immediate opens priority.
+                    if (['kanban', 'comboBoard'].includes(__tmGetConfiguredDefaultViewMode(true))) {
+                        const timer = setTimeout(() => {
+                            __tmIdleTaskTimeoutHandles.delete(timer);
+                            if (!state.__tmOpenManagerInFlight && !state.modal?.isConnected) globalThis.__tmTaskSnapshotService?.warm?.();
+                        }, 2200);
+                        __tmIdleTaskTimeoutHandles.add(timer);
+                    }
+                } else {
+                    globalThis.__tmTaskSnapshotService?.warm?.(runtimeMobile ? 2200 : 1800);
+                    __tmScheduleWarmTaskIndexStore(runtimeMobile ? 2400 : 1200);
+                }
                 __tmScheduleWarmDocScopeCache(runtimeMobile ? 2600 : 1600);
             } catch (e) {}
             try { __tmScheduleIdleTask(() => WhiteboardStore.load(), 200); } catch (e) {}
@@ -142,48 +152,12 @@ if (shouldMarkDirty) {
             state.selectedDocIds = SettingsStore.data.selectedDocIds;
             state.queryLimit = __TM_TASK_INDEX_QUERY_LIMIT;
             state.recursiveDocLimit = SettingsStore.data.recursiveDocLimit;
-            const gm0 = String(SettingsStore.data.groupMode || '').trim();
-            const validModes = new Set(['none', 'doc', 'time', 'quadrant', 'task']);
-            if (!validModes.has(gm0)) {
-                // groupMode 无效时，使用已加载的标志位
-                state.groupByDocName = SettingsStore.data.groupByDocName;
-                state.groupByTaskName = SettingsStore.data.groupByTaskName;
-                state.groupByTime = SettingsStore.data.groupByTime;
-                state.quadrantEnabled = SettingsStore.data.quadrantConfig?.enabled || false;
-            }
-            // 根据 groupMode 设置标志位，但 groupByTaskName 只在 groupMode === 'task' 时才设置为 true
-            if (gm0 === 'doc') {
-                state.groupByDocName = true;
-                state.groupByTime = false;
-                state.quadrantEnabled = false;
-            } else if (gm0 === 'time') {
-                state.groupByDocName = false;
-                state.groupByTime = true;
-                state.quadrantEnabled = false;
-            } else if (gm0 === 'task') {
-                state.groupByDocName = false;
-                state.groupByTaskName = true;
-                state.groupByTime = false;
-                state.quadrantEnabled = false;
-            } else if (gm0 === 'quadrant') {
-                state.groupByDocName = false;
-                state.groupByTime = false;
-                state.quadrantEnabled = true;
-            } else {
-                // 当 groupMode 为 'none' 时（用户选择了"不分组"），将 state.groupByTaskName 设置为 false
-                // 这样可以正确显示"不分组"选项为选中状态
-                // 注意：这里不检查 SettingsStore.data.groupByTaskName，因为它只控制开关显示，不影响当前分组模式
-                state.groupByDocName = false;
-                state.groupByTaskName = false;
-                state.groupByTime = false;
-                state.quadrantEnabled = false;
-            }
+            __tmApplyGroupModeToRuntime(__tmGetEffectiveGroupModeValue());
             state.collapsedTaskIds = new Set(SettingsStore.data.collapsedTaskIds || []);
             state.collapsedGroups = new Set(SettingsStore.data.collapsedGroups || []);
             state.expandedCompletedGroups = new Set(SettingsStore.data.expandedCompletedGroups || []);
             state.__tmKanbanCollapsedColumnKeys = new Set(SettingsStore.data.kanbanCollapsedColumnKeys || []);
             const shortcutContext = typeof __tmShortcuts !== 'undefined' ? __tmShortcuts.context() : null;
-            if (shortcutContext) __tmApplyGroupModeToRuntime(shortcutContext.groupMode);
             state.currentRule = shortcutContext ? shortcutContext.ruleId || null : SettingsStore.data.currentRule;
             state.columnWidths = SettingsStore.data.columnWidths;
             state.docTabsHidden = !!Storage.get('tm_doc_tabs_hidden', false);
@@ -613,6 +587,11 @@ if (shouldMarkDirty) {
             openGate.active = false;
             try { resolveOpenGate?.(value); } catch (e) {}
             if (state.__tmOpenManagerInFlight === openGate) state.__tmOpenManagerInFlight = null;
+            // No configuration, failed read or empty load: don't leave a temporary
+            // shell in place. A dismissed or superseded manager must stay gone.
+            if (state.openToken === token && state.modal?.isConnected && state.modal.querySelector('[data-tm-opening-kanban]')) {
+                try { render(); } catch (e) {}
+            }
         };
         const awaitInitialLoad = openOptions.awaitInitialLoad === true;
         const mobileStartupOpen = openOptions.source === 'mobile-startup-auto-open';
@@ -622,6 +601,7 @@ if (shouldMarkDirty) {
         })();
         __tmMarkContextInteractionQuiet('open-manager', 2200);
         const runtimeMobile = globalThis.__tmRuntimeHost?.getInfo?.()?.runtimeMobileClient ?? __tmIsRuntimeMobileClient();
+        const openSync = __tmCaptureLoadSync();
         const hardenMobileStartupLoad = mobileStartupOpen
             || (runtimeMobile && globalThis.__taskHorizonMobileColdStartPending === true);
         const markMobileStartupLoadSettled = () => {
@@ -653,10 +633,28 @@ if (shouldMarkDirty) {
                 setTimeout(() => { try { __tmPatchTaskHorizonTabIcon(); } catch (e) {} }, 900);
             } catch (e) {}
         }
-        await __tmEnsureSettingsLoaded();
-        const restoredShortcut = typeof __tmShortcuts !== 'undefined'
-            ? await __tmShortcuts.restoreSession({ isCurrent: () => token === (Number(state.openToken) || 0) })
-            : false;
+        const currentOpen = () => state.openToken === token && openGate.active;
+        let restoredShortcut = false;
+        try {
+            try {
+                await __tmReadViewSettings();
+            } catch (error) {
+                if (!openSync.overlapped()) throw error;
+                if (!await __tmWaitForLoadSync(currentOpen)) {
+                    settleOpenGate(false);
+                    return false;
+                }
+                await __tmReadViewSettings();
+            }
+            if (!currentOpen()) return false;
+            if (typeof __tmShortcuts !== 'undefined') restoredShortcut = await __tmShortcuts.restoreSession({ isCurrent: currentOpen });
+        } catch (error) {
+            settleOpenGate(false);
+            throw error;
+        } finally {
+            if (!currentOpen()) settleOpenGate(false);
+        }
+        if (!currentOpen()) return false;
         const existingModalBeforeOpen = state.modal instanceof HTMLElement ? state.modal : null;
         let forceRenderForHostHandoff = false;
         try {
@@ -719,15 +717,21 @@ if (shouldMarkDirty) {
                     const appliedProfile = await __tmApplyCurrentContextViewProfile({
                         applyDefaultViewMode: !forceRenderForHostHandoff,
                     });
-                    profileRequiresTaskReload = appliedProfile?.customFieldReloadNeeded === true;
+                    profileRequiresTaskReload = appliedProfile?.customFieldReloadNeeded === true || appliedProfile?.headingContextReloadNeeded === true;
                 } catch (e) { profileRequiresTaskReload = true; }
                 __tmApplyCompletedVisibilityToRuntime();
                 try {
                     // Closing removes the mobile shell but retains task data.
                     // Apply the restored context before its first visible render.
-                    if (runtimeMobile && !__tmIsDockHost() && !existingModalBeforeOpen && !profileRequiresTaskReload) {
+                    // Filtering an empty tree would discard the selected document before the read.
+                    if (runtimeMobile && !__tmIsDockHost() && !existingModalBeforeOpen && !profileRequiresTaskReload
+                        && __tmHasTaskDataReadyForUi()) {
                         __tmRecomputeTaskProjection({ reason: 'fullscreen-close-reuse' });
                         fullscreenCloseProjectionReady = true;
+                    }
+                    if (runtimeMobile && !__tmIsDockHost() && ['kanban', 'comboBoard'].includes(__tmGetExpectedManagerRenderMode())
+                        && !__tmHasTaskDataReadyForUi()) {
+                        globalThis.__tmTaskSnapshotService?.warm?.(0);
                     }
                     render();
                 } catch (e) {
@@ -774,9 +778,12 @@ if (shouldMarkDirty) {
         const showMobileKanbanSkeleton = runtimeMobile && shouldShowInlineLoading
             && !hasDataReadyForSoftReuse0
             && !state.homepageOpen && !state.attachmentLibraryOpen
-            && String(state.viewMode || '').trim() === 'kanban';
+            && ['kanban', 'comboBoard'].includes(String(state.viewMode || '').trim());
         if (showMobileKanbanSkeleton) {
-            __tmSetInlineLoading(true, { token, styleKind: 'skeleton', delayMs: 140 });
+            // The opening shell is intentionally empty. Reveal its skeleton on
+            // the first mount instead of waiting 140 ms (during which a white
+            // page would flash before the loader adds the overlay).
+            __tmSetInlineLoading(true, { token, styleKind: 'skeleton', delayMs: 0 });
         }
 
         if (hardenMobileStartupLoad) {
@@ -862,9 +869,11 @@ if (shouldMarkDirty) {
             }
         })();
         const hasPendingHiddenCustomFieldFreshOpen = Number(state.__tmPendingCustomFieldFreshOpenAt || 0) > 0;
-        const shouldForceFreshOpenLoad = quickbarDirty || hasPendingAutoRefreshDirty || hasPendingHiddenCustomFieldFreshOpen;
+        const hadBoardPreview = !!state.__tmBoardSnapshotPreview;
+        const shouldForceFreshOpenLoad = quickbarDirty || hasPendingAutoRefreshDirty || hasPendingHiddenCustomFieldFreshOpen || hadBoardPreview;
         const hasPendingLocalTaskWrites = hasPendingLocalTaskWritesForOpen();
         const canSkipRenderOnReuse = reusedExistingModal
+            && !hadBoardPreview
             && hasDataReadyForSoftReuse
             && !quickbarDirty
             && !hasPendingLocalTaskWrites
@@ -884,8 +893,13 @@ if (shouldMarkDirty) {
         }
         const runtimeMobileFastPath = globalThis.__tmRuntimeHost?.getInfo?.()?.runtimeMobileClient ?? __tmIsRuntimeMobileClient();
         const warmDelayMs = runtimeMobileFastPath ? 1500 : 240;
-        try { globalThis.__tmTaskSnapshotService?.warm?.(warmDelayMs); } catch (e) {}
-        try { __tmScheduleWarmTaskIndexStore(warmDelayMs); } catch (e) {}
+        // Idle timeouts are deadlines, not delays: callbacks can run during
+        // the first SQL await. Cold opens request only the files they need.
+        const warmTaskStores = () => {
+            try { globalThis.__tmTaskSnapshotService?.warm?.(warmDelayMs); } catch (e) {}
+            try { __tmScheduleWarmTaskIndexStore(warmDelayMs); } catch (e) {}
+        };
+        if (!hardenMobileStartupLoad) warmTaskStores();
         if (canSkipRenderOnReuse) {
             try { __tmScheduleReminderTaskNameMarksRefresh(state.modal, true); } catch (e) {}
             try {
@@ -958,16 +972,25 @@ if (shouldMarkDirty) {
             try { await new Promise(resolve => setTimeout(resolve, 200)); } catch (e) {}
             try { window.__tmCalendarAllTasksCache = null; } catch (e) {}
         }
-        const forceFreshOpenLoad = hardenMobileStartupLoad || shouldForceFreshOpenLoad;
+        // A manual first open can happen after SiYuan is ready. It still has no
+        // confirmed projection, even if a background warmup loaded both files.
         const retryInitialDocScope = hardenMobileStartupLoad || !hasDataReadyForSoftReuse;
+        const coldOpen = hardenMobileStartupLoad || (runtimeMobile && !hasDataReadyForSoftReuse
+            && state.activeDocId === 'all' && __tmSupportsDocSessionRead(state.viewMode));
+        const forceFreshOpenLoad = coldOpen || shouldForceFreshOpenLoad;
+        const verifyColdIndex = coldOpen && runtimeMobile && !shouldForceFreshOpenLoad
+            && !hasPendingLocalTaskWrites && !openSync.overlapped();
         const initialLoadPromise = loadSelectedDocuments({
             skipRender: canSkipRenderOnReuse,
+            boardSnapshotFirstPaint: runtimeMobile && !shouldForceFreshOpenLoad && !hasPendingLocalTaskWrites,
             preferFastFirstPaint: !canSkipRenderOnReuse && !forceFreshOpenLoad,
-            forceFreshTasks: forceFreshOpenLoad,
+            verifyColdIndex,
+            forceFreshTasks: forceFreshOpenLoad && !verifyColdIndex,
             skipSnapshotFirstPaint: forceFreshOpenLoad,
             snapshotFirstPaintCachedOnly: false,
             taskIndexFirstPaintCachedOnly: false,
-            skipTaskIndexFirstPaint: forceFreshOpenLoad,
+            skipTaskIndexFirstPaint: forceFreshOpenLoad && !verifyColdIndex,
+            skipTaskIndexWarmup: hardenMobileStartupLoad,
             skipSessionRestoreFirstPaint: forceFreshOpenLoad,
             skipDocSessionRestoreFirstPaint: forceFreshOpenLoad,
             allowPartialTaskIndexFirstPaint: false,
@@ -987,6 +1010,9 @@ if (shouldMarkDirty) {
                 return false;
             }
             markMobileStartupLoadSettled();
+            if (hardenMobileStartupLoad && state.openToken === token && !state.__tmBoardSnapshotPreview) {
+                __tmScheduleAfterNextPaint(warmTaskStores);
+            }
             if (forceFreshOpenLoad) {
                 try { state.__tmPendingCustomFieldFreshOpenAt = 0; } catch (e) {}
                 try { state.__tmPendingCustomFieldFreshTaskId = ''; } catch (e) {}

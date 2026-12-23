@@ -22,7 +22,7 @@ const production = [
     ...[
         '__tmNormalizeCustomFieldId', '__tmParseCustomFieldColumnKey', '__tmGetTaskSearchFieldOptions', '__tmGetTaskSearchFields',
         '__tmNormalizeCustomFieldIdList', '__tmNormalizeCustomFieldValue', '__tmGetTaskCustomFieldValue',
-        '__tmGetTaskCustomFieldRawValues', '__tmNormalizeTaskCustomFieldValues', '__tmHydrateMissingRuntimeCustomFields',
+        '__tmGetTaskCustomFieldRawValues', '__tmNormalizeTaskCustomFieldValues', '__tmHasLoadedCustomFields', '__tmHydrateMissingRuntimeCustomFields',
         '__tmStableSettingsJsonValue', '__tmRememberSmallCache',
     ].map((name) => extract(stores, name)),
     ...[

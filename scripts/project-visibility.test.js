@@ -116,11 +116,12 @@ async function main() {
     h.context.docIdSet = new Set(['open']);
     h.context.showDoneTasks = true;
     h.context.byDoc = new Map();
-    vm.runInContext(boundary(whiteboard, '            const pushDocTask =', '            filtered.forEach(')
+    vm.runInContext(boundary(whiteboard, '    function __tmIndexWhiteboardDocTask(', '    function __tmBuildRenderSceneWhiteboardBodyHtml(')
+        + boundary(whiteboard, '            const pushDocTask =', '            filtered.forEach(')
         + '\nglobalThis.testPushDocTask = pushDocTask;', h.context);
     h.context.testPushDocTask(tasks[1]);
     h.context.testPushDocTask(tasks[3]);
-    assert.deepEqual(Array.from(h.context.byDoc.get('open'), (task) => task.id), ['d']);
+    assert.deepEqual(Array.from(h.context.byDoc.get('open').values(), (task) => task.id), ['d']);
     h.context.placedMap = { b: true, d: true, ghost: true };
     h.context.posMap = { b: { docId: 'open' }, d: { docId: 'open' }, ghost: { docId: 'open' } };
     h.context.snapMap = { ghost: { docId: 'open', h2Id: 'h1', content: 'Hidden snapshot', done: false } };
@@ -128,9 +129,9 @@ async function main() {
     h.context.docId = 'open';
     h.context.seenDocTask = new Set();
     h.context.docTasks = [];
+    h.context.placedByDoc = new Map([['open', ['b', 'd', 'ghost']]]);
     const placedBefore = JSON.stringify(h.context.placedMap);
-    const canvas = whiteboard.slice(whiteboard.indexOf('            const docsHtml = renderDocIds.map'));
-    vm.runInContext(boundary(canvas, '                Object.keys(placedMap).forEach((taskId)', '                const taskById ='), h.context);
+    vm.runInContext(boundary(whiteboard, '                (placedByDoc.get(docId) || []).forEach((taskId) => {', '                const taskById ='), h.context);
     assert.deepEqual(Array.from(h.context.docTasks, (task) => task.id), ['d']);
     assert.equal(JSON.stringify(h.context.placedMap), placedBefore, 'hidden placements must remain recoverable');
     assert.equal(h.context.snapMap.ghost.done, false);

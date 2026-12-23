@@ -21,7 +21,7 @@ const segment = (source, start, end) => {
 };
 
 const fullRenderTransfer = segment(viewSwitchRuntime, 'function __tmPrepareCalendarSideDockFullRenderTransfer', 'function __tmSyncPersistentSideDocksAfterViewSwitch');
-const renderBody = segment(renderRuntime, 'function render()', '\n    function __tmGetKanbanBodyForDomSync');
+const renderBody = segment(renderRuntime, 'function render(', '\n    function __tmGetKanbanBodyForDomSync');
 const switchGroup = segment(dialogRuntime, 'window.tmSwitchDocGroup = async function', 'window.tmDocTabDragOver');
 const groupVerify = segment(dialogRuntime, 'function __tmScheduleDocGroupSwitchVerifyAfterFirstPaint', 'function __tmScheduleListAutoLoadMoreHydration');
 const loadSelected = loaderRuntime.slice(loaderRuntime.indexOf('async function loadSelectedDocuments'));
@@ -39,15 +39,15 @@ assert.match(renderBody, /if \(reusedCalendarSideDock\) \{[\s\S]*?__tmSyncPersis
 
 assert.match(switchGroup, /__tmRenderPreservingCalendarSideDock\(\)[\s\S]*?snapshotRendered = true/, 'snapshot-backed group switching must preserve the existing calendar dock');
 assert.match(groupVerify, /__tmRerenderCurrentViewInPlace\(modal\)\) __tmRenderPreservingCalendarSideDock\(\)/, 'deferred group freshness fallback must also preserve the calendar dock');
-assert.match(loaderRuntime, /const isSwitchDocGroupLoad =[\s\S]*?'legacy-switch-doc-group'[\s\S]*?const renderLoadedState = \(\) => \{[\s\S]*?__tmRenderPreservingCalendarSideDock\(\)/, 'all current and legacy group loader sources must use the preserving render wrapper');
-const renderWrapper = segment(loadSelected, 'const renderLoadedState = () => {', 'const isSnapshotCacheVerifyLoad');
+assert.match(loaderRuntime, /const isSwitchDocGroupLoad =[\s\S]*?'legacy-switch-doc-group'[\s\S]*?const commitLoadedState = \(\) => \{[\s\S]*?if \(isSwitchDocGroupLoad\) \{\s*__tmRenderPreservingCalendarSideDock\(\)/, 'all current and legacy group loader sources must use the preserving render wrapper');
+const renderWrapper = segment(loadSelected, 'const commitLoadedState = ', 'const isSnapshotCacheVerifyLoad');
 const boardFinalize = loadSelected.slice(loadSelected.lastIndexOf('        } finally {'));
-assert.equal((renderWrapper.match(/\brender\(\)/g) || []).length, 1, 'the source-aware render wrapper must own the normal full render');
+assert.equal((renderWrapper.match(/\brender\(/g) || []).length, 1, 'the source-aware render wrapper must own the normal full render');
 assert.match(loadSelected, /const ownsBoardShell = \(\) => customBoardLoad && state\.__tmCustomBoardLoading === true[\s\S]*?=== token && isTokenCurrent\(\)/, 'only the active foreground board load may finish its shell');
 assert.match(renderWrapper, /finishBoardProjection\(\)[\s\S]*?!forceShellRender && !isSwitchDocGroupLoad[\s\S]*?__tmRerenderCurrentViewInPlace/, 'a board patch cannot bypass a group shell and calendar dock transfer');
 assert.match(boardFinalize, /if \(ownsBoardShell\(\)\)/, 'only the current load may clear its unfinished shell');
 assert.doesNotMatch(boardFinalize, /requestAnimationFrame|__tmBuildCustomBoardProjection/, 'a completed board must not be rebuilt or painted a second time');
-assert.doesNotMatch(loadSelected.replace(renderWrapper, '').replace(boardFinalize, ''), /\brender\(\)/, 'other document loading paths must use the source-aware render wrapper');
+assert.doesNotMatch(loadSelected.replace(renderWrapper, '').replace(boardFinalize, ''), /\brender\(/, 'other document loading paths must use the source-aware render wrapper');
 assert.match(legacySwitch, /source: 'legacy-switch-doc-group'[\s\S]*?await savePromise;[\s\S]*?__tmRenderPreservingCalendarSideDock\(\)/, 'legacy group switching must preserve the calendar dock on its final render');
 
 console.log('doc group calendar sidebar refresh isolation contract tests passed');

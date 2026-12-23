@@ -37,6 +37,33 @@ const context = vm.createContext({ Map, Set, Date, Promise,
     __tmResetRecurringNativeDoneIfDue: async () => false,
 });
 vm.runInContext(source.slice(start, end) + '\nthis.reconcile = __tmReconcileRecurringTasksOnLoad;', context);
+async function testViewSwitch(during) {
+    const steps = [];
+    let current = true, started, release;
+    const paused = new Promise(resolve => { started = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const step = async (id, stage) => {
+        steps.push(`${id}:${stage}`);
+        if (id === 'old' && stage === during) { started(); await gate; }
+    };
+    context.__tmResolveTaskForRepeat = async id => {
+        await step(id, 'read');
+        return { ...tasks.held, id, repeatState: { ...tasks.held.repeatState, pendingNativeDoneReset: true, lastRestoredCompletionId: 'undo' } };
+    };
+    context.__tmSynchronizeCompletionLinks = (task, receipt) => step(task.id, receipt.restoredCompletionId ? 'restore' : 'complete');
+    context.__tmResetRecurringNativeDoneIfDue = async task => { await step(task.id, 'reset'); return true; };
+    const first = context.reconcile(['old', 'stale', 'new'], { isCurrent: () => current });
+    await paused;
+    current = false;
+    const second = context.reconcile(['new'], { isCurrent: () => true });
+    release();
+    await Promise.all([first, second]);
+    const stages = ['read', 'restore', 'complete', 'reset'];
+    assert.deepEqual(steps, [
+        ...stages.slice(0, stages.indexOf(during) + 1).map(stage => `old:${stage}`),
+        ...stages.map(stage => `new:${stage}`),
+    ], `cancelling during ${during} must skip stale work, not strand the new view`);
+}
 async function run() {
     const first = context.reconcile(['a']);
     const second = context.reconcile(['b']);
@@ -66,6 +93,7 @@ async function run() {
     assert.equal(tasks.held.repeatHistory[0].id, 'held-done');
     assert.deepEqual(advanced, [], 'a due reset must not replay the completed occurrence');
     assert.equal(await context.reconcile(['held']), 0, 'loading again must not repeat the reset');
+    for (const stage of ['read', 'restore', 'complete', 'reset']) await testViewSwitch(stage);
     console.log('recurrence reconciliation merges scopes without advancing unfinished tasks');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

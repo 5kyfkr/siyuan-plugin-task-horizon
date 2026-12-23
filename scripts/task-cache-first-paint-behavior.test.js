@@ -77,6 +77,7 @@ async function run() {
     const foundation = fs.readFileSync(path.join(main, '30-dialogs-and-ui-foundation.js'), 'utf8');
     const begin = foundation.indexOf('    async function __tmProbeCurrentGroupTaskFreshness(');
     vm.runInContext(foundation.slice(begin, foundation.indexOf('\n    }', begin) + 6)
+        + '\n' + ['__tmTaskIndexReadBusy', '__tmCheckTaskIndexRevisions', '__tmStageTaskIndexRepairs'].map(extract).join('\n')
         + '\n' + extract('__tmRecheckNewerTaskIndexDocs') + '\n' + extract('__tmRestoreTaskIndexIntoState'), indexContext);
     const listed = '20261111110000', newer = '20261111120000';
     const group = Array.from({ length: 287 }, (_, i) => docId(i + 1));
@@ -223,11 +224,11 @@ async function run() {
     refreshContext.__tmTaskSnapshotStoreCache = null;
     vm.runInContext(extract('__tmWarmTaskSnapshotStore') + '\n' + extract('__tmScheduleWarmTaskSnapshotStore'), refreshContext);
     const loader = fs.readFileSync(path.join(main, 'task-runtime/53c-document-loader-runtime.js'), 'utf8');
-    const warmStart = loader.indexOf("        if (sourceLabel === 'openManager' && preferFastFirstPaint");
-    assert.ok(warmStart > 0 && warmStart < loader.indexOf('        const resolveScopeOptions ='));
-    const warm = loader.slice(warmStart, loader.indexOf('        const resolveScopeOptions =', warmStart));
+    const warmStart = loader.indexOf("        if (boardSnapshotFirstPaint || (sourceLabel === 'openManager' && preferFastFirstPaint");
+    assert.ok(warmStart > 0 && warmStart < loader.indexOf('        const strictPreviewRefresh ='));
+    const warm = loader.slice(warmStart, loader.indexOf('        const strictPreviewRefresh =', warmStart));
     Object.assign(refreshContext, {
-        sourceLabel: 'openManager', preferFastFirstPaint: true, skipSnapshotFirstPaint: false, skipRender: false,
+        sourceLabel: 'openManager', boardSnapshotFirstPaint: false, preferFastFirstPaint: true, skipSnapshotFirstPaint: false, skipRender: false,
         forceFullLoadBudget: false, forceFreshTasks: false, state: {},
         __tmGroupSessionTaskCache: new Map(), __tmDocSessionTaskCache: new Map(),
         __tmTaskSnapshotService: { warm: refreshContext.__tmScheduleWarmTaskSnapshotStore },
@@ -269,7 +270,69 @@ async function run() {
     assert.equal((await refreshContext.refresh()).initialized, true, 'the next read can recover after failure or invalidation');
     assert.equal(refreshContext.__tmTaskSnapshotStoreCache.updatedAt, 5);
 
+    await checkIdleSnapshotSync(refreshContext);
     console.log('cache first-paint behavior tests passed');
+}
+
+async function checkIdleSnapshotSync(ctx) {
+    const idle = [], reads = [];
+    const serviceFunction = name => {
+        const start = api.indexOf('    function ' + name + '(');
+        assert.ok(start > 0);
+        return api.slice(start, api.indexOf('\n    }', start) + 6);
+    };
+    Object.assign(ctx, {
+        AbortController, HTMLElement: class {}, setTimeout, clearTimeout, __tmRuntimeCleanupRequested: false,
+        __tmTaskSnapshotStoreCache: null, __tmScheduleIdleTask: task => idle.push(task),
+        TASK_INDEX_FILE_PATH: 'index.json', DOC_SCOPE_CACHE_FILE_PATH: 'scope.json',
+        __TM_TASK_SNAPSHOT_MAX_BYTES: 10000, __TM_TASK_INDEX_MAX_BYTES: 10000, __TM_DOC_SCOPE_CACHE_MAX_BYTES: 10000,
+        fetch: async (_, { signal }) => {
+            reads.push(signal);
+            return { ok: true, status: 200, text: async () => '{"updatedAt":123}' };
+        },
+    });
+    vm.runInContext([extract('__tmSnapshotWarmSyncing'), extract('__tmReadDerivedCacheFile'), extract('__tmReadJsonFile'),
+        serviceFunction('__tmNormalizeSiyuanSyncStatus'), serviceFunction('__tmApplySiyuanSyncStatus')].join('\n'), ctx);
+    const sync = status => ctx.__tmApplySiyuanSyncStatus({ status });
+    ctx.__tmScheduleWarmTaskSnapshotStore();
+    sync('syncing');
+    await idle.shift()();
+    assert.equal(reads.length, 0, 'sync started after idle scheduling');
+    sync('synced');
+    const first = idle.shift()();
+    sync('syncing');
+    await first;
+    assert.equal(reads.length, 0, 'sync can also start while waiting for the snapshot lock');
+    sync('failed');
+    await idle.shift()();
+    assert.equal(reads.length, 1, 'a terminal sync event resumes one deferred warm-up');
+    assert.equal(ctx.__tmTaskSnapshotStoreCache.updatedAt, 123);
+    assert.equal(Object.hasOwn(ctx.__tmTaskSnapshotStoreCache, 'timing'), false);
+
+    ctx.__tmTaskSnapshotStoreCache = null;
+    ctx.document = { querySelector: () => ({}) };
+    await ctx.__tmWarmTaskSnapshotStore(true);
+    assert.equal(reads.length, 1, 'detect a sync that began before plugin registration');
+    ctx.document = null;
+    sync('synced');
+    const fetch = ctx.fetch;
+    let started;
+    const waiting = new Promise(resolve => { started = resolve; });
+    ctx.fetch = (_, { signal }) => new Promise((resolve, reject) => {
+        started(signal);
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+    const pending = idle.shift()();
+    const signal = await waiting;
+    const foreground = ctx.__tmLoadTaskSnapshotStore();
+    ctx.fetch = fetch;
+    sync('syncing');
+    assert.equal(signal.aborted, true, 'an in-flight idle read must release the request');
+    await pending;
+    assert.equal((await foreground).updatedAt, 123, 'foreground lookup retries an interrupted shared read');
+    sync('synced');
+    assert.equal(idle.length, 0, 'do not schedule another read after a foreground hit');
+    assert.equal(reads.length, 2);
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1; });

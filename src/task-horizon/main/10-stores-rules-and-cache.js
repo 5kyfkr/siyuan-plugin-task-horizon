@@ -104,6 +104,10 @@
     const __TM_TASK_SNAPSHOT_MAX_ENTRIES = 20;
     const __TM_TASK_SNAPSHOT_MAX_BYTES = 20 * 1024 * 1024;
     const __TM_TASK_SNAPSHOT_MAX_SINGLE_BYTES = 20 * 1024 * 1024;
+    // Brief detached handoffs only. A single large scope is always allowed;
+    // additional captures share a small memory budget on mobile.
+    const __TM_TASK_SNAPSHOT_CAPTURE_MAX_DOCS = 512;
+    const __TM_TASK_SNAPSHOT_CAPTURE_MAX_TASKS = 12000;
     // The calendar task index now stores repeat history so recurring task
     // instances can be projected during the first calendar paint.
     const __TM_TASK_INDEX_VERSION = 8;
@@ -111,6 +115,8 @@
     const __TM_TASK_INDEX_MAX_DOCS = 1200;
     const __TM_TASK_INDEX_MAX_SINGLE_DOC_BYTES = 10 * 1024 * 1024;
     const __TM_TASK_INDEX_QUERY_LIMIT = 20000;
+    const __TM_TASK_INDEX_REPAIR_BATCH_SIZE = 12;
+    const __TM_TASK_INDEX_MAX_REPAIR_BATCHES = 10;
     // v2 discards complete scopes that could have been truncated by SiYuan's
     // implicit 64-row SQL page when LIMIT was omitted.
     const __TM_DOC_SCOPE_CACHE_VERSION = 2;
@@ -293,6 +299,7 @@
         const rawList = aliases && typeof aliases === 'object' && !Array.isArray(aliases)
             ? aliases[def.field]
             : [];
+        if (!Array.isArray(rawList) || !rawList.length) return [];
         return __tmNormalizeTaskMetaAttrAliasSettings({ [def.field]: rawList })[def.field] || [];
     }
 
@@ -1351,8 +1358,9 @@
     async function __tmReadJsonFile(path, options = {}) {
         const targetPath = String(path || '').trim();
         if (!targetPath) return null;
-        const controller = Number(options.timeoutMs) > 0 && typeof AbortController === 'function' ? new AbortController() : null;
-        const timeout = controller ? setTimeout(() => controller.abort(), Number(options.timeoutMs)) : null;
+        const readMeta = options.readMeta || null;
+        const controller = options.controller || (Number(options.timeoutMs) > 0 && typeof AbortController === 'function' ? new AbortController() : null);
+        const timeout = controller && options.timeoutMs > 0 ? setTimeout(() => controller.abort(), Number(options.timeoutMs)) : null;
         try {
             const res = await fetch('/api/file/getFile', {
                 method: 'POST',
@@ -1362,7 +1370,14 @@
             });
             if (res.status === 404) return null;
             if (!res.ok) throw new Error(`Read failed: ${targetPath} (${res.status})`);
-            const text = await res.text();
+            let text;
+            if (readMeta && typeof res.arrayBuffer === 'function' && typeof TextDecoder === 'function') {
+                const bytes = await res.arrayBuffer();
+                readMeta.fileBytes = bytes.byteLength;
+                text = new TextDecoder().decode(bytes);
+            } else {
+                text = await res.text();
+            }
             if (res.status === 202) {
                 const json = JSON.parse(text);
                 if (json?.code === 404) return null;
@@ -1385,7 +1400,7 @@
         }
     }
 
-    async function __tmWriteJsonFile(path, data) {
+    async function __tmWriteJsonFile(path, data, { signal } = {}) {
         const targetPath = String(path || '').trim();
         if (!targetPath) return false;
         if (globalThis.__tmSuppressStorageWrites === true) return false;
@@ -1400,7 +1415,7 @@
             const jsonText = compactJson ? JSON.stringify(data) : JSON.stringify(data, null, 2);
             form.append('file', new Blob([jsonText], { type: 'application/json' }));
             globalThis.__tmHost?.appendStorageRequestApp?.(form);
-            const res = await fetch('/api/file/putFile', { method: 'POST', body: form });
+            const res = await fetch('/api/file/putFile', { method: 'POST', body: form, ...(signal ? { signal } : {}) });
             const responsePayload = await res.json();
             const ok = res.ok && responsePayload?.code === 0;
             if (ok && targetPath === TASK_SNAPSHOT_FILE_PATH) {
@@ -1427,15 +1442,17 @@
         return queued;
     }
 
-    async function __tmReadDerivedCacheFile(path) {
+    async function __tmReadDerivedCacheFile(path, { readMeta, idleController } = {}) {
         const limits = {
             [TASK_SNAPSHOT_FILE_PATH]: __TM_TASK_SNAPSHOT_MAX_BYTES,
             [TASK_INDEX_FILE_PATH]: __TM_TASK_INDEX_MAX_BYTES,
             [DOC_SCOPE_CACHE_FILE_PATH]: __TM_DOC_SCOPE_CACHE_MAX_BYTES,
         };
         try {
-            return await __tmReadJsonFile(path, { strict: true, timeoutMs: 15000 });
+            return await __tmReadJsonFile(path, { strict: true, timeoutMs: 15000, readMeta, controller: idleController });
         } catch (error) {
+            // A speculative warm-up must never repair or overwrite a file.
+            if (idleController) throw error;
             if (error?.code !== 'TM_INVALID_JSON_STORE' || !limits[path]
                 || typeof error.rawText !== 'string' || new Blob([error.rawText]).size > limits[path]) throw error;
             const backedUp = await __tmWriteJsonFile(`${path}.corrupt.json`, {
@@ -1455,10 +1472,10 @@
         }
     }
 
-    function __tmEstimateJsonByteSize(value) {
+    function __tmEstimateJsonByteSize(value, serialized) {
         let text = '';
         try {
-            text = JSON.stringify(value);
+            text = serialized ?? JSON.stringify(value);
         } catch (e) {
             return Number.POSITIVE_INFINITY;
         }
@@ -1770,7 +1787,7 @@
         const target = (task && typeof task === 'object') ? task : null;
         if (!target) return target;
         try {
-            const projected = globalThis.__tmTaskStore?.projectRead?.(target);
+            const projected = globalThis.__tmTaskStore?.projectRead?.(target, { reuseIfUnchanged: true });
             if (projected && projected !== target) Object.assign(target, projected);
         } catch (e) {}
         __tmApplyDoneOverrideToTaskIfPresent(target);
@@ -1853,8 +1870,15 @@
             const out = {};
             for (const key of Object.keys(value)) {
                 if (!key || (key.startsWith('__tm') && key !== '__tmLoadedCustomFieldIds')) continue;
-                const cloned = __tmCloneTaskSnapshotValue(value[key], depth + 1, refs);
-                if (cloned !== undefined) out[key] = cloned;
+                // Most task fields are primitives. Copy them without a recursive
+                // call, keeping the same depth limit and sanitizing everything else.
+                const field = value[key];
+                if (depth < 18 && (field === null || typeof field === 'string' || typeof field === 'number' || typeof field === 'boolean')) {
+                    out[key] = field;
+                } else {
+                    const cloned = __tmCloneTaskSnapshotValue(field, depth + 1, refs);
+                    if (cloned !== undefined) out[key] = cloned;
+                }
             }
             refs.delete(value);
             return out;
@@ -2050,6 +2074,10 @@
     function __tmHydrateTaskSnapshotTaskForRuntime(task) {
         const target = (task && typeof task === 'object') ? task : null;
         if (!target) return target;
+        // JSON stores an unresolved (NaN) heading order as null. Do not
+        // let numeric coercion turn that into a real sort/rank of zero.
+        if (target.h2Sort === null) target.h2Sort = Number.NaN;
+        if (target.h2Rank === null) target.h2Rank = Number.NaN;
         const isValidValue = (val) => val !== undefined && val !== null && val !== '' && val !== 'null';
         const syncVisibleDateAlias = (camel, snake) => {
             const value = isValidValue(target[camel]) ? target[camel] : target[snake];
@@ -2063,6 +2091,8 @@
         }
         if (!isValidValue(target.priority) && isValidValue(target.custom_priority)) target.priority = String(target.custom_priority || '').trim();
         if (!isValidValue(target.duration) && isValidValue(target.custom_duration)) target.duration = String(target.custom_duration || '').trim();
+        target.dateMode = target.date_mode = (target.dateMode || target.date_mode || target['custom-task-date-mode']) === 'rollup' ? 'rollup' : 'manual';
+        target.durationSource = String(target.durationSource ?? target.duration_source ?? '').trim();
         if (!isValidValue(target.remark) && isValidValue(target.custom_remark)) target.remark = String(target.custom_remark || '').trim();
         syncVisibleDateAlias('startDate', 'start_date');
         syncVisibleDateAlias('completionTime', 'completion_time');
@@ -2074,7 +2104,7 @@
         }
         target.taskBackgroundColor = __tmNormalizeTaskBackgroundColor(target.taskBackgroundColor ?? target.task_background_color);
         if (target.taskBackgroundColor) target.task_background_color = target.taskBackgroundColor;
-        else delete target.task_background_color;
+        else if (Object.prototype.hasOwnProperty.call(target, 'task_background_color')) delete target.task_background_color;
         if (!isValidValue(target.taskCompleteAt) && isValidValue(target.task_complete_at)) target.taskCompleteAt = String(target.task_complete_at || '').trim();
         syncVisibleDateAlias('customTime', 'custom_time');
         if (!isValidValue(target.customStatus) && isValidValue(target.custom_status)) target.customStatus = String(target.custom_status || '').trim();
@@ -2140,15 +2170,16 @@
     }
 
     function __tmReplaceFlatTasksThroughTaskStore(flatTasks, options = {}) {
-        if (typeof __tmScheduleRestoredRecurringNativeDoneReset === 'function') __tmScheduleRestoredRecurringNativeDoneReset();
-        const nextFlat = (flatTasks && typeof flatTasks === 'object') ? flatTasks : {};
         const opts = (options && typeof options === 'object') ? options : {};
+        if (!opts.previewOnly && typeof __tmScheduleRestoredRecurringNativeDoneReset === 'function') __tmScheduleRestoredRecurringNativeDoneReset();
+        const nextFlat = (flatTasks && typeof flatTasks === 'object') ? flatTasks : {};
         try {
             if (globalThis.__tmTaskStore?.replaceFlat) {
                 return globalThis.__tmTaskStore.replaceFlat(nextFlat, {
                     mergeOtherBlocks: opts.mergeOtherBlocks !== false,
                     normalizeKeys: opts.normalizeKeys === true,
                     authoritative: opts.authoritative === true,
+                    previewOnly: opts.previewOnly === true,
                 });
             }
         } catch (e) {}
@@ -2247,12 +2278,16 @@
 
     function __tmBuildTaskProjectionDataSignature(tasks = []) {
         try {
-            const records = (Array.isArray(tasks) ? tasks : []).map((task) => Object.fromEntries(
-                Object.keys(task || {}).sort()
-                    .filter((key) => key !== 'children' && !key.startsWith('__'))
-                    .map((key) => [key, task[key]])
-            )).sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
-            const text = JSON.stringify(__tmStableSettingsJsonValue(records));
+            const records = (Array.isArray(tasks) ? tasks : []).map(task => {
+                const record = {};
+                for (const key of Object.keys(task || {}).sort()) {
+                    if (key === 'children' || key.startsWith('__')) continue;
+                    const value = task[key];
+                    record[key] = value && typeof value === 'object' ? __tmStableSettingsJsonValue(value) : value;
+                }
+                return record;
+            }).sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+            const text = JSON.stringify(records);
             return `${records.length}:${__tmHashTaskSnapshotText(text)}:${text.length}`;
         } catch (e) {
             return '';
@@ -2357,7 +2392,8 @@
         const affectedScopes = [];
         const snapshots = { ...rawStore.snapshots };
         for (const record of Object.values(rawStore.snapshots)) {
-            if (!__tmIsUsableTaskSnapshot(record) || Number(record?.queryLimit || 0) !== queryLimit || !Array.isArray(record.docDataKeys)) {
+            if (!__tmIsUsableTaskSnapshot(record) || globalThis.__tmTaskStore?.isSourceCurrent?.(record, record.docIds) === false
+                || Number(record?.queryLimit || 0) !== queryLimit || !Array.isArray(record.docDataKeys)) {
                 if (record === required) return null;
                 continue;
             }
@@ -2474,9 +2510,9 @@
     // A repair can mix them with new rows. Session and legacy trees are never marked.
     const __tmMaterializedSnapshotDocs = new WeakSet();
 
-    function __tmMaterializeTaskSnapshotRecord(snapshot, store = null) {
+    function __tmMaterializeTaskSnapshotRecord(snapshot, store = null, allowStaleSource = false) {
         const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
-        if (!snap) return null;
+        if (!snap || (!allowStaleSource && globalThis.__tmTaskStore?.isSourceCurrent?.(snap, snap.docIds) === false)) return null;
         if (Array.isArray(snap.taskTree)) return snap;
         const docDataKeys = Array.isArray(snap.docDataKeys)
             ? snap.docDataKeys.map((key) => String(key || '').trim()).filter(Boolean)
@@ -2669,17 +2705,19 @@
         try {
             if (!did) {
                 __tmDocSessionTaskCache.clear();
+                __tmVerifiedIndexFields = new WeakMap();
                 return;
             }
             __tmDocSessionTaskCache.delete(did);
+            __tmVerifiedIndexFields.delete(__tmTaskIndexStoreCache?.docs?.[did]);
         } catch (e) {}
     }
 
-    function __tmBuildDocSessionTaskEntry(doc, options = {}) {
+    function __tmBuildDocSessionTaskEntry(doc, options = {}, copiedTasks = null) {
         const source = (doc && typeof doc === 'object') ? doc : null;
         const docId = String(source?.id || '').trim();
         if (!source || !__tmIsLikelyBlockId(docId)) return null;
-        const tasks = __tmCloneTaskSnapshotValue(Array.isArray(source.tasks) ? source.tasks : [], 0) || [];
+        const tasks = copiedTasks || __tmCloneTaskSnapshotValue(Array.isArray(source.tasks) ? source.tasks : [], 0) || [];
         const flat = __tmBuildFlatTasksFromTaskSnapshotTree([{ tasks }]);
         const docInfo = (options?.docInfo && typeof options.docInfo === 'object') ? options.docInfo : {};
         return {
@@ -2690,6 +2728,9 @@
             created: String(source.created || docInfo.created || '').trim(),
             docUpdated: String(source.docUpdated || source.updated || docInfo.updated || docInfo.docUpdated || '').trim(),
             t: Date.now(),
+            fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(),
+            sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.([docId]),
+            readPlan: options.readPlan,
             taskCount: Object.keys(flat).length,
             inTaskTree: options?.inTaskTree === false ? false : true,
             tasks,
@@ -2699,54 +2740,101 @@
     function __tmRememberDocSessionTaskEntry(doc, options = {}) {
         const entry = __tmBuildDocSessionTaskEntry(doc, options);
         if (!entry) return false;
-        __tmRememberSmallCache(__tmDocSessionTaskCache, entry.id, entry, 260);
+        __tmRememberSmallCache(__tmDocSessionTaskCache, entry.id, entry, __TM_TASK_INDEX_MAX_DOCS);
         try { __tmPruneDocSessionTaskCache(); } catch (e) {}
         return true;
     }
 
-    function __tmRememberDocSessionTaskEntries(taskTree, options = {}) {
+    function __tmRememberDocSessionTaskEntries(taskTree, options = {}, privateCopy = false) {
         const docs = Array.isArray(taskTree) ? taskTree : [];
         const docIds = new Set(__tmNormalizeTaskSnapshotDocIds(options?.docIds || state.__tmLoadedDocIdsForTasks || []));
         if (!docs.length && !docIds.size) return 0;
+        const emptyDocIds = __tmNormalizeTaskSnapshotDocIds(options?.emptyDocIds || []);
         const docInfoById = new Map((Array.isArray(state.allDocuments) ? state.allDocuments : [])
             .map((doc) => [String(doc?.id || '').trim(), doc])
             .filter(([docId]) => __tmIsLikelyBlockId(docId)));
+        // Only a complete loader checkpoint can offer documents to a different scope.
+        const readPlan = options.readPlan && __tmSessionReadPlan(options.readPlan);
         let count = 0;
         docs.forEach((doc) => {
             const docId = String(doc?.id || '').trim();
             if (!__tmIsLikelyBlockId(docId)) return;
             if (docIds.size > 0 && !docIds.has(docId)) return;
-            if (__tmRememberDocSessionTaskEntry(doc, {
-                docInfo: docInfoById.get(docId),
-                inTaskTree: true,
-            })) count += 1;
+            const entry = __tmBuildDocSessionTaskEntry(doc, { docInfo: docInfoById.get(docId), readPlan },
+                privateCopy && Array.isArray(doc.tasks) ? doc.tasks : null);
+            if (!entry) return;
+            __tmRememberSmallCache(__tmDocSessionTaskCache, docId, entry, __TM_TASK_INDEX_MAX_DOCS);
+            count += 1;
         });
+        // An absent task-tree entry is cached as empty only when the complete read
+        // proved its zero count. A missing cache entry must remain unknown.
+        emptyDocIds.forEach((docId) => {
+            if (!__tmIsLikelyBlockId(docId) || (docIds.size > 0 && !docIds.has(docId))) return;
+            if (docs.some((doc) => String(doc?.id || '').trim() === docId)) return;
+            const docInfo = docInfoById.get(docId) || {};
+            const entry = __tmBuildDocSessionTaskEntry({
+                id: docId, tasks: [],
+                name: String(docInfo.name || '').trim(),
+                alias: __tmNormalizeDocAliasValue(docInfo.alias),
+                icon: __tmNormalizeDocIconValue(docInfo.icon),
+                created: String(docInfo.created || '').trim(),
+                docUpdated: String(docInfo.updated || docInfo.docUpdated || '').trim(),
+            }, { docInfo, readPlan, inTaskTree: false });
+            if (!entry) return;
+            __tmRememberSmallCache(__tmDocSessionTaskCache, docId, entry, __TM_TASK_INDEX_MAX_DOCS);
+            count += 1;
+        });
+        if (count) try { __tmPruneDocSessionTaskCache(); } catch (e) {}
         return count;
+    }
+
+    function __tmHasCurrentDocSessionCheckpoint(docIds) {
+        const saved = __tmDocSessionCheckpoints.get(state.taskTree);
+        return !!saved && Date.now() - saved.at < 60_000
+            && saved.revision === globalThis.__tmTaskStore?.revision?.()
+            && saved.patchRevision === __tmLocalTaskPatchWatermarkRevision
+            && saved.scope === __tmBuildTaskSnapshotScopeKey(docIds, SettingsStore.data.currentGroupId)
+            // Empty documents in the scope have no task-tree entry to copy.
+            && state.taskTree.length === saved.count && state.taskTree.every(doc =>
+                saved.sources.get(doc.tasks) === doc.id && saved.copies.has(__tmDocSessionTaskCache.get(doc.id)));
     }
 
     function __tmRestoreDocSessionTaskState(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
+        const miss = () => null;
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []);
-        if (!docIds.length) return null;
-        const maxAgeMs = Number.isFinite(Number(opts.maxAgeMs)) ? Math.max(0, Number(opts.maxAgeMs)) : 10 * 60 * 1000;
+        if (!docIds.length) return miss('empty-scope');
         const docUpdatedMap = opts.docUpdatedMap instanceof Map ? opts.docUpdatedMap : null;
-        const taskTree = [];
-        let taskCount = 0;
-        let oldestAt = Date.now();
+        const requirements = opts.readRequirements && __tmSessionReadPlan(opts.readRequirements);
+        // Validate the entire checkpoint before copying any rows. A pruned
+        // document is not proof of an empty one; let the host probe decide.
         for (const docId of docIds) {
             const cached = __tmDocSessionTaskCache.get(docId);
-            if (!cached || !Array.isArray(cached.tasks) || Date.now() - Number(cached.t || 0) > maxAgeMs) {
-                try { if (cached) __tmDocSessionTaskCache.delete(docId); } catch (e) {}
-                return null;
+            if (!cached) {
+                return miss('session-missing');
             }
+            const invalid = globalThis.__tmTaskStore?.isSourceCurrent?.(cached, [docId]) === false ? 'source-changed'
+                : !Array.isArray(cached.tasks) ? 'invalid-tasks'
+                : !__tmIsTaskSessionFresh(cached.t, opts.maxAgeMs) ? 'session-expired' : '';
+            if (invalid) {
+                try { __tmDocSessionTaskCache.delete(docId); } catch (e) {}
+                return miss(invalid);
+            }
+            if (requirements && !__tmSessionReadPlanCovers(cached.readPlan, requirements)) return miss('read-plan');
             if (docUpdatedMap && docUpdatedMap.has(docId)) {
                 const currentDocUpdated = String(docUpdatedMap.get(docId) || '').trim();
                 const cachedDocUpdated = String(cached.docUpdated || '').trim();
                 if (currentDocUpdated && cachedDocUpdated && currentDocUpdated !== cachedDocUpdated) {
                     try { __tmDocSessionTaskCache.delete(docId); } catch (e) {}
-                    return null;
+                    return miss('doc-updated');
                 }
             }
+        }
+        const taskTree = [];
+        let taskCount = 0;
+        let oldestAt = Date.now();
+        for (const docId of docIds) {
+            const cached = __tmDocSessionTaskCache.get(docId);
             const tasks = __tmCloneTaskSnapshotValue(cached.tasks, 0) || [];
             __tmMergeLocalTaskPatchIntoTaskTree([{ tasks }]);
             if (tasks.length || cached.inTaskTree !== false) {
@@ -2764,7 +2852,8 @@
             oldestAt = Math.min(oldestAt, Number(cached.t || oldestAt));
         }
         const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(taskTree);
-        if (!__tmHasExpectedTaskCountCoverage(docIds, __tmGetTaskSnapshotPhysicalTaskCount(flatTasks), opts)) return null;
+        if (!__tmHasExpectedTaskCountCoverage(docIds, __tmGetTaskSnapshotPhysicalTaskCount(flatTasks), opts)) return miss('count-mismatch');
+        if (!__tmSessionFieldsComplete(flatTasks, opts.customFieldIds)) return miss('missing-fields');
         __tmMergeLocalTaskPatchIntoTaskTree(taskTree);
         state.taskTree = __tmSortDocEntriesByPinned(
             taskTree,
@@ -2780,7 +2869,7 @@
         };
     }
 
-    function __tmBuildGroupSessionTaskCacheKey(options = {}, showCompletedOverride) {
+    function __tmBuildGroupSessionTaskCacheKey(options = {}, showCompletedOverride, viewNeutral = false) {
         const opts = (options && typeof options === 'object') ? options : {};
         const docKey = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []).join(',');
         if (!docKey) return '';
@@ -2799,6 +2888,23 @@
         const customFields = Array.isArray(opts.customFieldIds)
             ? opts.customFieldIds.map((id) => String(id || '').trim()).filter(Boolean).sort().join(',')
             : '';
+        // Cross-view reuse is keyed by the data scope and read settings, never by
+        // layout-only choices. Field coverage is replenished separately below.
+        if (viewNeutral === true) {
+            return [
+                'scope-session-v1',
+                String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all',
+                activeDocId,
+                groupMode,
+                currentRuleId,
+                showCompleted,
+                completedTodayOnly,
+                completedInlineInGroups,
+                completedTasksGroupBy,
+                globalThis.__tmTaskStore?.fieldReadKey?.(),
+                docKey,
+            ].join('|');
+        }
         return [
             String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all',
             activeDocId,
@@ -2812,6 +2918,7 @@
             completedTasksGroupBy,
             colOrder,
             customFields,
+            globalThis.__tmTaskStore?.fieldReadKey?.(),
             docKey,
         ].join('|');
     }
@@ -2821,35 +2928,64 @@
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || state.__tmLoadedDocIdsForTasks || []);
         const key = __tmBuildGroupSessionTaskCacheKey({ ...opts, docIds });
         if (!key || !docIds.length) return false;
-        const taskTree = __tmCloneTaskSnapshotValue(Array.isArray(state.taskTree) ? state.taskTree : [], 0) || [];
+        // The two session indexes can point to one private copy. Start the
+        // depth budget at the task array, just like a document-only checkpoint.
+        const shared = opts.rememberDocuments === true;
+        const taskTree = __tmCloneTaskSnapshotValue(Array.isArray(state.taskTree) ? state.taskTree : [], shared ? -2 : 0) || [];
         if (!taskTree.length) return false;
         const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(taskTree);
         const payload = {
             t: Date.now(),
             docIds,
             taskTree,
+            fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(),
+            sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.(docIds),
             taskCount: Object.keys(flatTasks).length,
             source: String(opts.source || '').trim(),
+            viewMode: String(opts.viewMode ?? state?.viewMode ?? '').trim(),
+            reuseKey: __tmBuildGroupSessionTaskCacheKey({ ...opts, docIds }, undefined, true),
         };
+        if (opts.readPlan && typeof opts.readPlan === 'object') {
+            payload.readPlan = __tmSessionReadPlan(opts.readPlan);
+        }
+        if (Array.isArray(opts.visibleDateCoveredIds)) {
+            payload.visibleDateCoveredIds = Array.from(new Set(opts.visibleDateCoveredIds
+                .map((id) => String(id || '').trim()).filter(Boolean)));
+        }
         if (opts.requiresFreshness) payload.requiresFreshness = true;
+        if (opts.verifiedPreview) payload.verifiedPreview = true;
         if (opts.recentRepairs) payload.recentRepairs = opts.recentRepairs;
         if ((opts.viewMode === 'kanban' || opts.viewMode === 'checklist' || opts.requiresFreshness) && state.activeDocId === 'all') {
             payload.otherBlocks = __tmCloneTaskSnapshotValue(state.otherBlocks || [], 0);
         }
         __tmRememberSmallCache(__tmGroupSessionTaskCache, key, payload, 3);
+        if (shared) {
+            __tmRememberDocSessionTaskEntries(taskTree, {
+                docIds, readPlan: payload.readPlan, emptyDocIds: opts.emptyDocIds || [],
+            }, true);
+            // Track identities only. Neither the live tree nor evicted copies should be kept alive.
+            const revision = globalThis.__tmTaskStore?.revision?.();
+            if (Number.isFinite(revision)) {
+                __tmDocSessionCheckpoints.set(state.taskTree, {
+                    revision, patchRevision: __tmLocalTaskPatchWatermarkRevision, at: payload.t,
+                    scope: __tmBuildTaskSnapshotScopeKey(docIds, opts.groupId), count: state.taskTree.length,
+                    sources: new WeakMap(state.taskTree.filter(doc => Array.isArray(doc.tasks)).map(doc => [doc.tasks, doc.id])),
+                    copies: new WeakSet(state.taskTree.map(doc => __tmDocSessionTaskCache.get(doc.id)).filter(Boolean)),
+                });
+            }
+        }
         return true;
     }
 
     // A delayed checkpoint can be superseded by a switch to an overlapping group.
     // These candidates may only be used after a fresh probe of the complete scope.
-    function __tmRememberGroupRepairCandidate(groupId, docIds, recentRepairs = null) {
+    function __tmRememberGroupRepairCandidate(groupId, docIds, recentRepairs = null, verifiedPreview = false) {
         if (!['kanban', 'checklist', 'comboBoard'].includes(state.viewMode) || state.activeDocId !== 'all' || !docIds?.length
             || globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
             || globalThis.__tmTaskStore?.listPendingStructural?.().length) return false;
         try {
-            if (state.viewMode === 'comboBoard') {
-                // A board projection is specific to its columns. Keep only the one or two
-                // freshly queried documents, never a restorable whole-board session.
+            if (state.viewMode === 'comboBoard' && !verifiedPreview) {
+                // A partial repair can only supply individual freshly queried documents.
                 if (!recentRepairs?.size) return false;
                 const docs = state.taskTree.filter(doc => recentRepairs.has(doc.id));
                 if (docs.length !== recentRepairs.size) return false;
@@ -2861,7 +2997,7 @@
             }
             return __tmRememberGroupSessionTaskState({ groupId, docIds, viewMode: state.viewMode,
                 customFieldIds: __tmBuildRuntimeCustomFieldLoadPlan().bulkFieldIds,
-                source: 'group-switch-snapshot', requiresFreshness: true, recentRepairs });
+                source: 'group-switch-snapshot', requiresFreshness: true, recentRepairs, verifiedPreview });
         } catch (e) { return false; }
     }
 
@@ -2871,7 +3007,7 @@
         try {
             const read = plan || __tmBuildTaskEnhanceLoadPlan({ forceFlowRank: true });
             if (!read.needFlowRank || !Array.isArray(read.customFieldLoadPlan?.bulkFieldIds)) return null;
-            return JSON.stringify([read.needH2, SettingsStore.data.taskHeadingLevel || 'h2',
+            return JSON.stringify([globalThis.__tmTaskStore?.fieldReadKey?.(), read.needH2, SettingsStore.data.taskHeadingLevel || 'h2',
                 __tmGetDocDisplayNameMode(), [...read.customFieldLoadPlan.bulkFieldIds].sort(), __tmNormalizeDateOnly(new Date())]);
         } catch (e) { return null; }
     }
@@ -2957,23 +3093,94 @@
         finally { clearTimeout(timer); timer = null; }
     }
 
+    function __tmHasLoadedCustomFields(task, fields) {
+        const loaded = task.__tmLoadedCustomFieldIds;
+        return task.__tmLoadedAllCustomFields === true || fields.every(id => Array.isArray(loaded) && loaded.includes(id));
+    }
+
+    function __tmSessionFieldsComplete(flatTasks, fields) {
+        // A cross-view restore hydrates missing fields before paint. Direct
+        // restores have no such step and must prove coverage before publishing.
+        return !fields?.length || Object.values(flatTasks).every(task =>
+            __tmIsTaskSnapshotRecurringInstance(task) || __tmHasLoadedCustomFields(task, fields));
+    }
+
+    function __tmIsTaskSessionFresh(at, maxAgeMs, now = Date.now()) {
+        const limit = Number.isFinite(Number(maxAgeMs)) ? Math.max(0, Number(maxAgeMs)) : 10 * 60 * 1000;
+        const age = now - Number(at);
+        return age >= 0 && age <= limit;
+    }
+
+    function __tmSessionReadPlan(plan = {}) {
+        return {
+            needH2: plan.needH2 === true, needFlowRank: plan.needFlowRank === true,
+            h2Ready: plan.h2Ready === true, flowReady: plan.flowReady === true,
+            level: SettingsStore.data.taskHeadingLevel || 'h2', display: __tmGetDocDisplayNameMode(),
+            day: __tmNormalizeDateOnly(new Date()),
+        };
+    }
+
+    function __tmSessionReadPlanCovers(plan, requirements) {
+        return !!plan && plan.day === requirements.day && plan.display === requirements.display
+            && (!requirements.needFlowRank || plan.flowReady)
+            && (!requirements.needH2 || (plan.h2Ready && plan.level === requirements.level));
+    }
+
+    const __TM_SESSION_CROSS_VIEW_MODES = new Set(['kanban', 'comboBoard', 'checklist']);
+
+    // A full live read can serve another board/list view of the same scope.
+    // Layout-only key parts are ignored, but the data requirements must have
+    // been satisfied by the source read. Missing custom fields are hydrated
+    // by the loader before the restored view is allowed to paint.
+    function __tmFindReusableGroupSessionTaskState(options = {}) {
+        const opts = (options && typeof options === 'object') ? options : {};
+        if (opts.allowCrossView !== true) return null;
+        const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []);
+        const targetView = String(opts.viewMode ?? state?.viewMode ?? '').trim();
+        if (!docIds.length || !__TM_SESSION_CROSS_VIEW_MODES.has(targetView)) return null;
+        const reuseKey = __tmBuildGroupSessionTaskCacheKey({ ...opts, docIds }, undefined, true);
+        if (!reuseKey) return null;
+        const requirements = __tmSessionReadPlan(opts.readRequirements);
+        const now = Date.now();
+        for (const [key, entry] of Array.from(__tmGroupSessionTaskCache.entries()).reverse()) {
+            if (!entry || !Array.isArray(entry.taskTree) || !entry.taskTree.length) continue;
+            if (entry.requiresFreshness === true) continue;
+            if (!__tmIsTaskSessionFresh(entry.t, opts.maxAgeMs, now)) {
+                try { __tmGroupSessionTaskCache.delete(key); } catch (e) {}
+                continue;
+            }
+            if (!__TM_SESSION_CROSS_VIEW_MODES.has(String(entry.viewMode || '').trim())) continue;
+            if (entry.reuseKey !== reuseKey) continue;
+            if (!__tmSessionReadPlanCovers(entry.readPlan, requirements)) continue;
+            return entry;
+        }
+        return null;
+    }
+
     function __tmRestoreGroupSessionTaskState(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []);
         const key = __tmBuildGroupSessionTaskCacheKey({ ...opts, docIds });
         if (!key) return null;
-        const cached = __tmGroupSessionTaskCache.get(key);
-        const maxAgeMs = Number.isFinite(Number(opts.maxAgeMs)) ? Math.max(0, Number(opts.maxAgeMs)) : 10 * 60 * 1000;
-        if (!cached || !Array.isArray(cached.taskTree) || Date.now() - Number(cached.t || 0) > maxAgeMs) {
+        let cached = __tmGroupSessionTaskCache.get(key);
+        let reusedAcrossViews = false;
+        if (!cached) {
+            cached = __tmFindReusableGroupSessionTaskState(opts);
+            reusedAcrossViews = !!cached;
+        }
+        if (!cached || !Array.isArray(cached.taskTree) || !__tmIsTaskSessionFresh(cached.t, opts.maxAgeMs)) {
             try { if (cached) __tmGroupSessionTaskCache.delete(key); } catch (e) {}
             return null;
         }
-        if (cached.requiresFreshness) return null;
+        if (cached.requiresFreshness || globalThis.__tmTaskStore?.isSourceCurrent?.(cached, docIds) === false) return null;
+        if (!reusedAcrossViews && opts.readRequirements
+            && !__tmSessionReadPlanCovers(cached.readPlan, __tmSessionReadPlan(opts.readRequirements))) return null;
         const taskTree = __tmCloneTaskSnapshotValue(cached.taskTree, 0) || [];
         if (!taskTree.length) return null;
         __tmMergeLocalTaskPatchIntoTaskTree(taskTree);
         const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(taskTree);
         if (!__tmHasExpectedTaskCountCoverage(docIds, __tmGetTaskSnapshotPhysicalTaskCount(flatTasks), opts)) return null;
+        if (!reusedAcrossViews && !__tmSessionFieldsComplete(flatTasks, opts.customFieldIds)) return null;
         state.taskTree = __tmSortDocEntriesByPinned(
             taskTree,
             String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all'
@@ -2984,6 +3191,10 @@
             docCount: taskTree.length,
             taskCount: Object.keys(flatTasks).length,
             ageMs: Math.max(0, Date.now() - Number(cached.t || 0)),
+            reusedAcrossViews,
+            sourceViewMode: String(cached.viewMode || '').trim(),
+            ...(reusedAcrossViews && Array.isArray(cached.visibleDateCoveredIds)
+                ? { visibleDateCoveredIds: cached.visibleDateCoveredIds.slice() } : {}),
         };
     }
 
@@ -3112,7 +3323,7 @@
             newTaskDocId: String(data.newTaskDocId || '').trim(),
             groupMode,
             kanbanBoardMode: viewMode === 'kanban' ? __tmGetKanbanBoardMode() : '',
-            groupByDocName: groupMode === 'doc' ? 1 : 0,
+            groupByDocName: groupMode === 'doc' || groupMode === 'headingName' ? 1 : 0,
             groupByTaskName: groupMode === 'task' ? 1 : 0,
             groupByTime: groupMode === 'time' ? 1 : 0,
             quadrantEnabled: groupMode === 'quadrant' ? 1 : 0,
@@ -3198,11 +3409,11 @@
         const target = (payload && typeof payload === 'object') ? payload : null;
         if (!target) return target;
         const opts = (options && typeof options === 'object') ? options : {};
-        const nextView = __tmBuildTaskSnapshotViewState(opts);
-        if (!nextView || !String(nextView.signature || '').trim()) {
-            target.viewState = nextView || null;
-            return target;
-        }
+        // Keep other views' cached orders, but don't serialize an order the
+        // current board will always recompute from live tasks.
+        const keepCaptured = opts.keepCapturedViewState === true && target.viewState && typeof target.viewState === 'object';
+        const nextView = keepCaptured ? target.viewState
+            : (__tmPreferLiveBoardFilter(opts.viewMode) ? null : __tmBuildTaskSnapshotViewState(opts));
         const viewStates = {};
         const push = (view) => {
             if (!view || typeof view !== 'object' || Number(view.version || 0) !== 1) return;
@@ -3228,11 +3439,19 @@
             const sig = String(view?.signature || '').trim();
             if (sig) target.viewStates[sig] = view;
         });
-        target.viewState = nextView;
+        if (!keepCaptured) target.viewState = nextView;
         return target;
     }
 
+    // A cached display order requires sorting and serializing every field of
+    // every task to prove it is current. Refilter large boards from live rows
+    // instead. This choice never bypasses a task snapshot or source check.
+    function __tmPreferLiveBoardFilter(viewMode = state.viewMode) {
+        return (viewMode === 'kanban' || viewMode === 'comboBoard') && state.stats?.totalTasks >= 500;
+    }
+
     function __tmRestoreTaskSnapshotViewState(snapshot, options = {}) {
+        if (__tmPreferLiveBoardFilter(options?.viewMode)) return null;
         const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
         const expected = __tmBuildTaskSnapshotViewSignature(options);
         const candidates = __tmGetTaskSnapshotViewStateCandidates(snap, expected);
@@ -3292,6 +3511,43 @@
         };
     }
 
+    function __tmGetDocTabOrderSettingsKey() {
+        const data = SettingsStore.data;
+        return JSON.stringify([data.docTabSortMode, data.docPinnedByGroup, data.docGroupSettingsUpdatedAt, data.newTaskDocId]);
+    }
+
+    function __tmGetCurrentCustomBoardDocTabOrderGroupIds(options = {}) {
+        const opts = (options && typeof options === 'object') ? options : {};
+        const currentGroupId = String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+        if (String(opts.viewMode ?? state?.viewMode ?? '').trim() !== 'comboBoard') return [currentGroupId];
+        const set = (opts.customBoardSet && typeof opts.customBoardSet === 'object')
+            ? opts.customBoardSet
+            : (typeof __tmGetActiveCustomBoardSet === 'function' ? __tmGetActiveCustomBoardSet() : null);
+        const groupIds = [currentGroupId];
+        if (!set || !Array.isArray(set.boards)) return groupIds;
+        set.boards.forEach((board) => {
+            if (typeof __tmNormalizeCustomBoardGroupMode === 'function'
+                && __tmNormalizeCustomBoardGroupMode(board?.groupMode) !== 'doc') return;
+            if (typeof __tmNormalizeCustomBoardScope !== 'function') return;
+            const scope = __tmNormalizeCustomBoardScope(board?.scope);
+            if (scope.mode === 'groups') groupIds.push(...(scope.groupIds || []));
+            else if (scope.mode === 'tabGroup') groupIds.push(scope.groupId);
+            else if (scope.mode === 'all') groupIds.push('all');
+            else groupIds.push(currentGroupId);
+        });
+        return Array.from(new Set(groupIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    }
+
+    function __tmSelectTaskSnapshotDocTabOrders(byGroup, groupIds, docIds) {
+        const inScope = new Set(docIds);
+        return Object.fromEntries(groupIds.flatMap(groupId => {
+            const order = byGroup?.[groupId];
+            if (!Array.isArray(order)) return [];
+            const scoped = Array.from(new Set(order.filter(docId => inScope.has(docId))));
+            return scoped.length ? [[groupId, scoped]] : [];
+        }));
+    }
+
     function __tmBuildTaskSnapshotPayload(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds);
@@ -3302,6 +3558,8 @@
         const payload = {
             version: __TM_TASK_SNAPSHOT_VERSION,
             createdAt: now,
+            fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(),
+            sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.(docIds),
             updatedAt: now,
             groupId,
             scopeKey: __tmBuildTaskSnapshotScopeKey(docIds, groupId),
@@ -3321,9 +3579,19 @@
                 : null;
             if (customOrderView) payload.customTaskOrderView = customOrderView;
         } catch (e) {}
+        const docTabOrderKey = __tmGetDocTabOrderSettingsKey();
+        const previousOrder = opts.previousSnapshot?.docTabOrder;
+        const previousByGroup = previousOrder?.key === docTabOrderKey ? previousOrder.byGroup : null;
+        const groupIds = Array.isArray(opts.docTabOrderGroupIds) && state.__tmDocTabOrderKey === docTabOrderKey
+            ? opts.docTabOrderGroupIds : [];
+        const byGroup = {
+            ...__tmSelectTaskSnapshotDocTabOrders(previousByGroup, Object.keys(previousByGroup || {}), docIds),
+            ...__tmSelectTaskSnapshotDocTabOrders(state.__tmDocTabOrderByGroup, groupIds, docIds),
+        };
+        if (Object.keys(byGroup).length) payload.docTabOrder = { key: docTabOrderKey, byGroup };
         try { __tmMergeLocalTaskPatchIntoTaskTree(payload.taskTree); } catch (e) {}
         try { __tmMergeLocalTaskPatchIntoTaskList(payload.otherBlocks); } catch (e) {}
-        return __tmAttachTaskSnapshotViewState(payload, { groupId, activeDocId });
+        return __tmAttachTaskSnapshotViewState(payload, { groupId, activeDocId, previousSnapshot: opts.previousSnapshot });
     }
 
     function __tmBuildTaskSnapshotPersistSignature(record, pools = {}) {
@@ -3355,13 +3623,12 @@
 
     function __tmIsUsableTaskSnapshot(snapshot) {
         const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
-        if (!snap || Number(snap.version) !== __TM_TASK_SNAPSHOT_VERSION) return false;
-        const createdAt = Number(snap.createdAt || 0);
-        if (!createdAt) return false;
-        if (!__tmIsPreservedTaskSnapshot(snap) && Date.now() - createdAt > __TM_TASK_SNAPSHOT_MAX_AGE_MS) return false;
-        if (!Array.isArray(snap.taskTree) && !Array.isArray(snap.docDataKeys)) return false;
-        if (!String(snap.scopeKey || '').trim()) return false;
-        return true;
+        return !!snap
+            && Number(snap.version) === __TM_TASK_SNAPSHOT_VERSION
+            && !!Number(snap.createdAt || 0)
+            && (__tmIsPreservedTaskSnapshot(snap) || Date.now() - Number(snap.createdAt) <= __TM_TASK_SNAPSHOT_MAX_AGE_MS)
+            && (Array.isArray(snap.taskTree) || Array.isArray(snap.docDataKeys))
+            && !!String(snap.scopeKey || '').trim();
     }
 
     function __tmIsPreservedTaskSnapshot(snapshot) {
@@ -3545,7 +3812,7 @@
         return String(__tmTaskSnapshotFileMetaSignatureCache || '').trim();
     }
 
-    function __tmBuildTaskSnapshotStore(raw = null) {
+    function __tmBuildTaskSnapshotStore(raw = null, readMeta = null) {
         const snapshots = {};
         const pooledDocs = __tmNormalizeTaskSnapshotStoreDocPool(raw?.docs);
         const pooledOtherBlockSets = __tmNormalizeTaskSnapshotStoreOtherBlockPool(raw?.otherBlockSets);
@@ -3568,8 +3835,24 @@
             push(raw);
         }
         const out = __tmCreateEmptyTaskSnapshotStore(sourceUpdatedAt);
-        out.docs = {};
-        out.otherBlockSets = {};
+        // A persisted pool already fits both budgets if the entire file fits.
+        // Reuse its records only after checking the references above. Writes,
+        // legacy payloads and unknown/oversized reads still take the full path.
+        const fileBytes = Number(readMeta?.fileBytes) || 0;
+        const lightRead = fileBytes > 0
+            && fileBytes <= Math.min(__TM_TASK_SNAPSHOT_MAX_BYTES, __TM_TASK_SNAPSHOT_MAX_SINGLE_BYTES)
+            && raw?.version === __TM_TASK_SNAPSHOT_VERSION && Array.isArray(raw.order)
+            && raw.order.length === Object.keys(snapshots).length
+            && Object.keys(raw.snapshots || {}).length === raw.order.length
+            && Object.entries(snapshots).every(([key, snap], index) => raw.order[index] === key
+                && raw.snapshots[key] === snap && snap.dataMode === 'doc-pool'
+                && !('taskTree' in snap) && !('otherBlocks' in snap)
+                && snap.docDataKeys.every(id => typeof id === 'string' && id === id.trim())
+                && snap.otherBlockDataKey === String(snap.otherBlockDataKey || '').trim());
+        if (lightRead) {
+            out.docs = pooledDocs;
+            out.otherBlockSets = pooledOtherBlockSets;
+        }
         const candidates = Object.values(snapshots)
             .sort((a, b) => Math.max(Number(b?.updatedAt || 0), Number(b?.createdAt || 0)) - Math.max(Number(a?.updatedAt || 0), Number(a?.createdAt || 0)));
         const preservedCandidates = __tmSelectPreservedTaskSnapshotCandidates(candidates.filter((snap) => __tmIsPreservedTaskSnapshot(snap)));
@@ -3580,11 +3863,16 @@
             if (!sizes.has(value)) sizes.set(value, __tmEstimateJsonByteSize(value));
             return __tmEstimateJsonByteSize(key) + sizes.get(value) + 2;
         };
-        let outBytes = __tmEstimateJsonByteSize(out);
+        let outBytes = lightRead ? 0 : __tmEstimateJsonByteSize(out);
         const addSnapshot = (snap, countTowardsLimit = true) => {
             const key = String(snap?.scopeKey || '').trim();
             if (!key) return false;
             if (countTowardsLimit && out.order.length >= __TM_TASK_SNAPSHOT_MAX_ENTRIES) return false;
+            if (lightRead) {
+                out.order.push(key);
+                out.snapshots[key] = snap;
+                return true;
+            }
             const pools = { docs: {}, otherBlockSets: {} };
             if (!Array.isArray(snap.taskTree)) {
                 for (const rawKey of snap.docDataKeys) {
@@ -3612,10 +3900,8 @@
                 singleBytes += bytes;
                 if (!Object.prototype.hasOwnProperty.call(out.otherBlockSets, blockKey)) addedBytes += bytes;
             }
-            if (singleBytes > __TM_TASK_SNAPSHOT_MAX_SINGLE_BYTES
-                || outBytes + addedBytes > __TM_TASK_SNAPSHOT_MAX_BYTES) {
-                return false;
-            }
+            if (singleBytes > __TM_TASK_SNAPSHOT_MAX_SINGLE_BYTES) return false;
+            if (outBytes + addedBytes > __TM_TASK_SNAPSHOT_MAX_BYTES) return false;
             out.order.push(key);
             out.snapshots[key] = record;
             for (const docKey of record.docDataKeys) out.docs[docKey] = pools.docs[docKey];
@@ -3634,96 +3920,151 @@
             if (retainedGroups.has(bucket)) alternateScopes.push(snap);
             else if (addSnapshot(snap, false)) retainedGroups.add(bucket);
         }
-        const allDocs = normalCandidates.find(snap => String(snap.scopeKey).startsWith('all|')
+        // Combination boards share the all group. A newer subset should not
+        // displace its complete parent; unrelated scopes still use recency.
+        const allScopes = normalCandidates.filter(snap => String(snap.scopeKey).startsWith('all|')
             && (!snap.activeDocId || snap.activeDocId === 'all'));
-        if (allDocs) addSnapshot(allDocs);
+        let allDocs = allScopes[0];
+        for (const candidate of allScopes) {
+            if (!allDocs.docIds?.length || !(candidate.docIds?.length > allDocs.docIds.length)
+                || candidate.otherBlockDataKey || candidate.otherBlocks?.length) continue;
+            const ids = new Set(candidate.docIds);
+            if (allDocs.docIds.every(id => ids.has(id))) allDocs = candidate;
+        }
+        let fallback;
+        if (allDocs && !addSnapshot(allDocs) && allScopes[0] !== allDocs) {
+            fallback = allScopes[0];
+            addSnapshot(fallback);
+        }
         for (const snap of alternateScopes) addSnapshot(snap, false);
         for (const snap of normalCandidates) {
-            if (snap !== allDocs) addSnapshot(snap);
+            if (snap !== allDocs && snap !== fallback) addSnapshot(snap);
         }
         __tmPruneTaskSnapshotStorePools(out);
         return out;
     }
 
-    function __tmValidateTaskSnapshotForScope(snapshot, options = {}) {
-        const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
-        if (!__tmIsUsableTaskSnapshot(snap)) return false;
+    function __tmValidateTaskSnapshotForScope(snapshot, options = {}, allowStaleSource = false) {
+        if (!__tmIsUsableTaskSnapshot(snapshot)) return false;
         const opts = (options && typeof options === 'object') ? options : {};
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds);
         const groupId = String(opts.groupId || 'all').trim() || 'all';
-        return String(snap.scopeKey || '') === __tmBuildTaskSnapshotScopeKey(docIds, groupId);
+        if (String(snapshot.scopeKey || '') !== __tmBuildTaskSnapshotScopeKey(docIds, groupId)) {
+            return false;
+        }
+        if (globalThis.__tmTaskStore?.isSourceCurrent?.(snapshot, docIds) !== false) return true;
+        return allowStaleSource;
     }
 
     async function __tmLoadTaskSnapshotForScope(options = {}) {
+        const reject = () => null;
         try {
             const opts = (options && typeof options === 'object') ? options : {};
             const scopeKey = __tmBuildTaskSnapshotScopeKey(opts.docIds, opts.groupId || 'all');
+            // Cold kanban switches should not decode the whole pooled file just
+            // to find out whether an exact group checkpoint exists. Prefer the
+            // verified index, except when a pending checkpoint needs its base.
+            if (opts.kanbanSwitch && opts.groupSelection && !__tmTaskSnapshotStoreCache
+                && !__tmTaskSnapshotStoreLoadPromise && !__tmTaskSnapshotPendingDocSaves.has(`${scopeKey}|all`)) {
+                opts.groupSelection.lookup = 'verified-index';
+                return reject('index-only');
+            }
             if (opts.cachedOnly && !__tmTaskSnapshotStoreCache) {
                 __tmScheduleWarmTaskSnapshotStore(1800);
-                return null;
+                return reject('cache-not-loaded');
             }
             const store = opts.cachedOnly
                 ? __tmTaskSnapshotStoreCache
                 : await __tmLoadTaskSnapshotStore();
-            const snapshot = store?.snapshots?.[scopeKey];
-            const valid = __tmValidateTaskSnapshotForScope(snapshot, options);
-            if (opts.groupSelection) {
-                const stamp = item => Math.max(Number(item?.updatedAt || 0), Number(item?.createdAt || 0));
+            let snapshot = store?.snapshots?.[scopeKey];
+            const canBorrow = !!(opts.comboBoardPreview && opts.boardPreview && !opts.groupSelection);
+            // Combo boards inherit the topbar group, but resolve their own documents.
+            // On an exact miss, borrow only a tree with the very same document set.
+            let scope = opts;
+            if (!snapshot && canBorrow) {
+                const docs = __tmNormalizeTaskSnapshotDocIds(opts.docIds).join(',');
+                const candidates = Object.values(store?.snapshots || {}).filter(item =>
+                    docs && item?.groupId && item.scopeKey === `${item.groupId}|${docs}` && !item.otherBlockDataKey && !item.otherBlocks?.length
+                    && __tmNormalizeTaskSnapshotDocIds(item.docIds).join(',') === docs && __tmIsUsableTaskSnapshot(item));
+                snapshot = candidates.sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))[0];
+                if (snapshot) scope = { ...opts, groupId: snapshot.groupId };
+            }
+            // A stale exact checkpoint is only a visual candidate, never a
+            // verified snapshot, repair base or shared session checkpoint.
+            const allowStaleSource = opts.boardPreview === true && !opts.groupSelection;
+            const valid = __tmValidateTaskSnapshotForScope(snapshot, scope, allowStaleSource);
+            const stamp = item => Math.max(Number(item?.updatedAt || 0), Number(item?.createdAt || 0));
+            const selection = opts.groupSelection;
+            const repairView = opts.kanbanSwitch ? 'kanban' : opts.allowIncrementalDocRepair === true ? 'checklist' : '';
+            let pending;
+            if (selection) {
                 const prefix = `${opts.groupId || 'all'}|`;
                 const candidates = Object.keys(store?.snapshots || {}).filter(key => key.startsWith(prefix));
-                opts.groupSelection.needsFreshness = valid && candidates.some(key => key !== scopeKey
+                selection.needsFreshness = valid && candidates.some(key => key !== scopeKey
                     && stamp(store.snapshots[key]) >= stamp(snapshot));
-                const repairView = opts.kanbanSwitch ? 'kanban' : opts.allowIncrementalDocRepair === true ? 'checklist' : '';
                 if (repairView && (valid || !snapshot)) {
-                    if (valid) opts.groupSelection.repairBase = snapshot;
-                    const pending = __tmTaskSnapshotPendingDocSaves.get(`${scopeKey}|all`);
-                    opts.groupSelection.pendingCheckpoint = !!pending;
-                    opts.groupSelection.sharedRecheckDocCount = snapshot?.sharedRecheckDocIds?.length || 0;
-                    opts.groupSelection.needsFreshness ||= valid && (repairView === 'checklist' || !!pending
-                        || opts.groupId === 'all' || opts.groupSelection.sharedRecheckDocCount > 0);
-                    // Rapid switches can supersede a delayed disk checkpoint. The exact session
-                    // tree is only a candidate; validate it live before the first render.
-                    if (pending) {
-                        const scope = { ...opts, viewMode: repairView, customFieldIds: __tmBuildRuntimeCustomFieldLoadPlan().bulkFieldIds };
-                        const showCompleted = __tmGetShowCompletedTasksFromSettings(SettingsStore.data, opts.groupId, repairView);
-                        const exact = __tmGroupSessionTaskCache.get(__tmBuildGroupSessionTaskCacheKey(scope, showCompleted));
-                        // Only a repaired, unfiltered tree can cross a completed-visibility toggle.
-                        // Never reuse its projection or bypass the whole-group freshness probe.
-                        const alternate = __tmGroupSessionTaskCache.get(__tmBuildGroupSessionTaskCacheKey(scope, !showCompleted));
-                        const visibilityChanged = alternate?.source === 'group-switch-snapshot' && alternate.requiresFreshness === true
-                            && alternate.t > (exact?.t || 0);
-                        const session = visibilityChanged ? alternate : exact;
-                        const expectedIds = valid ? snapshot.docIds : __tmNormalizeTaskSnapshotDocIds(opts.docIds);
-                        const selection = opts.groupSelection;
-                        if (!session) selection.sessionStatus = 'missing';
-                        else if (!(session.t > stamp(snapshot))) selection.sessionStatus = 'older';
-                        else if (Date.now() - session.t >= 10 * 60 * 1000) selection.sessionStatus = 'expired';
-                        else if (!Array.isArray(session.otherBlocks) || session.docIds?.join(',') !== expectedIds.join(',')) selection.sessionStatus = 'scope-mismatch';
-                        else if (globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
-                            || globalThis.__tmTaskStore?.listPendingStructural?.().length) selection.sessionStatus = 'pending-write';
-                        else {
-                            selection.sessionStatus = visibilityChanged ? 'visibility-changed' : 'matched';
-                            selection.lookup = 'session';
-                            selection.needsFreshness = true;
-                            // A first checkpoint has no disk base for a partial patch.
-                            selection.pendingDocIds = valid ? pending.changedDocIds : null;
-                            selection.firstCheckpoint = !valid;
-                            return { version: __TM_TASK_SNAPSHOT_VERSION, groupId: opts.groupId, scopeKey,
-                                createdAt: session.t, docIds: session.docIds, taskTree: session.taskTree, otherBlocks: session.otherBlocks };
-                        }
-                    }
+                    if (valid) selection.repairBase = snapshot;
+                    pending = __tmTaskSnapshotPendingDocSaves.get(`${scopeKey}|all`);
+                    selection.pendingCheckpoint = !!pending;
+                    const sharedRecheckDocCount = snapshot?.sharedRecheckDocIds?.length || 0;
+                    selection.needsFreshness ||= valid && (repairView === 'checklist' || !!pending
+                        || opts.groupId === 'all' || sharedRecheckDocCount > 0);
                 }
             }
-            if (!valid) {
-                return null;
+            // A return can beat the delayed checkpoint. A normal group switch can
+            // validate a pending session; a read-only preview can also use the last
+            // repaired tree without scheduling another save. Never reuse its projection.
+            const previewMode = opts.repairPreviewMode;
+            const preview = previewMode && (allowStaleSource || selection) && (valid || !snapshot)
+                && state.activeDocId === 'all' && state.viewMode === previewMode && __tmGroupSessionTaskCache.size
+                && !snapshot?.otherBlockDataKey && !snapshot?.otherBlocks?.length;
+            if (pending || preview) {
+                const viewMode = pending ? repairView : previewMode;
+                const query = { ...opts, viewMode, customFieldIds: __tmBuildRuntimeCustomFieldLoadPlan().bulkFieldIds };
+                const show = __tmGetShowCompletedTasksFromSettings(SettingsStore.data, opts.groupId, viewMode);
+                const exact = __tmGroupSessionTaskCache.get(__tmBuildGroupSessionTaskCacheKey(query, show));
+                const alternate = pending && __tmGroupSessionTaskCache.get(__tmBuildGroupSessionTaskCacheKey(query, !show));
+                const visibilityChanged = alternate?.source === 'group-switch-snapshot' && alternate.requiresFreshness === true
+                    && alternate.t > (exact?.t || 0);
+                const session = visibilityChanged ? alternate : exact;
+                const expectedIds = valid ? snapshot.docIds : __tmNormalizeTaskSnapshotDocIds(opts.docIds);
+                let miss = '';
+                if (!session || (!pending && (!session.verifiedPreview || !session.requiresFreshness))) miss = 'missing';
+                else if (!(session.t > stamp(snapshot))) miss = 'older';
+                else if (!__tmIsTaskSessionFresh(session.t)) miss = 'expired';
+                else if (!Array.isArray(session.otherBlocks) || (!pending && session.otherBlocks.length)
+                    || session.docIds?.join(',') !== expectedIds.join(',')) miss = 'scope-mismatch';
+                else if (session.verifiedPreview && !globalThis.__tmTaskStore?.isSourceCurrent?.(session, session.docIds)) miss = 'source-stale';
+                else if (__tmPendingCreatedTaskSnapshotRefreshes.size
+                    || globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
+                    || globalThis.__tmTaskStore?.listPendingStructural?.().length) miss = 'pending-write';
+                if (!miss) {
+                    if (selection) {
+                        selection.lookup = pending ? 'session' : 'verified-session-preview';
+                        selection.needsFreshness = true;
+                        selection.pendingDocIds = valid ? pending?.changedDocIds : null;
+                        selection.firstCheckpoint = !valid;
+                    }
+                    return { version: __TM_TASK_SNAPSHOT_VERSION, groupId: opts.groupId, scopeKey,
+                        fieldReadKey: session.fieldReadKey,
+                        sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.(session.docIds),
+                        createdAt: session.t, docIds: session.docIds, taskTree: session.taskTree,
+                        otherBlocks: session.otherBlocks, verifiedPreview: !pending };
+                }
             }
-            const materialized = __tmMaterializeTaskSnapshotRecord(snapshot, store);
-            if (!materialized || !__tmValidateTaskSnapshotForScope(materialized, options)) {
-                return null;
+            if (!valid) return null;
+            const materialized = __tmMaterializeTaskSnapshotRecord(snapshot, store, allowStaleSource);
+            if (!materialized) return reject('materialize-failed');
+            if (!__tmValidateTaskSnapshotForScope(materialized, scope, allowStaleSource)) return null;
+            if (scope !== opts) {
+                // Never import a different group's view state, tab order or confirmed base.
+                return { version: snapshot.version, createdAt: snapshot.createdAt, groupId: opts.groupId, scopeKey,
+                    fieldReadKey: snapshot.fieldReadKey,
+                    docIds: snapshot.docIds, taskTree: materialized.taskTree, crossGroupPreview: true };
             }
             return materialized;
         } catch (e) {
-            return null;
+            return reject('exception');
         }
     }
 
@@ -3758,15 +4099,24 @@
     async function __tmLoadTaskSnapshotStore(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         if (!opts.force && __tmTaskSnapshotStoreCache) return __tmTaskSnapshotStoreCache;
-        if (!opts.force && __tmTaskSnapshotStoreLoadPromise) return await __tmTaskSnapshotStoreLoadPromise;
+        if (!opts.force && __tmTaskSnapshotStoreLoadPromise) {
+            // A foreground reader joining an idle read must not inherit a sync cancellation.
+            const shared = await __tmTaskSnapshotStoreLoadPromise;
+            return shared || __tmLoadTaskSnapshotStore(opts);
+        }
         const loadGeneration = __tmTaskSnapshotSaveGeneration;
+        const readMeta = {};
+        const cancelled = () => opts.idleController && (opts.idleController.signal.aborted || __tmSnapshotWarmSyncing());
         const pending = Promise.resolve()
             .then(() => __tmWithTaskSnapshotWriteLock(async () => {
-                const raw = await __tmReadDerivedCacheFile(TASK_SNAPSHOT_FILE_PATH);
+                if (cancelled()) return null;
+                const raw = await __tmReadDerivedCacheFile(TASK_SNAPSHOT_FILE_PATH, { readMeta, idleController: opts.idleController });
+                if (cancelled()) return null;
                 if (loadGeneration !== __tmTaskSnapshotSaveGeneration) {
-                    return __tmTaskSnapshotStoreCache || __tmCreateEmptyTaskSnapshotStore();
+                    if (__tmTaskSnapshotStoreCache) return __tmTaskSnapshotStoreCache;
+                    return __tmCreateEmptyTaskSnapshotStore();
                 }
-                const store = __tmBuildTaskSnapshotStore(raw);
+                const store = __tmBuildTaskSnapshotStore(raw, readMeta);
                 __tmTaskSnapshotStoreCache = store;
                 __tmTaskSnapshotStoreLoadedAt = Date.now();
                 try {
@@ -3775,7 +4125,7 @@
                         .catch(() => null);
                 } catch (e) {}
                 try {
-                    if (__tmTaskSnapshotStoreNeedsCompaction(raw, store)) {
+                    if (!opts.idleController && __tmTaskSnapshotStoreNeedsCompaction(raw, store)) {
                         const generation = __tmTaskSnapshotSaveGeneration;
                         __tmScheduleIdleTask(async () => {
                             await __tmWithTaskSnapshotWriteLock(async () => {
@@ -3792,8 +4142,10 @@
                 } catch (e) {}
                 return store;
             }))
-            .catch((e) => {
-                return __tmTaskSnapshotStoreCache || __tmCreateEmptyTaskSnapshotStore();
+            .catch(() => {
+                if (__tmTaskSnapshotStoreCache) return __tmTaskSnapshotStoreCache;
+                if (cancelled()) return null;
+                return __tmCreateEmptyTaskSnapshotStore();
             })
             .finally(() => {
                 if (__tmTaskSnapshotStoreLoadPromise === pending) __tmTaskSnapshotStoreLoadPromise = null;
@@ -3966,38 +4318,65 @@
         }
     }
 
-    function __tmWarmTaskSnapshotStore() {
+    function __tmSnapshotWarmSyncing() {
+        // The host can already be syncing when the plugin registers its event listeners.
+        return state.siyuanSyncStatus === 'syncing' || globalThis.__taskHorizonSiyuanSyncStatus?.status === 'syncing'
+            || !!globalThis.document?.querySelector('#toolbarSync .fn__rotate, #menuSyncNow .fn__rotate, #barSync.toolbar__item--active');
+    }
+
+    async function __tmWarmTaskSnapshotStore(idle = false) {
         if (__tmTaskSnapshotStoreCache || __tmTaskSnapshotStoreLoadPromise) return;
-        try { __tmLoadTaskSnapshotStore().catch(() => null); } catch (e) {}
+        if (idle && __tmSnapshotWarmSyncing()) {
+            state.__tmSnapshotWarmAfterSync = true;
+            return;
+        }
+        const idleController = idle ? new AbortController() : null;
+        if (idle) state.__tmSnapshotWarmController = idleController;
+        try {
+            const store = await __tmLoadTaskSnapshotStore({ idleController });
+            if (idle && !store && !__tmRuntimeCleanupRequested) {
+                if (__tmSnapshotWarmSyncing()) state.__tmSnapshotWarmAfterSync = true;
+                else if (idleController.signal.reason === 'sync') __tmScheduleWarmTaskSnapshotStore();
+            }
+        } finally {
+            if (idle && state.__tmSnapshotWarmController === idleController) state.__tmSnapshotWarmController = null;
+        }
     }
 
     function __tmScheduleWarmTaskSnapshotStore(delayMs = 1800) {
         if (__tmTaskSnapshotStoreCache || __tmTaskSnapshotStoreLoadPromise) return false;
         if (delayMs === 0) {
-            __tmWarmTaskSnapshotStore();
+            __tmWarmTaskSnapshotStore().catch(() => null);
             return true;
         }
         const delay0 = Number(delayMs);
         const waitMs = Math.max(80, Number.isFinite(delay0) ? delay0 : 1800);
-        const run = () => {
-            if (__tmTaskSnapshotStoreCache || __tmTaskSnapshotStoreLoadPromise) return;
-            try { __tmWarmTaskSnapshotStore(); } catch (e) {}
-        };
-        try { __tmScheduleIdleTask(run, waitMs); } catch (e) { setTimeout(run, waitMs); }
+        __tmScheduleIdleTask(() => __tmWarmTaskSnapshotStore(true), waitMs);
         return true;
     }
 
     function __tmInvalidateTaskSnapshotStoreCache() {
         __tmTaskSnapshotSaveGeneration += 1;
+        __tmTaskSnapshotPendingDocSaves.forEach(__tmCancelTaskSnapshotPendingSave);
         __tmTaskSnapshotPendingDocSaves.clear();
         try { __tmTaskSnapshotStoreCache = null; } catch (e) {}
         try { __tmTaskSnapshotStoreLoadPromise = null; } catch (e) {}
     }
 
     function __tmRestoreTaskSnapshotIntoState(snapshot, options = {}) {
-        const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
-        if (!snap || !Array.isArray(snap.taskTree)) return null;
         const opts = (options && typeof options === 'object') ? options : {};
+        const reject = () => null;
+        const snap = (snapshot && typeof snapshot === 'object') ? snapshot : null;
+        if (!snap || !Array.isArray(snap.taskTree)) return reject('no-tree');
+        const groupPreview = snap.crossGroupPreview === true || snap.verifiedPreview === true || !!opts.boardPreview?.deferredGroup;
+        const previewOnly = groupPreview || globalThis.__tmTaskStore?.isSourceCurrent?.(snap, snap.docIds) === false;
+        if (previewOnly) {
+            // Require the loader's active write barrier before touching view state.
+            if (!opts.boardPreview || opts.boardPreview !== state.__tmBoardSnapshotPreview || !state.modal?.isConnected) {
+                return reject('source-stale');
+            }
+            if (!__tmValidateTaskSnapshotForScope(snap, opts, true)) return null;
+        }
         const expectedGroupId = String(opts.groupId || opts.expectedGroupId || '').trim();
         if (expectedGroupId) {
             const snapGroupId = String(
@@ -4005,13 +4384,21 @@
                 || String(snap.scopeKey || '').split('|')[0]
                 || 'all'
             ).trim() || 'all';
-            if (snapGroupId !== expectedGroupId) return null;
+            if (snapGroupId !== expectedGroupId) return reject('group-mismatch');
         }
         const expectedDocIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || opts.expectedDocIds || []);
         const snapDocIds = Array.isArray(snap.docIds) && snap.docIds.length
             ? snap.docIds
             : __tmNormalizeTaskSnapshotDocIds(snap.taskTree.map(doc => doc?.id));
-        if (expectedDocIds.length && __tmNormalizeTaskSnapshotDocIds(snapDocIds).join(',') !== expectedDocIds.join(',')) return null;
+        if (expectedDocIds.length && __tmNormalizeTaskSnapshotDocIds(snapDocIds).join(',') !== expectedDocIds.join(',')) return reject('scope-mismatch');
+        if (previewOnly) {
+            // Empty documents need not be in the tree, but each packed entry
+            // must belong to this exact scope and contain a complete task array.
+            const allowedDocs = new Set(expectedDocIds);
+            if (!snap.taskTree.length || snap.taskTree.some(doc => !allowedDocs.delete(doc?.id) || !Array.isArray(doc.tasks))) {
+                return reject('invalid-preview-tree');
+            }
+        }
         let reusedDocCount = 0;
         const taskTree = opts.consumeMaterialized === true ? snap.taskTree.map(doc => {
             if (!__tmMaterializedSnapshotDocs.delete(doc)) return __tmCloneTaskSnapshotValue(doc, 1);
@@ -4022,10 +4409,12 @@
         const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(taskTree);
         const taskCountCoverage = __tmGetTaskSnapshotTaskCountCoverage(snapDocIds, flatTasks, opts);
         const coverage = taskCountCoverage.coverage;
-        if (!coverage.ok) return null;
+        if (!coverage.ok) return reject('task-count-coverage');
         state.taskTree = taskTree;
         state.otherBlocks = __tmCloneTaskSnapshotValue(Array.isArray(snap.otherBlocks) ? snap.otherBlocks : [], 0) || [];
-        __tmReplaceFlatTasksThroughTaskStore(flatTasks, { authoritative: true });
+        __tmReplaceFlatTasksThroughTaskStore(flatTasks, { authoritative: !previewOnly, previewOnly });
+        if (previewOnly) opts.boardPreview.previewFlat = state.flatTasks;
+        if (opts.boardPreview && opts.boardPreview === state.__tmBoardSnapshotPreview) opts.boardPreview.fieldReadKey = snap.fieldReadKey;
         state.__tmLoadedDocIdsForTasks = snapDocIds.slice();
         state.__tmTaskSnapshotRestoredAt = Date.now();
         return {
@@ -4160,10 +4549,13 @@
         });
         // An omitted large field is not an empty field. Reject this document's
         // fast path rather than restoring truncated remarks or incomplete recurrence.
-        if (source.incomplete === true || (remark && !out.remark) || ['repeatRule', 'repeatState', 'repeatHistory'].some((key) => {
-            const value = source[key] || source[key.replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase())];
-            return __tmCompactTaskIndexValue(value) !== undefined && out[key] === undefined;
-        })) out.incomplete = true;
+        if (source.incomplete === true || (remark && !out.remark)
+            || Math.max(attachmentCount, attachmentPaths.length) > (out.attachments?.length || 0)
+            || attachmentMeta.length > (out.attachmentMeta?.length || 0)
+            || ['repeatRule', 'repeatState', 'repeatHistory'].some((key) => {
+                const value = source[key] || source[key.replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase())];
+                return __tmCompactTaskIndexValue(value) !== undefined && out[key] === undefined;
+            })) out.incomplete = true;
         return out;
     }
 
@@ -4183,7 +4575,7 @@
         return out;
     }
 
-    function __tmRestoreTaskIndexBlockEntry(block, docEntry) {
+    function __tmRestoreTaskIndexBlockEntry(block, docEntry, verifiedValues) {
         const item = (block && typeof block === 'object') ? block : null;
         if (!item) return null;
         const id = String(item.id || item.blockId || '').trim();
@@ -4216,13 +4608,12 @@
         })();
         const markerForMarkdown = String(resolvedMarker || '').trim() || (effectiveDone ? 'X' : ' ');
         const markdown = String(item.markdown || '').trim() || `- [${markerForMarkdown}] ${content}`;
-        const restoredAttachmentMeta = Array.from(__tmNormalizeTaskAttachmentMetaMap(
-            item.attachmentMeta
-            || item.attachment_meta
-            || item[__TM_TASK_ATTACHMENT_META_ATTR]
-            || []
-        ).values());
-        const restoredAttachmentMetaAttr = __tmSerializeTaskAttachmentMeta(restoredAttachmentMeta);
+        const attachmentMeta = item.attachmentMeta || item.attachment_meta || item[__TM_TASK_ATTACHMENT_META_ATTR];
+        const restoredAttachmentMeta = attachmentMeta ? Array.from(__tmNormalizeTaskAttachmentMetaMap(attachmentMeta).values()) : [];
+        const restoredAttachmentMetaAttr = restoredAttachmentMeta.length ? __tmSerializeTaskAttachmentMeta(restoredAttachmentMeta) : '';
+        const background = __tmNormalizeTaskBackgroundColor(item.taskBackgroundColor || item.task_background_color || '');
+        const tomatoCount = __tmNormalizeTomatoCountValue(item.tomatoCount || '');
+        const tomatoEstimateCount = __tmNormalizeTomatoCountValue(item.tomatoEstimateCount || '');
         const task = {
             id,
             root_id: docId,
@@ -4247,8 +4638,8 @@
             task_marker: markerForMarkdown,
             priority: String(item.priority || '').trim(),
             custom_priority: String(item.priority || '').trim(),
-            taskBackgroundColor: __tmNormalizeTaskBackgroundColor(item.taskBackgroundColor || item.task_background_color || ''),
-            task_background_color: __tmNormalizeTaskBackgroundColor(item.taskBackgroundColor || item.task_background_color || ''),
+            taskBackgroundColor: background,
+            task_background_color: background,
             pinned: item.pinned === true,
             custom_pinned: item.pinned === true ? '1' : '',
             allDayBottom: item.allDayBottom === true,
@@ -4259,6 +4650,8 @@
             completion_time: String(item.completionTime || '').trim(),
             startDate: String(item.startDate || '').trim(),
             start_date: String(item.startDate || '').trim(),
+            dateMode: item.dateMode === 'rollup' ? 'rollup' : 'manual',
+            date_mode: item.dateMode === 'rollup' ? 'rollup' : 'manual',
             customTime: String(item.customTime || '').trim(),
             custom_time: String(item.customTime || '').trim(),
             customStatus: String(item.customStatus || '').trim(),
@@ -4274,10 +4667,10 @@
             tomato_hours: String(item.tomatoHours || '').trim(),
             tomatoMinutes: String(item.tomatoMinutes || '').trim(),
             tomato_minutes: String(item.tomatoMinutes || '').trim(),
-            tomatoCount: __tmNormalizeTomatoCountValue(item.tomatoCount || ''),
-            tomato_count: __tmNormalizeTomatoCountValue(item.tomatoCount || ''),
-            tomatoEstimateCount: __tmNormalizeTomatoCountValue(item.tomatoEstimateCount || ''),
-            tomato_estimate_count: __tmNormalizeTomatoCountValue(item.tomatoEstimateCount || ''),
+            tomatoCount,
+            tomato_count: tomatoCount,
+            tomatoEstimateCount,
+            tomato_estimate_count: tomatoEstimateCount,
             docSeq: Number.isFinite(Number(item.docSeq)) ? Number(item.docSeq) : Number.POSITIVE_INFINITY,
             doc_seq: Number.isFinite(Number(item.docSeq)) ? Number(item.docSeq) : Number.POSITIVE_INFINITY,
             h2: String(item.h2 || '').trim(),
@@ -4288,7 +4681,6 @@
             h2Rank: Number(item.h2Rank),
             headingLevel: String(item.headingLevel || SettingsStore?.data?.taskHeadingLevel || 'h2').trim() || 'h2',
             level: Math.max(0, Math.round(Number(item.level || 0) || 0)),
-            priorityScore: Number.isFinite(Number(item.priorityScore)) ? Number(item.priorityScore) : undefined,
             ...(item.incomplete === true ? { incomplete: true } : {}),
             repeatRule: __tmCloneTaskSnapshotValue(item.repeatRule, 0),
             repeat_rule: __tmCloneTaskSnapshotValue(item.repeatRule, 0),
@@ -4296,7 +4688,7 @@
             repeat_state: __tmCloneTaskSnapshotValue(item.repeatState, 0),
             repeatHistory: __tmCloneTaskSnapshotValue(item.repeatHistory || item.repeat_history, 0) || [],
             repeat_history: __tmCloneTaskSnapshotValue(item.repeatHistory || item.repeat_history, 0) || [],
-            customFieldValues: __tmCloneTaskSnapshotValue(item.customFieldValues, 0) || {},
+            customFieldValues: __tmCloneTaskSnapshotValue(verifiedValues ? verifiedValues.get(id) : item.customFieldValues) || {},
             attachments: __tmCloneTaskSnapshotValue(item.attachments, 0) || [],
             attachmentMeta: restoredAttachmentMeta,
             attachment_meta: restoredAttachmentMeta.slice(),
@@ -4307,23 +4699,25 @@
             attachmentCount: Math.max(0, Math.round(Number(item.attachmentCount || 0) || 0)),
             children: [],
         };
-        if (task.priorityScore === undefined) delete task.priorityScore;
+        // Don't delete a property from every restored row: it deoptimizes
+        // subsequent copies into the confirmed task store on mobile Chromium.
+        if (Number.isFinite(Number(item.priorityScore))) task.priorityScore = Number(item.priorityScore);
         return task;
     }
 
-    function __tmBuildTaskTreeFromTaskIndexBlocks(entry) {
+    function __tmBuildTaskTreeFromTaskIndexBlocks(entry, verifiedValues) {
         const source = (entry && typeof entry === 'object') ? entry : {};
         const blocks = Array.isArray(source.blocks)
             ? source.blocks
             : __tmBuildTaskIndexBlocksFromTree(source.tasks || [], source);
-        const tasks = blocks
-            .map((block) => __tmRestoreTaskIndexBlockEntry(block, source))
-            .filter(Boolean);
+        const tasks = [];
         const byId = new Map();
-        tasks.forEach((task) => {
-            task.children = [];
-            byId.set(String(task.id || '').trim(), task);
-        });
+        for (const block of blocks) {
+            const task = __tmRestoreTaskIndexBlockEntry(block, source, verifiedValues);
+            if (!task) continue;
+            tasks.push(task);
+            byId.set(task.id, task);
+        }
         const roots = [];
         tasks.forEach((task) => {
             const parentTaskId = String(task.parentTaskId || task.parent_task_id || '').trim();
@@ -4410,6 +4804,8 @@
                 created: String(entry.created || '').trim(),
                 docUpdated: String(entry.docUpdated || entry.updated || '').trim(),
                 updatedAt,
+                fieldReadKey: entry.fieldReadKey,
+                sourceVersion: entry.sourceVersion,
                 inTaskTree,
                 queryLimit: Math.max(0, Math.round(Number(entry.queryLimit || 0) || 0)),
                 taskCount,
@@ -4423,7 +4819,7 @@
         };
     }
 
-    function __tmPruneTaskIndexStoreToLimits(store, options = {}) {
+    async function __tmPruneTaskIndexStoreToLimits(store, options = {}) {
         const source = (store && typeof store === 'object') ? store : {};
         const sourceDocs = (source.docs && typeof source.docs === 'object') ? source.docs : {};
         const opts = (options && typeof options === 'object') ? options : {};
@@ -4448,18 +4844,31 @@
         };
         let outDocCount = 0;
         let outBytes = __tmEstimateJsonByteSize(out);
+        let sliceStart = Date.now();
         for (const entry of candidates) {
+            // Comparing a large archive in the background must not occupy a frame
+            // needed by the foreground verifier. Never publish a partial result.
+            if (opts.previousDocs && Date.now() - sliceStart >= 8) {
+                await (globalThis.scheduler?.yield?.() || new Promise(resolve => setTimeout(resolve, 0)));
+                sliceStart = Date.now();
+            }
             const docId = String(entry?.id || '').trim();
             if (!docId || out.docs[docId]) continue;
             if (outDocCount >= __TM_TASK_INDEX_MAX_DOCS) break;
-            const entryBytes = __tmEstimateJsonByteSize(entry);
+            // A save merges a fresh disk read from all windows. Share an untouched
+            // document only on exact equality, not timestamps (same-second edits).
+            // Reuse the serialization needed for the byte budget.
+            const prior = !keepDocIds.has(docId) && opts.previousDocs?.[docId];
+            const compare = prior && prior.updatedAt === entry.updatedAt && prior.docUpdated === entry.docUpdated;
+            const serialized = compare ? JSON.stringify(entry) : undefined;
+            const entryBytes = __tmEstimateJsonByteSize(entry, serialized);
             if (entryBytes > __TM_TASK_INDEX_MAX_SINGLE_DOC_BYTES) continue;
             const nextBytes = outBytes + entryBytes + docId.length + 16;
             if (nextBytes > __TM_TASK_INDEX_MAX_BYTES) {
                 if (keepDocIds.has(docId)) break;
                 continue;
             }
-            out.docs[docId] = entry;
+            out.docs[docId] = compare && JSON.stringify(prior) === serialized ? prior : entry;
             outDocCount += 1;
             outBytes = nextBytes;
         }
@@ -4482,6 +4891,8 @@
             created: String(source.created || '').trim(),
             docUpdated: String(source.docUpdated || source.updated || '').trim(),
             updatedAt: Date.now(),
+            fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(),
+            sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.([docId]),
             inTaskTree,
             queryLimit: Math.max(0, Math.round(Number(opts.queryLimit || __TM_TASK_INDEX_QUERY_LIMIT) || 0)),
             taskCount: blocks.length,
@@ -4773,7 +5184,9 @@
     function __tmIsUsableTaskIndexDoc(entry, options = {}) {
         const item = (entry && typeof entry === 'object') ? entry : null;
         if (!item || !__tmIsLikelyBlockId(item.id)) return false;
-        if (item.incomplete === true || (Array.isArray(item.blocks) && item.blocks.some((block) => block?.incomplete === true))) return false;
+        if (globalThis.__tmTaskStore?.isSourceCurrent?.(item, [item.id]) === false) return false;
+        if (item.incomplete === true || (Array.isArray(item.blocks) && item.blocks.some((block) =>
+            block?.incomplete === true || block?.attachmentCount > (block?.attachments?.length || 0)))) return false;
         if (!Array.isArray(item.blocks) && !Array.isArray(item.tasks)) return false;
         const updatedAt = Number(item.updatedAt || 0);
         if (!updatedAt) return false;
@@ -4810,10 +5223,15 @@
         const softStaleDocIds = [];
         const docUpdatedMap = opts.docUpdatedMap instanceof Map ? opts.docUpdatedMap : null;
         const ids = __tmNormalizeTaskSnapshotDocIds(docIds);
+        const entryFor = id => opts.repairedIndexDocs?.get(id) || opts.treeDocs?.get(id) || docs[id];
+        // A source fence belongs to that document, not to unrelated empty neighbors.
+        // A missing entry for a locally changed document still cannot prove zero.
+        const storeState = globalThis.__tmTaskStore;
+        if (storeState?.sourceVersion?.(ids) && ids.some(id => storeState.sourceVersion([id])
+            && !storeState.isSourceCurrent(entryFor(id), [id]))) return null;
         const expectedCountMap = __tmGetExpectedTaskCountMapFromOptions(opts);
         ids.forEach((docId) => {
-            const repaired = opts.repairedIndexDocs?.get(docId);
-            const entry = repaired || docs[docId];
+            const entry = entryFor(docId);
             if (!entry) {
                 // Documents without tasks are pruned from the index, so a current
                 // count of zero means nothing is missing for this document.
@@ -4833,8 +5251,9 @@
                     softStaleDocIds.push(docId);
                 }
             }
-            // Keep freshly read fields intact. Compact index entries omit some display data.
-            const tasks = repaired?.tasks || __tmBuildTaskTreeFromTaskIndexBlocks(entry);
+            // Never expose session or preview arrays to the projection or recurrence expander.
+            const tasks = opts.treeDocs?.has(docId) ? __tmCloneTaskSnapshotValue(entry.tasks)
+                : opts.repairedIndexDocs?.get(docId)?.tasks || __tmBuildTaskTreeFromTaskIndexBlocks(entry, opts.fieldEntries?.get(docId)?.values);
             if (!tasks.length && entry.inTaskTree === false) return;
             out.push({
                 id: docId,
@@ -4850,6 +5269,10 @@
     }
 
     let __tmTaskIndexStoreCache = null;
+    // A successful checkpoint may leave a read's documents untouched. Reloads
+    // and invalidations always break a read, even for a memory-only plan.
+    let __tmTaskIndexStoreRevision = 0;
+    let __tmTaskIndexStoreOrigin = 'cleared';
     let __tmTaskIndexStoreLoadPromise = null;
     let __tmTaskIndexSaveTimer = null;
     let __tmTaskIndexSaveInFlight = false;
@@ -4857,6 +5280,36 @@
     let __tmTaskIndexFirstDirtyAt = 0;
     let __tmTaskIndexLastCheckpointAt = 0;
     const __tmTaskIndexPendingDocs = new Map();
+
+    function __tmPublishTaskIndexStore(store, origin) {
+        __tmTaskIndexStoreCache = store;
+        __tmTaskIndexStoreOrigin = origin;
+        __tmTaskIndexStoreRevision++;
+    }
+
+    // A verified repair is already safe to read from memory. Publishing it here
+    // avoids querying the same document again while the delayed disk checkpoint
+    // is still waiting for quiet time. Disk persistence keeps its own token.
+    function __tmPublishVerifiedTaskIndexRepairs(repairedIndexDocs) {
+        if (!(repairedIndexDocs instanceof Map) || !repairedIndexDocs.size) return false;
+        const current = __tmTaskIndexStoreCache || __tmNormalizeTaskIndexStore();
+        const docs = { ...(current.docs || {}) };
+        let changed = false;
+        for (const [id0, entry] of repairedIndexDocs) {
+            const id = String(id0 || entry?.id || '').trim();
+            if (!__tmIsLikelyBlockId(id) || !entry || entry.id !== id
+                || !__tmTaskIndexEntryIsNewerOrEqual(entry, docs[id])) continue;
+            docs[id] = entry;
+            changed = true;
+        }
+        if (!changed) return false;
+        __tmPublishTaskIndexStore({
+            version: __TM_TASK_INDEX_VERSION,
+            updatedAt: Math.max(Number(current.updatedAt || 0) || 0, Date.now()),
+            docs,
+        }, 'save');
+        return true;
+    }
 
     function __tmComputeTaskIndexCheckpointDelay(options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
@@ -4925,6 +5378,16 @@
                 if (!isReadCurrent()) return false;
                 if (!raw && options.compactOnly === true) return false;
                 const store = __tmNormalizeTaskIndexStore(raw);
+                // A verified entry may already be serving reads from memory while
+                // its delayed save is pending. An unrelated window save must merge
+                // that proof instead of publishing a disk snapshot without it.
+                for (const pending of __tmTaskIndexPendingDocs.values()) {
+                    const entry = pending?.entry;
+                    const id = String(entry?.id || '').trim();
+                    if (!entry || !__tmIsLikelyBlockId(id)) continue;
+                    if (pending.readToken && globalThis.__tmTaskStore?.isReadCurrent?.(pending.readToken) !== true) continue;
+                    if (__tmTaskIndexEntryIsNewerOrEqual(entry, store.docs[id])) store.docs[id] = entry;
+                }
                 list.forEach((entry) => {
                     if (!__tmTaskIndexEntryIsNewerOrEqual(entry, store.docs[entry.id])) {
                         return;
@@ -4932,13 +5395,16 @@
                     store.docs[entry.id] = entry;
                 });
                 if (list.length) store.updatedAt = Date.now();
-                const nextStore = __tmPruneTaskIndexStoreToLimits(store, {
+                const nextStore = await __tmPruneTaskIndexStoreToLimits(store, {
                     keepDocIds: list.map((entry) => entry.id),
+                    previousDocs: options.compactOnly ? null : __tmTaskIndexStoreCache?.docs,
                 });
-                if (globalThis.__tmSuppressStorageWrites === true) return false;
+                if (generation !== __tmTaskIndexSaveGeneration || !isReadCurrent() || globalThis.__tmSuppressStorageWrites === true) return false;
                 const saved = await __tmWriteJsonFile(TASK_INDEX_FILE_PATH, nextStore);
                 if (!saved) return false;
-                if (generation === __tmTaskIndexSaveGeneration && isReadCurrent()) __tmTaskIndexStoreCache = nextStore;
+                if (generation === __tmTaskIndexSaveGeneration && isReadCurrent()) {
+                    __tmPublishTaskIndexStore(nextStore, options.compactOnly ? 'compact' : 'save');
+                }
                 return true;
             });
         } catch (e) {
@@ -4956,8 +5422,9 @@
                 const raw = await __tmReadDerivedCacheFile(TASK_INDEX_FILE_PATH);
                 if (loadGeneration !== __tmTaskIndexSaveGeneration) return __tmTaskIndexStoreCache || __tmNormalizeTaskIndexStore();
                 const normalizedStore = __tmNormalizeTaskIndexStore(raw);
-                const store = __tmPruneTaskIndexStoreToLimits(normalizedStore);
-                __tmTaskIndexStoreCache = store;
+                const store = await __tmPruneTaskIndexStoreToLimits(normalizedStore);
+                if (loadGeneration !== __tmTaskIndexSaveGeneration) return __tmTaskIndexStoreCache || __tmNormalizeTaskIndexStore();
+                __tmPublishTaskIndexStore(store, 'load');
                 try {
                     const rawVersion = Math.max(0, Math.round(Number(raw?.version || 0) || 0));
                     if (raw && (rawVersion !== __TM_TASK_INDEX_VERSION
@@ -5011,11 +5478,11 @@
         return count;
     }
 
-    function __tmRestoreTaskIndexIntoState(store, options = {}) {
+    function __tmRestoreTaskIndexIntoState(store, options = {}, staged = null) {
         const opts = (options && typeof options === 'object') ? options : {};
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []);
         if (!docIds.length) return null;
-        const built = __tmBuildTaskIndexTaskTreeForDocs(store, docIds, opts);
+        const built = staged || __tmBuildTaskIndexTaskTreeForDocs(store, docIds, opts);
         const reloadDocIds = Array.from(new Set([
             ...((Array.isArray(built?.missingDocIds) ? built.missingDocIds : [])),
             ...((Array.isArray(built?.staleDocIds) ? built.staleDocIds : [])),
@@ -5048,10 +5515,16 @@
             taskTree,
             String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all'
         );
-        __tmReplaceFlatTasksThroughTaskStore(flatTasks);
+        // A verified scope replaces the confirmed base too. Otherwise getProjected
+        // can overlay an older title or completion state on freshly repaired rows.
+        const repaired = opts.repairedIndexDocs?.size > 0;
+        __tmReplaceFlatTasksThroughTaskStore(flatTasks, { authoritative: !!staged || repaired, docIds });
         state.__tmLoadedDocIdsForTasks = docIds.slice();
         state.__tmTaskIndexRestoredAt = Date.now();
         return {
+            // Capture before yielding back to the async loader: a later edit
+            // must not become part of the proof for these repaired records.
+            repairRead: repaired ? globalThis.__tmTaskStore?.captureRead?.(docIds) : null,
             docCount: taskTree.length,
             taskCount: Object.keys(flatTasks).length,
             indexUpdatedAt: Number(store?.updatedAt || 0) || 0,
@@ -5062,6 +5535,365 @@
             reloadDocIds,
             softReloadDocIds,
         };
+    }
+
+    // An enhancement request may succeed with only some rows, even after fallback.
+    function __tmTaskEnhancementCoverage(ids, headings, ranks) {
+        return {
+            h2Ready: ids.every(id => headings.has(id)),
+            flowReady: ids.every(id => Number.isFinite(ranks.get(id))),
+        };
+    }
+
+    function __tmSessionDocForIndexRead(id, requirements, now) {
+        const entry = __tmDocSessionTaskCache.get(id);
+        if (!__tmSessionReadPlanCovers(entry?.readPlan, requirements) || !Array.isArray(entry.tasks)
+            || !__tmIsTaskSessionFresh(entry.t, undefined, now)) return null;
+        return __tmTreeDocForIndexRead(entry, entry.t, entry);
+    }
+
+    function __tmTreeDocForIndexRead(entry, updatedAt, checkpoint = null) {
+        // History belongs to its source task, not necessarily to its displayed document.
+        // Recreate instances only after assembling all physical rows in the target scope.
+        const tasks = entry.tasks.filter(row => !__tmIsTaskSnapshotRecurringInstance(row));
+        const blocks = __tmFlattenTaskIndexTree(tasks);
+        if (!blocks.length) return null;
+        return { ...entry, updatedAt, docUpdated: entry.docUpdated || entry.updated, tasks, blocks, checkpoint };
+    }
+
+    // All sources go through the same count, watermark and host fingerprint proof.
+    // A plan holds references only. Copy a session tree only if it survives the probe.
+    function __tmPlanTaskIndexRead(store, docIds, options = {}) {
+        const docs = new Map();
+        const reload = new Set();
+        const patches = __tmCaptureLocalTaskPatchWatermarkRevisions();
+        const counts = options.taskCountMap;
+        const treeDocs = new Map();
+        const fenced = new Set();
+        const requirements = options.sessionRead && __tmSessionReadPlan(options.sessionRead);
+        const now = Date.now();
+        let hits = 0;
+        for (const id of docIds) {
+            const expected = counts?.get(id);
+            if (counts && (!Number.isSafeInteger(expected) || expected < 0)) return null;
+            const usable = entry => entry?.id === id && Array.isArray(entry.blocks)
+                && (!counts || entry.blocks.length === expected)
+                && /^\d{14}$/.test(entry.docUpdated)
+                && __tmIsUsableTaskIndexDoc(entry, { queryLimit: options.queryLimit })
+                && entry.blocks.every(row => row?.root_id === id && __tmIsLikelyBlockId(row.id)
+                    && (!requirements?.needH2 || !row.headingLevel || row.headingLevel === requirements.level)
+                    && row.hash && row.updated && !patches.has(row.id));
+            const session = requirements && __tmSessionDocForIndexRead(id, requirements, now);
+            const indexed = store?.docs?.[id];
+            // The shared index can already contain a newer cross-window merge.
+            // A per-document session is only its fallback, never a reason to
+            // shadow an indexed entry that still passes the same host probe.
+            let entry = usable(indexed) ? indexed : usable(session) ? session : null;
+            // An exact V5 preview can cover a gap in V8, but is never itself a
+            // session checkpoint. Only consider its rows inside the new scope.
+            const preview = !entry && options.previewDocs?.get(id);
+            if (preview?.tasks?.length) {
+                const candidate = __tmTreeDocForIndexRead(preview, state.__tmTaskSnapshotRestoredAt);
+                if (usable(candidate)) entry = candidate;
+            }
+            if (entry) {
+                if (entry !== indexed) treeDocs.set(id, entry);
+                docs.set(id, { id, docUpdated: entry.docUpdated, tasks: entry === indexed ? entry.blocks : entry.tasks,
+                    indexEntry: entry === indexed ? entry : null });
+                hits += entry.blocks.length;
+            } else {
+                // A source invalidation also covers pruned documents. Prove these
+                // zeros after a flush, not by charging every gap to the repair budget.
+                // Calendar has no document map and must include unknown dates.
+                if (indexed || expected > 0 || !options.docUpdatedMap) reload.add(id);
+                else if (globalThis.__tmTaskStore?.sourceVersion?.([id])) fenced.add(id);
+                docs.set(id, { id, docUpdated: options.docUpdatedMap?.get(id), tasks: [] });
+            }
+        }
+        return hits ? { docs, reload, treeDocs, fenced } : null;
+    }
+
+    function __tmTaskIndexReadBusy() {
+        return globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
+            || globalThis.__tmTaskStore?.listPendingStructural?.().length;
+    }
+
+    async function __tmCheckTaskIndexRevisions(docIds, taskTree, timeoutMs = 400) {
+        let timer;
+        try {
+            return await Promise.race([
+                __tmProbeCurrentGroupTaskFreshness({ docIds, taskTree }),
+                new Promise(resolve => { timer = setTimeout(() => resolve({ status: 'timeout' }), timeoutMs); }),
+            ]);
+        } finally { clearTimeout(timer); }
+    }
+
+    // Verify compact physical rows, including same-second edits and task order.
+    // The map stays private to this read: no shared revisions are advanced.
+    async function __tmVerifyTaskIndexRead(plan, options = {}) {
+        const ids = [...plan.docs.keys()];
+        const probe = await __tmCheckTaskIndexRevisions(ids, [...plan.docs.values()], 1500);
+        const reject = options.reject || (() => null);
+        if (!probe.docFreshnessMap) return reject(probe.status === 'timeout' ? 'freshness-timeout' : 'freshness-unavailable');
+        if (probe.docCount !== ids.length) return reject('scope-count');
+        for (const id of ids) {
+            const meta = probe.docFreshnessMap.get(id);
+            if (!meta?.exists) return reject('document-missing');
+            if (!/^\d{14}$/.test(meta.docUpdated) || !Number.isSafeInteger(meta.taskCount) || meta.taskCount < 0) return reject('invalid-revision');
+            if (options.taskCountMap && meta.taskCount !== options.taskCountMap.get(id)) return reject('count-changed');
+        }
+        for (const id of probe.changedDocIds) {
+            // A pruned empty document may not even have a listed revision. A
+            // confirmed zero is enough unless it actually replaces old rows.
+            if (plan.docs.get(id).tasks.length || probe.docFreshnessMap.get(id).taskCount) plan.reload.add(id);
+        }
+        return probe.docFreshnessMap;
+    }
+
+    // Retain the cheap single-batch path. Beyond it, bound round trips and
+    // compare both document breadth and physical task volume (skewed groups).
+    function __tmShouldRepairTaskIndex(plan, counts) {
+        const size = plan.reload.size;
+        if (size <= __TM_TASK_INDEX_REPAIR_BATCH_SIZE) return true;
+        if (size * 2 >= plan.docs.size || size > __TM_TASK_INDEX_REPAIR_BATCH_SIZE * __TM_TASK_INDEX_MAX_REPAIR_BATCHES) return false;
+        let missing = 0, total = 0;
+        for (const id of plan.docs.keys()) {
+            const count = counts.get(id);
+            total += count;
+            if (plan.reload.has(id)) missing += count;
+        }
+        return missing * 2 < total;
+    }
+
+    function __tmVerifiedIndexReadKey(groupId) {
+        const plan = __tmBuildTaskEnhanceLoadPlan();
+        return JSON.stringify([
+            __tmBuildDocGroupLoaderContext({ groupId }).scopeKey,
+            state.viewMode === 'comboBoard' ? __tmBuildCustomBoardScopeCacheKey() : '',
+            globalThis.__tmTaskStore.fieldReadKey(), SettingsStore.data.taskHeadingLevel || 'h2',
+            __tmGetDocDisplayNameMode(), plan.needH2, plan.needFlowRank,
+            plan.customFieldLoadPlan.bulkFieldIds, plan.customFieldLoadPlan.deferredListFieldIds,
+        ]);
+    }
+
+    async function __tmLoadVerifiedTaskIndex(store, docIds, options, memoryPlan = null) {
+        const { reject } = options;
+        if (!(options.docUpdatedMap instanceof Map)) return reject('no-document-map');
+        if (__tmTaskIndexReadBusy()) return reject('pending-writes');
+        // A failed earlier count is not equivalent to a count we never requested.
+        if (options.taskCountMapPromise && !(options.taskCountMap instanceof Map)) return reject('count-unavailable');
+        const view = state.viewMode;
+        const token = __tmCaptureTaskReadToken(docIds);
+        let revision = __tmTaskIndexStoreRevision;
+        const readKey = __tmVerifiedIndexReadKey(options.groupId);
+        // The scope and projection plan are expensive. Recompute once per settings
+        // save, not in every repair batch or field hydration guard.
+        let checkedAt = token.settingsUpdatedAt;
+        const readError = () => {
+            if (!options.isCurrent()) return 'caller-stale';
+            if (state.viewMode !== view) return 'view-changed';
+            if (__tmTaskIndexReadBusy()) return 'pending-writes';
+            const reason = __tmTaskReadStaleReason(token);
+            if (reason) return reason;
+            const updatedAt = SettingsStore.data.settingsUpdatedAt || 0;
+            if (checkedAt !== updatedAt && readKey !== __tmVerifiedIndexReadKey(options.groupId)) return 'read-settings';
+            checkedAt = updatedAt;
+            return '';
+        };
+        const singleSave = () => __tmTaskIndexStoreOrigin === 'save' && __tmTaskIndexStoreCache
+            && __tmTaskIndexStoreRevision === revision + 1 && readKey === __tmVerifiedIndexReadKey(options.groupId);
+        let stale = '';
+        const isCurrent = () => {
+            stale ||= readError();
+            if (stale) return false;
+            if (store === __tmTaskIndexStoreCache && revision === __tmTaskIndexStoreRevision) return true;
+            // Include absent documents: adding an entry for a gap changes the plan.
+            if (store && singleSave() && docIds.every(id => store.docs[id] === __tmTaskIndexStoreCache.docs[id])) {
+                store = __tmTaskIndexStoreCache;
+                revision = __tmTaskIndexStoreRevision;
+                return true;
+            }
+            stale = 'index-replaced';
+            return false;
+        };
+        // Never rebase the caller, source or settings token. Only the index can
+        // change, and the second attempt gets no old plan, rows or host proof.
+        const attempt = plan => __tmTryVerifiedTaskIndex(store, docIds, options, isCurrent, token.settings, plan);
+        let result = await attempt(memoryPlan);
+        if (!result && stale === 'index-replaced' && !readError() && singleSave()) {
+            stale = '';
+            store = __tmTaskIndexStoreCache;
+            revision = __tmTaskIndexStoreRevision;
+            result = await attempt();
+        }
+        return result;
+    }
+
+    // Keep verified values off the shared disk entry: its original bytes are
+    // the baseline for a later cross-window merge. An absent value in a complete
+    // receipt means cleared, never fall back to the older disk hint.
+    let __tmVerifiedIndexFields = new WeakMap();
+
+    function __tmPlanIndexFields(plan, fields, settings) {
+        const entries = new Map();
+        if (!fields?.length) return entries;
+        const now = Date.now();
+        for (const [id, { indexEntry: entry }] of plan.docs) {
+            // Only the actual index entries selected by this plan can own receipts.
+            if (!entry?.blocks.length || plan.reload.has(id)) continue;
+            // Capture before the first build yield. Even an unverified first
+            // read must notice a cache invalidation during the attribute query.
+            const proof = __tmVerifiedIndexFields.get(entry) || {};
+            __tmVerifiedIndexFields.set(entry, proof);
+            const reuse = proof.settings === settings && __tmIsTaskSessionFresh(proof.at, undefined, now)
+                && fields.every(field => proof.ids.includes(field));
+            entries.set(id, { entry, proof, values: reuse ? proof.values : null, settings });
+        }
+        return entries;
+    }
+
+    function __tmRememberVerifiedIndexFields(entries, fields) {
+        for (const { entry, proof, values, settings } of entries.values()) {
+            if (values || __tmVerifiedIndexFields.get(entry) !== proof) continue;
+            // This optimization must not undo an already successful restore.
+            try {
+                const verified = new Map();
+                const complete = entry.blocks.every(({ id }) => {
+                    const task = state.flatTasks[id];
+                    if (!task || globalThis.__tmTaskStore?.hasPendingOverlay?.(id) || !__tmHasLoadedCustomFields(task, fields)) return false;
+                    const value = __tmCompactTaskIndexValue(task.customFieldValues);
+                    if (value) verified.set(id, value);
+                    return true;
+                });
+                if (complete) __tmVerifiedIndexFields.set(entry, { settings, ids: fields.slice(), at: Date.now(), values: verified });
+            } catch (e) { __tmVerifiedIndexFields.delete(entry); }
+        }
+    }
+
+    async function __tmTryVerifiedTaskIndex(store, docIds, options, isCurrent, settings, memoryPlan = null) {
+        const { reject } = options;
+        const plan = memoryPlan || __tmPlanTaskIndexRead(store, docIds, options);
+        if (!plan) return reject('no-usable-rows');
+        if (options.taskCountMap && !__tmShouldRepairTaskIndex(plan, options.taskCountMap)) return reject('repair-budget');
+        const flushBeforeProbe = options.verifyColdIndex || plan.fenced.size > 0;
+        if (flushBeforeProbe) {
+            const flushed = await __tmFlushSqlTransactionsSafe('verify-task-index');
+            if (!flushed) return reject('flush-failed');
+            if (!isCurrent()) return reject('stale-after-flush');
+        }
+        const revisions = await __tmVerifyTaskIndexRead(plan, options);
+        if (!revisions) return null;
+        if (!isCurrent()) return reject('stale-after-probe');
+        const taskCountMap = options.taskCountMap || new Map(docIds.map(id => [id, revisions.get(id).taskCount]));
+        const changed = [...plan.reload];
+        for (const id of changed) plan.treeDocs.delete(id);
+        if (!__tmShouldRepairTaskIndex(plan, taskCountMap)) return reject('repair-budget');
+        const repairedIndexDocs = changed.length
+            ? await __tmStageTaskIndexRepairs(changed, revisions, isCurrent, options, flushBeforeProbe) : new Map();
+        if (!isCurrent()) return reject('stale-after-repair');
+        if (!repairedIndexDocs) return null;
+
+        // Keep the old tree live while constructing the new one. Physical rows
+        // are checked as a whole before recurrence expansion and a single publish.
+        const fields = options.sessionRead?.customFieldIds;
+        const fieldEntries = __tmPlanIndexFields(plan, fields, settings);
+        const repairedFieldEntries = new Map();
+        if (fields?.length) {
+            for (const [id, entry] of repairedIndexDocs) {
+                if (!entry.blocks.length) continue;
+                const proof = {};
+                __tmVerifiedIndexFields.set(entry, proof);
+                repairedFieldEntries.set(id, { entry, proof, values: null, settings });
+            }
+        }
+        const strict = { ...options, repairedIndexDocs, taskCountMap, treeDocs: plan.treeDocs, fieldEntries,
+            docUpdatedMap: new Map(docIds.map(id => [id, revisions.get(id).docUpdated])),
+            strictDocUpdated: true, allowPartial: false, taskCountOverageTolerance: 0 };
+        const staged = { taskTree: [], missingDocIds: [], staleDocIds: [], softStaleDocIds: [] };
+        const size = __TM_TASK_INDEX_REPAIR_BATCH_SIZE;
+        let sliceStart = performance.now();
+        for (let i = 0; i < docIds.length; i += size) {
+            // Only a host-confirmed, empty gap can bypass the ordinary source
+            // guard. It has no reusable rows; keep it in the final scope proof.
+            const ids = docIds.slice(i, i + size);
+            const batch = __tmBuildTaskIndexTaskTreeForDocs(store, plan.fenced.size
+                ? ids.filter(id => !plan.fenced.has(id) || taskCountMap.get(id) !== 0) : ids, strict);
+            if (!batch || batch.missingDocIds.length || batch.staleDocIds.length || batch.softStaleDocIds.length) return reject('incomplete-tree');
+            staged.taskTree.push(...batch.taskTree);
+            if (i + size < docIds.length && performance.now() - sliceStart >= 8) {
+                await (globalThis.scheduler?.yield?.() || new Promise(resolve => setTimeout(resolve, 0)));
+                if (!isCurrent()) return reject('stale-during-build');
+                sliceStart = performance.now();
+            }
+        }
+        if (!isCurrent()) return reject('stale-during-build');
+        const checkDates = (options.verifyColdIndex && state.viewMode === 'checklist')
+            || (options.sessionRead && state.viewMode === 'timeline');
+        let fieldRows = 0;
+        const reused = [];
+        if (fields?.length || checkDates) {
+            const tasks = [];
+            for (const doc of staged.taskTree) {
+                __tmFlattenTaskIndexTree(doc.tasks, fieldEntries.get(doc.id)?.values ? reused : tasks);
+            }
+            if (checkDates) {
+                await __tmHydrateChecklistVisibleDateAttrs(tasks.concat(reused), { force: true, staged: true, isCurrent });
+                if (!isCurrent()) return reject('stale-during-dates');
+            }
+            if (reused.length) {
+                const scoreOptions = { force: true, nowTs: Date.now(), timeInfoMemo: new Map() };
+                for (const task of reused) {
+                    task.__tmLoadedCustomFieldIds = fields.slice();
+                    __tmEnsureTaskPriorityScore(task, scoreOptions);
+                }
+            }
+            if (fields?.length && tasks.length) {
+                const result = await __tmHydrateMissingRuntimeCustomFields(fields, { tasks, staged: true, isCurrent });
+                if (!isCurrent()) return reject('stale-during-fields');
+                if (!result?.queryComplete) return reject('incomplete-fields');
+                fieldRows = result.taskCount;
+            }
+        }
+        if (flushBeforeProbe || changed.length || fieldRows || reused.length || checkDates) {
+            // Empty documents need a revision too, even when pruned from the tree
+            // and the sidebar still shows their pre-deletion timestamp.
+            const proofDocs = staged.taskTree.slice();
+            const visible = new Set(proofDocs.map(doc => doc.id));
+            for (const id of docIds) {
+                if (!visible.has(id)) proofDocs.push({ id, docUpdated: revisions.get(id).docUpdated, tasks: [] });
+            }
+            const proof = await __tmCheckTaskIndexRevisions(docIds, proofDocs, 1500);
+            if (!isCurrent()) return reject('stale-after-recheck');
+            if (proof.status !== 'unchanged' || proof.docCount !== docIds.length) return reject('recheck-' + proof.status);
+        }
+        for (const [id, entry] of plan.treeDocs) {
+            if (entry.checkpoint && __tmDocSessionTaskCache.get(id) !== entry.checkpoint) return reject('session-replaced');
+        }
+        for (const { entry, proof } of fieldEntries.values()) {
+            if (__tmVerifiedIndexFields.get(entry) !== proof) return reject('fields-invalidated');
+        }
+        const restored = __tmRestoreTaskIndexIntoState(store, strict, staged);
+        if (!restored) return reject('restore-coverage');
+        __tmRememberVerifiedIndexFields(new Map([...fieldEntries, ...repairedFieldEntries]), fields);
+        const sessionPlan = options.sessionRead || options.sessionCheckpoint;
+        if (sessionPlan) {
+            // Both restored index rows and repaired rows were checked against the
+            // same complete scope proof. Empty documents need explicit zero
+            // checkpoints; otherwise a later view cannot distinguish them from
+            // documents that were never read.
+            __tmRememberDocSessionTaskEntries(state.taskTree, {
+                docIds, readPlan: { h2Ready: !!sessionPlan.needH2, flowReady: true },
+                emptyDocIds: docIds.filter(id => taskCountMap.get(id) === 0),
+            });
+        }
+        if (repairedIndexDocs.size && __tmPublishVerifiedTaskIndexRepairs(repairedIndexDocs)) {
+            const entries = Array.from(repairedIndexDocs.values());
+            __tmRememberTaskIndexEntriesForCheckpoint(entries, { readToken: restored.repairRead });
+            __tmSchedulePersistTaskIndex({ docIds: Array.from(repairedIndexDocs.keys()), pendingOnly: true });
+        }
+        restored.taskCountMap = taskCountMap;
+        if (changed.length) restored.repairedDocIds = changed;
+        return restored;
     }
 
     // A group switch can see an older document list than the index. Confirm
@@ -5084,23 +5916,12 @@
             candidates.push({ id, docUpdated: entry.docUpdated, tasks: entry.blocks });
         }
         if (!candidates.length) return null;
-        const busy = () => globalThis.__tmTaskMutations?.hasPending?.({ includeSettlingCreateOps: true, includeInteractionGateBypassOps: true })
-            || globalThis.__tmTaskStore?.listPendingStructural?.().length;
-        if (busy()) return null;
-        const check = async (ids, taskTree) => {
-            let timer;
-            try {
-                return await Promise.race([
-                    __tmProbeCurrentGroupTaskFreshness({ docIds: ids, taskTree }),
-                    new Promise(resolve => { timer = setTimeout(() => resolve({ status: 'timeout' }), 400); }),
-                ]);
-            } finally { clearTimeout(timer); }
-        };
+        if (__tmTaskIndexReadBusy()) return null;
         const view = state.viewMode;
         const candidateIds = candidates.map(doc => doc.id);
-        const probe = await check(candidateIds, candidates);
+        const probe = await __tmCheckTaskIndexRevisions(candidateIds, candidates);
         if (probe.status === 'changed') options.onIndexConflict?.();
-        if (probe.docCount !== candidates.length || busy()) return null;
+        if (probe.docCount !== candidates.length || __tmTaskIndexReadBusy()) return null;
         const verified = new Map(docUpdatedMap);
         for (const doc of candidates) verified.set(doc.id, doc.docUpdated);
         if (probe.status === 'unchanged') return { docUpdatedMap: verified };
@@ -5114,67 +5935,109 @@
             return null;
         }
 
-        // Keep the replacement blocks private. The strict restore still checks physical
-        // coverage and expands recurrence only once, after the entire scope is verified.
-        const isCurrent = () => options.isCurrent() && store === __tmTaskIndexStoreCache && state.viewMode === view && !busy();
-        if (!isCurrent()) return null;
-        const repaired = await __tmRefreshAffectedDocsIncrementally({
-            docIds: changed, snapshotTree: [], physicalTasksOnly: true, docFreshnessMap: probe.docFreshnessMap,
-            forceDocRefresh: true, forcePositionRank: true, allowUnloadedDocIds: true,
-            commitView: false, persistCaches: false, isCurrent, reason: 'group-switch-index',
-        });
-        if (!isCurrent() || !repaired?.taskTree) return null;
-        const repairedIndexDocs = new Map();
-        for (const id of changed) {
-            const doc = repaired.taskTree.find(item => item.id === id);
-            if (!doc?.docUpdated) return null;
-            const blocks = Object.values(__tmBuildFlatTasksFromTaskSnapshotTree([doc]));
-            if (blocks.length !== taskCountMap.get(id)
-                || blocks.some(block => block.incomplete || !block.hash || !block.updated || block.root_id !== id)) return null;
-            repairedIndexDocs.set(id, { ...doc, blocks, taskCount: blocks.length, updatedAt: Date.now() });
-            verified.set(id, doc.docUpdated);
-        }
-        const scope = await check(docIds, docIds.map(id => repairedIndexDocs.get(id) || {
+        const isCurrent = () => options.isCurrent() && store === __tmTaskIndexStoreCache && state.viewMode === view && !__tmTaskIndexReadBusy();
+        const repairedIndexDocs = await __tmStageTaskIndexRepairs(changed, probe.docFreshnessMap, isCurrent);
+        if (!repairedIndexDocs || !isCurrent()) return null;
+        for (const [id, doc] of repairedIndexDocs) verified.set(id, doc.docUpdated);
+        const scope = await __tmCheckTaskIndexRevisions(docIds, docIds.map(id => repairedIndexDocs.get(id) || {
             id, docUpdated: store.docs[id]?.docUpdated || verified.get(id), tasks: store.docs[id]?.blocks || [],
-        }));
+        }), 1500);
         if (!isCurrent() || scope.status !== 'unchanged' || scope.docCount !== docIds.length) return null;
         return { docUpdatedMap: verified, repairedIndexDocs };
     }
 
+    async function __tmStageTaskIndexRepairs(changed, docFreshnessMap, isCurrent, options = {}, flushed = false) {
+        const { sessionRead, reject = () => null } = options;
+        // One SQL visibility barrier for the whole read. All batches are private;
+        // the caller must prove the entire scope again before publishing anything.
+        if (!isCurrent()) return reject('read-stale');
+        if (!flushed) {
+            const ok = await __tmFlushSqlTransactionsSafe('group-switch-index');
+            if (!ok) return reject('flush-failed');
+        }
+        const replacements = new Map();
+        const size = __TM_TASK_INDEX_REPAIR_BATCH_SIZE;
+        for (let i = 0; i < changed.length; i += size) {
+            if (i) await (globalThis.scheduler?.yield?.() || new Promise(resolve => setTimeout(resolve, 0)));
+            if (!isCurrent()) return reject('read-stale');
+            const batch = changed.slice(i, i + size);
+            const repaired = await __tmRefreshAffectedDocsIncrementally({
+                docIds: batch, snapshotTree: [], physicalTasksOnly: true, docFreshnessMap, skipFlush: true, sessionRead,
+                forceDocRefresh: true, forcePositionRank: true, allowUnloadedDocIds: true,
+                commitView: false, persistCaches: false, isCurrent, reason: 'group-switch-index',
+            });
+            if (!isCurrent() || !repaired?.taskTree) return reject('repair-failed');
+            for (const id of batch) {
+                const meta = docFreshnessMap.get(id);
+                const doc = repaired.taskTree.find(item => item.id === id)
+                    || (meta.taskCount === 0 && { id, docUpdated: meta.docUpdated, tasks: [], inTaskTree: false });
+                if (!doc?.docUpdated || doc.docUpdated !== meta.docUpdated) return reject('repair-revision');
+                const blocks = Object.values(__tmBuildFlatTasksFromTaskSnapshotTree([doc]));
+                if (blocks.length !== meta.taskCount
+                    || blocks.some(block => block.incomplete || !block.hash || !block.updated || block.root_id !== id)) return reject('repair-coverage');
+                replacements.set(id, { ...doc, blocks, taskCount: blocks.length, updatedAt: Date.now(),
+                    fieldReadKey: globalThis.__tmTaskStore?.fieldReadKey?.(),
+                    sourceVersion: globalThis.__tmTaskStore?.sourceVersion?.([id]) });
+            }
+        }
+        return replacements;
+    }
+
     async function __tmLoadTaskIndexForScope(options = {}) {
+        const reject = () => null;
         try {
             const opts = (options && typeof options === 'object') ? options : {};
             const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || []);
-            if (!docIds.length) {
-                return null;
-            }
-            if (opts.cachedOnly && !__tmTaskIndexStoreCache) {
-                __tmScheduleWarmTaskIndexStore(2200);
-                return null;
-            }
-            const storePromise = opts.cachedOnly
-                ? Promise.resolve(__tmTaskIndexStoreCache)
-                : __tmLoadTaskIndexStore({ force: !!opts.force });
+            if (!docIds.length) return reject('empty-scope');
             const countPromise = opts.taskCountMapPromise
                 ? Promise.resolve(opts.taskCountMapPromise).then((meta) => meta?.map || null).catch(() => null)
                 : Promise.resolve(null);
-            const [store, promisedTaskCountMap] = await Promise.all([storePromise, countPromise]);
-            if (opts.isCurrent && !opts.isCurrent()) {
-                return null;
+            // A read-only preview may cover many pruned empty documents. Skip the
+            // cold V8 file for a small expansion; freshness must still prove every
+            // document (including each zero) and the normal repair budget applies.
+            let memoryPlan = null;
+            if (opts.loadIndexOnDemand && opts.sessionRead && !opts.force && !__tmTaskIndexStoreCache
+                && (opts.previewDocs || docIds.every(id => __tmDocSessionTaskCache.has(id)))) {
+                const taskCountMap = opts.taskCountMap || await countPromise;
+                if (opts.isCurrent && !opts.isCurrent()) return reject('read-stale');
+                const plan = __tmPlanTaskIndexRead(null, docIds, { ...opts, taskCountMap });
+                if (plan && opts.previewDocs) {
+                    const gaps = docIds.filter(id => !plan.treeDocs.has(id) && opts.previewDocs.get(id) !== null);
+                    if (gaps.length <= __TM_TASK_INDEX_REPAIR_BATCH_SIZE) memoryPlan = plan;
+                } else if (plan?.treeDocs.size === docIds.length) memoryPlan = plan;
             }
-            const restoreOptions = { ...opts, taskCountMap: opts.taskCountMap || promisedTaskCountMap || undefined };
+            if (opts.cachedOnly && !__tmTaskIndexStoreCache && !memoryPlan) {
+                __tmScheduleWarmTaskIndexStore(2200);
+                return reject('cold-store');
+            }
+            const storePromise = opts.cachedOnly || memoryPlan
+                ? Promise.resolve(__tmTaskIndexStoreCache)
+                : __tmLoadTaskIndexStore({ force: !!opts.force });
+            const [store, promisedTaskCountMap] = await Promise.all([storePromise, countPromise]);
+            if (opts.isCurrent && !opts.isCurrent()) return reject('read-stale');
+            const restoreOptions = { ...opts, reject, taskCountMap: opts.taskCountMap || promisedTaskCountMap || undefined };
+            if (opts.loadIndexOnDemand) {
+                if (!docIds.some(id => store?.docs?.[id] || opts.previewDocs?.has(id)
+                    || (opts.sessionRead && __tmDocSessionTaskCache.has(id)))) {
+                    return reject('no-candidates');
+                }
+                const restored = await __tmLoadVerifiedTaskIndex(store, docIds, restoreOptions, memoryPlan);
+                if (!restored) opts.onIndexConflict?.();
+                return restored;
+            }
             if (opts.strictDocUpdated && opts.recheckNewerIndexDocs) {
                 const verified = await __tmRecheckNewerTaskIndexDocs(store, docIds, restoreOptions);
                 if ((opts.isCurrent && !opts.isCurrent()) || store !== __tmTaskIndexStoreCache) {
-                    return null;
+                    return reject('read-stale');
                 }
                 if (verified) Object.assign(restoreOptions, verified);
             }
             const restored = __tmRestoreTaskIndexIntoState(store, restoreOptions);
             if (restored && restoreOptions.repairedIndexDocs) restored.repairedDocIds = [...restoreOptions.repairedIndexDocs.keys()];
-            return restored;
+            return restored || reject('restore-failed');
         } catch (e) {
-            return null;
+            if (options?.loadIndexOnDemand) options.onIndexConflict?.();
+            return reject('exception');
         }
     }
 
@@ -5235,7 +6098,7 @@
         __tmTaskIndexSaveTimer = null;
         __tmTaskIndexPendingDocs.clear();
         __tmTaskIndexFirstDirtyAt = 0;
-        try { __tmTaskIndexStoreCache = null; } catch (e) {}
+        __tmPublishTaskIndexStore(null, 'cleared');
         try { __tmTaskIndexStoreLoadPromise = null; } catch (e) {}
     }
 
@@ -5272,7 +6135,7 @@
     }
 
     function __tmSchedulePersistTaskIndex(options = {}, indexReads = null) {
-        if (globalThis.__tmSuppressStorageWrites === true) return false;
+        if (globalThis.__tmSuppressStorageWrites === true || state.__tmBoardSnapshotPreview) return false;
         const opts = (options && typeof options === 'object') ? options : {};
         const docIds = __tmNormalizeTaskSnapshotDocIds(opts.docIds || state.__tmLoadedDocIdsForTasks || []);
         if (!docIds.length) return false;
@@ -5303,7 +6166,7 @@
         __tmTaskIndexSaveTimer = setTimeout(() => {
             __tmTaskIndexSaveTimer = null;
             const runSave = () => {
-                if (saveGeneration !== __tmTaskIndexSaveGeneration) return;
+                if (saveGeneration !== __tmTaskIndexSaveGeneration || state.__tmBoardSnapshotPreview) return;
                 let backgroundWaitMs = 0;
                 try { backgroundWaitMs = Math.max(backgroundWaitMs, __tmGetHighPriorityInteractionWaitMs(120)); } catch (e) {}
                 try {
@@ -6391,7 +7254,7 @@
             && typeof __tmCustomBoardUsesHeadingGroups === 'function'
             && (__tmGetActiveCustomBoardSet()?.boards || []).some(__tmCustomBoardUsesHeadingGroups);
         const docHeadingSubgroupActive = customBoardHeadingGroupingActive
-            || (!!state.groupByDocName && SettingsStore?.data?.docH2SubgroupEnabled !== false);
+            || (!!state.groupByDocName && (state.groupByHeadingName || SettingsStore?.data?.docH2SubgroupEnabled !== false));
         const kanbanHeadingGroupingActive = typeof __tmGetKanbanBoardMode === 'function'
             ? __tmGetKanbanBoardMode() === 'heading'
             : !!SettingsStore?.data?.kanbanHeadingGroupMode;
@@ -6517,15 +7380,18 @@
     async function __tmHydrateMissingRuntimeCustomFields(fieldIds, options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         const requestedFieldIds = __tmNormalizeCustomFieldIdList(fieldIds);
+        if (opts.staged && !Array.isArray(opts.tasks)) return { queryComplete: false, taskCount: 0 };
         const taskStore = globalThis.__tmTaskStore;
         const flatTasks = taskStore?.getFlatMap?.() || state.flatTasks || {};
         const loadedTasks = (Array.isArray(opts.tasks) ? opts.tasks : Object.values(flatTasks))
             .filter((task) => task && typeof task === 'object');
-        if (!loadedTasks.length) return { queryComplete: false, taskCount: 0 };
-        const tasks = loadedTasks.filter((task) => opts.onlyMissing === false || opts.forceFresh === true
-            || (task.__tmLoadedAllCustomFields !== true
-                && requestedFieldIds.some((id) => !(task.__tmLoadedCustomFieldIds || []).includes(id))))
-            .map((task) => ({ ...task }));
+        // A partial attribute read inherits unrequested values. Never inherit
+        // an optimistic edit into the receipt; reapply it to the mirrors below.
+        const targets = loadedTasks.filter((task) => opts.onlyMissing === false || opts.forceFresh === true
+            || !__tmHasLoadedCustomFields(task, requestedFieldIds));
+        const tasks = targets.map(task => taskStore?.hasPendingOverlay?.(task.id)
+                ? taskStore.getConfirmed(task.id) || { id: task.id, root_id: task.root_id || task.docId }
+                : { ...task });
         if (!tasks.length) return { queryComplete: true, taskCount: 0 };
         const readToken = taskStore?.captureRead?.();
         const isCurrent = () => flatTasks === (taskStore?.getFlatMap?.() || state.flatTasks)
@@ -6533,7 +7399,7 @@
             && (!readToken || taskStore.isReadCurrent(readToken) === true);
         const meta = await __tmAttachCustomFieldAttrsToTasks(tasks, {
             fieldIds: requestedFieldIds,
-            forceFresh: opts.forceFresh === true,
+            forceFresh: opts.staged === true || opts.forceFresh === true,
             isCurrent,
         });
         if (meta?.queryComplete === false || !isCurrent()) {
@@ -6550,10 +7416,19 @@
                     ...(task.__tmLoadedCustomFieldIds || []), ...requestedFieldIds,
                 ]),
                 customFieldValues: __tmNormalizeTaskCustomFieldValues(
-                    rawValues, MetaStore.get(task.id)?.customFieldValues, { customFieldDefs }
+                    rawValues, taskStore?.hasPendingOverlay?.(task.id) ? null : MetaStore.get(task.id)?.customFieldValues, { customFieldDefs }
                 ),
             };
         });
+        // A verified read owns private rows until the final whole-scope proof.
+        // Do not patch the outgoing view or acknowledge fields in TaskStore here.
+        if (opts.staged) {
+            targets.forEach((row, i) => {
+                Object.assign(row, patches[i]);
+                __tmEnsureTaskPriorityScore(row, { force: true });
+            });
+            return { queryComplete: true, taskCount: patches.length };
+        }
         const patchesById = new Map(patches.map((patch) => [patch.id, patch]));
         // Capture each live copy once, before acceptance can update the flat index in place.
         const signature = (values) => values && Object.keys(values).length
@@ -6570,12 +7445,6 @@
         (state.filteredTasks || []).forEach(collect);
         (state.otherBlocks || []).forEach(collect);
         const boardJob = state.__tmProgressiveViewRender;
-        // Include explicit blanks in the receipt so merging with the confirmed
-        // base cannot revive a field cleared in the host document.
-        taskStore?.acceptAuthoritative?.(patches.map((patch) => ({
-            ...patch,
-            customFieldValues: { ...patch.__customFieldRawValues, ...patch.customFieldValues },
-        })));
         const changedTaskIds = new Set();
         previousValues.forEach((before, task) => {
             if (before === null) return;
@@ -6584,8 +7453,17 @@
             task.customFieldValues = { ...patch.customFieldValues };
             task.__tmLoadedCustomFieldIds = patch.__tmLoadedCustomFieldIds.slice();
             __tmMergeLocalTaskPatchIntoTask(task);
-            if (before !== signature(task.customFieldValues)) changedTaskIds.add(task.id);
+            if (before !== signature(task.customFieldValues)) {
+                changedTaskIds.add(task.id);
+                if (typeof __tmEnsureTaskPriorityScore === 'function') __tmEnsureTaskPriorityScore(task, { force: true });
+            }
         });
+        // Include explicit blanks in the receipt so merging with the confirmed
+        // base cannot revive a field cleared in the host document.
+        taskStore?.acceptAuthoritative?.(patches.map((patch) => ({
+            ...patch,
+            customFieldValues: { ...patch.__customFieldRawValues, ...patch.customFieldValues },
+        })), { changedFieldTaskIds: changedTaskIds });
         if (!changedTaskIds.size && boardJob && typeof __tmResumeKanbanAfterFieldReceipt === 'function') {
             __tmResumeKanbanAfterFieldReceipt(boardJob);
         }
@@ -6598,7 +7476,7 @@
                 try { globalThis.__tmTaskSnapshotService?.schedulePersist?.({ changedDocIds }); } catch (e) {}
             }
         }
-        return { ...meta, queryComplete: true, taskCount: tasks.length, changedTaskCount: changedTaskIds.size, changedDocIds };
+        return { ...meta, queryComplete: true, taskCount: tasks.length, changedTaskCount: changedTaskIds.size, changedTaskIds, changedDocIds };
     }
 
     function __tmCollectCustomFieldIdsForBulkTaskLoad(options = {}) {
@@ -7710,7 +8588,7 @@
         return Math.max(step, Math.min(filteredCount, Number(state?.listRenderLimit) || step));
     }
 
-    function __tmBuildCurrentViewDomRenderSignature(modeInput = '') {
+    function __tmBuildCurrentViewDomRenderSignature(modeInput = '', options = {}) {
         const mode = String(modeInput || state?.viewMode || '').trim() || 'list';
         if (mode !== 'list' && mode !== 'checklist') return '';
         try {
@@ -7758,10 +8636,13 @@
                 String(state?.currentRule || '').trim(),
                 String(state?.searchKeyword || '').trim(),
                 __tmGetTaskSearchFields().join(','),
-                String(state?.listRenderSignature || '').trim(),
+                options.useMountedWindow === true
+                    ? __tmBuildVisibleTaskWindowContentSignature(filtered, limit)
+                    : String(state?.listRenderSignature || '').trim(),
                 String(limit),
                 String(filtered.length),
                 String(state?.groupByDocName ? 1 : 0),
+                String(state?.groupByHeadingName ? 1 : 0),
                 String(state?.groupByTaskName ? 1 : 0),
                 String(state?.groupByTime ? 1 : 0),
                 String(state?.quadrantEnabled ? 1 : 0),
@@ -7863,6 +8744,7 @@
             queryComplete: attachMeta?.queryComplete !== false,
             taskCount: Number(attachMeta?.taskCount || 0),
             changedTaskCount: Number(attachMeta?.changedTaskCount ?? attachMeta?.taskCount ?? 0),
+            changedTaskIds: attachMeta?.changedTaskIds,
             changedDocIds: attachMeta?.changedDocIds || [],
             fieldCount: requestedFieldIds.length,
             cacheHitCount: Number(attachMeta?.cacheHitCount || 0),
@@ -10633,7 +11515,7 @@
                                     this.data.taskTemplateLibrary = __tmNormalizeTaskTemplateLibrary(cloudData.taskTemplateLibrary);
                                 }
                                 applyDedicatedTaskTemplateLibrary();
-                                const validModes = new Set(['none', 'doc', 'time', 'quadrant', 'task']);
+                                const validModes = new Set(['none', 'doc', 'headingName', 'time', 'quadrant', 'task']);
                                 if (!validModes.has(String(this.data.groupMode || ''))) {
                                     // groupMode 无效时，根据标志位推导模式
                                     const q = !!(this.data.quadrantConfig && this.data.quadrantConfig.enabled);
@@ -10642,7 +11524,7 @@
                                 // 根据 groupMode 设置标志位，但 groupByTaskName 只在 groupMode === 'task' 时才设置为 true
                                 // 这样切换到其他模式后，groupByTaskName 的值会被保留，设置开关就不会被关闭
                                 // 但需要在 groupMode === 'none' 时额外检查 groupByTaskName 是否为 true，如果是则设置为 'task'
-                                if (this.data.groupMode === 'doc') {
+                                if (this.data.groupMode === 'doc' || this.data.groupMode === 'headingName') {
                                     this.data.groupByDocName = true;
                                     this.data.groupByTime = false;
                                     this.data.quadrantConfig = this.data.quadrantConfig || {};
@@ -11307,7 +12189,7 @@
             this.data.otherBlockRefs = __tmNormalizeOtherBlockRefs(this.data.otherBlockRefs);
             __tmNormalizeCheckboxStatusBindingConfig(this.data, true);
             this.data.customDurationOptions = __tmNormalizeCustomDurationOptions(this.data.customDurationOptions);
-            const validModes = new Set(['none', 'doc', 'time', 'quadrant', 'task']);
+            const validModes = new Set(['none', 'doc', 'headingName', 'time', 'quadrant', 'task']);
             if (!validModes.has(String(this.data.groupMode || ''))) {
                 // groupMode 无效时，根据标志位推导模式
                 const q = !!(this.data.quadrantConfig && this.data.quadrantConfig.enabled);
@@ -11320,7 +12202,7 @@
             // 根据 groupMode 设置标志位，但 groupByTaskName 只在 groupMode === 'task' 时才设置为 true
             // 这样切换到其他模式后，groupByTaskName 的值会被保留，设置开关就不会被关闭
             // 但需要在 groupMode === 'none' 时额外检查 groupByTaskName 是否为 true，如果是则设置为 'task'
-            if (this.data.groupMode === 'doc') {
+            if (this.data.groupMode === 'doc' || this.data.groupMode === 'headingName') {
                 this.data.groupByDocName = true;
                 this.data.groupByTime = false;
                 this.data.quadrantConfig = this.data.quadrantConfig || {};
@@ -13181,8 +14063,9 @@
         },
 
         getFieldInfo(fieldValue) {
-            const key = String(fieldValue || '').trim();
+            let key = String(fieldValue || '').trim();
             if (!key) return null;
+            if (key.startsWith('customField:')) key = __tmBuildCustomFieldColumnKey(__tmParseCustomFieldColumnKey(key));
             this.getAvailableFields();
             return this.__availableFieldsMapCache.get(key) || null;
         },
@@ -13725,6 +14608,8 @@
                 return this.taskDateRangeContainsRelative(task, runtime, opts);
             }
             let taskValue = this.getTaskFieldValue(task, fieldInfo || field, opts);
+            // A cleared text field can be absent after a live edit or snapshot packing.
+            if (fieldInfo?.type === 'text' && taskValue == null) taskValue = '';
             if (field === 'customStatus') {
                 const raw = String(taskValue || '').trim();
                 if (raw) {
@@ -14467,6 +15352,7 @@
     const __tmResolvedDocIdsCacheMap = new Map();
     const __tmGroupSessionTaskCache = new Map();
     const __tmDocSessionTaskCache = new Map();
+    const __tmDocSessionCheckpoints = new WeakMap();
     const __tmDocHasTaskQueryCache = new Map();
     const __tmDocEnhanceSnapshotCache = new Map();
     const __tmTaskDocMapCache = new Map();
@@ -14529,6 +15415,16 @@
     let __tmTaskSnapshotSaveInFlight = false;
     let __tmTaskSnapshotLastCheckpointAt = 0;
     const __tmTaskSnapshotPendingDocSaves = new Map();
+
+    function __tmCancelTaskSnapshotPendingSave(pending) {
+        if (!pending || typeof pending !== 'object') return;
+        pending.cancelled = true;
+        for (const handle of [pending.timer, pending.captureTimer]) {
+            if (handle) try { clearTimeout(handle); } catch (e) {}
+        }
+        pending.timer = null;
+        pending.captureTimer = null;
+    }
     let __tmTaskSnapshotStoreCache = null;
     let __tmTaskSnapshotStoreLoadPromise = null;
     let __tmTaskSnapshotStoreLoadedAt = 0;
@@ -16394,30 +17290,20 @@
         try { globalThis.__tmMarkDocTitleMarkersDirty?.(null, { tasks: true }); } catch (e) {}
     }
 
-    function __tmPruneDocSessionTaskCache(options = {}) {
-        const opts = (options && typeof options === 'object') ? options : {};
-        const maxEntries = Math.max(40, Math.floor(Number(opts.maxEntries || 260) || 260));
-        const maxAgeMs = Math.max(5 * 60 * 1000, Math.floor(Number(opts.maxAgeMs || 20 * 60 * 1000) || 20 * 60 * 1000));
-        try {
-            const now = Date.now();
-            for (const [docId, entry] of Array.from(__tmDocSessionTaskCache.entries())) {
-                if (!__tmIsLikelyBlockId(String(docId || '').trim()) || !entry || typeof entry !== 'object') {
-                    __tmDocSessionTaskCache.delete(docId);
-                    continue;
-                }
-                if (now - Number(entry?.t || 0) > maxAgeMs) {
-                    __tmDocSessionTaskCache.delete(docId);
-                }
-            }
-            if (__tmDocSessionTaskCache.size <= maxEntries) return;
-            const survivors = Array.from(__tmDocSessionTaskCache.entries())
-                .sort((a, b) => Number(b[1]?.t || 0) - Number(a[1]?.t || 0))
-                .slice(0, maxEntries);
-            __tmDocSessionTaskCache.clear();
-            survivors.forEach(([docId, entry]) => {
-                __tmDocSessionTaskCache.set(docId, entry);
-            });
-        } catch (e) {}
+    function __tmPruneDocSessionTaskCache() {
+        // Insertion order is checkpoint order. Bound both tiny-document groups and
+        // heavy trees; pruning never removes the mounted view or the disk index.
+        const cutoff = Date.now() - 20 * 60 * 1000;
+        let rows = 0;
+        for (const [id, entry] of __tmDocSessionTaskCache) {
+            if (entry.t < cutoff) __tmDocSessionTaskCache.delete(id);
+            else rows += entry.taskCount;
+        }
+        for (const [id, entry] of __tmDocSessionTaskCache) {
+            if (rows <= __TM_TASK_INDEX_QUERY_LIMIT) break;
+            rows -= entry.taskCount;
+            __tmDocSessionTaskCache.delete(id);
+        }
     }
 
     async function __tmFillDocHasTasksMap(docIds, tasksMap) {
@@ -16625,9 +17511,11 @@
 
     function __tmMarkRuntimeCleanupRequested() {
         __tmRuntimeCleanupRequested = true;
+        state.__tmSnapshotWarmController?.abort();
         __tmTaskReadGeneration += 1;
         __tmTaskReadInFlight.clear();
         __tmDocMetaReadInFlight.clear();
+        __tmTaskSnapshotPendingDocSaves.forEach(__tmCancelTaskSnapshotPendingSave);
         __tmTaskSnapshotPendingDocSaves.clear();
         try {
             __tmIdleTaskTimeoutHandles.forEach((timer) => {
@@ -16669,6 +17557,8 @@
                 clearTimeout(__tmTaskSnapshotSaveTimer);
                 __tmTaskSnapshotSaveTimer = null;
             }
+            __tmTaskSnapshotPendingDocSaves.forEach(__tmCancelTaskSnapshotPendingSave);
+            __tmTaskSnapshotPendingDocSaves.clear();
             __tmTaskSnapshotSaveGeneration += 1;
         } catch (e) {}
         try {
@@ -17261,16 +18151,21 @@
                     const readToken = globalThis.__tmTaskStore?.captureRead?.(chunk) || null;
                     const isCurrent = () => saveGeneration === __tmTaskIndexSaveGeneration
                         && (!readToken || globalThis.__tmTaskStore?.isReadCurrent?.(readToken) === true);
+                    const changed = !!globalThis.__tmTaskStore?.sourceVersion?.(chunk);
+                    if (changed && !await __tmFlushSqlTransactionsSafe('task-index-prewarm')) {
+                        chunk.forEach(id => __tmTaskIndexPrewarmState.pendingDocIds.delete(id));
+                        continue;
+                    }
                     const res = await API.getTasksByDocuments(chunk, queryLimit, {
                         doneOnly: false,
-                        forceFresh: false,
+                        forceFresh: changed,
                         skipParentTaskJoin: false,
                         skipDocJoin: true,
                         customFieldIds: bulkCustomFieldIds,
                         isCurrent,
                     });
                     if (!isCurrent() || res?.stale === true) continue;
-                    if (res?.readFailure || res?.cancelled || !Array.isArray(res?.tasks)) {
+                    if (res?.readFailure || res?.cancelled || res?.limitReached || res?.limitReachedDocIds?.length || !Array.isArray(res?.tasks)) {
                         chunk.forEach(id => __tmTaskIndexPrewarmState.pendingDocIds.delete(id));
                         continue;
                     }
@@ -17926,12 +18821,18 @@
                 impacts = [];
                 resolutionFailed = true;
             }
+            const external = new Set();
             (Array.isArray(impacts) ? impacts : []).forEach((impact) => {
                 const docId = String(impact?.docId || '').trim();
                 if (docId && loadedDocIds.has(docId)) affectedDocIds.add(docId);
                 const taskId = String(impact?.taskId || '').trim();
-                if (taskId) pushTaskId(taskId, docId);
+                if (taskId && docId && !loadedDocIds.has(docId)) external.add(docId);
+                else if (taskId) pushTaskId(taskId, docId);
             });
+            if (external.size) {
+                external.forEach(id => __tmInvalidateTasksQueryCacheByDocId(id));
+                __tmInvalidateUnloadedTaskSources(external, loadedDocIds);
+            }
         }
         return {
             taskIds: out,
@@ -18432,7 +19333,7 @@
                 'root_id', 'docId', 'parent_id', 'parentId', 'parentListId',
                 'parentTaskId', 'parent_task_id', 'parent_list_parent_id', 'parentListParentId',
                 'previousSiblingId', 'previous_sibling_id', 'nextSiblingId', 'next_sibling_id',
-                'level', 'doc_seq', 'resolvedFlowRank', 'resolved_flow_rank', '__tmResolvedFlowRank',
+                'level', 'docSeq', 'doc_seq', 'resolvedFlowRank', 'resolved_flow_rank', '__tmResolvedFlowRank',
             ].forEach((key) => {
                 if (Object.prototype.hasOwnProperty.call(task, key)) authoritative[key] = task[key];
             });
@@ -18473,8 +19374,13 @@
         try { __tmMergeVisibleDateFieldsFromPrevTask(task, prevTask); } catch (e) {}
         try { MetaStore.applyToTask(task); } catch (e) {}
         const docName = task.docName || task.doc_name || prevTask?.docName || prevTask?.doc_name || __tmT("kernel.untitledDocument");
-        try { normalizeTaskFields(task, docName, normalizeOptions); } catch (e) {}
+        normalizeTaskFields(task, docName, normalizeOptions);
+        // A presentation fallback must not become a field receipt. Normalize
+        // independently and retain explicit custom-field clears for store merging.
+        normalizeTaskFields(source, docName, { ...normalizeOptions, receiptOnly: true });
+        source.customFieldValues = { ...source.__customFieldRawValues, ...source.customFieldValues };
         if (prevTask && typeof prevTask === 'object') {
+            task.docSeq = source.docSeq = prevTask.docSeq ?? prevTask.doc_seq ?? task.docSeq;
             try { __tmCopyTaskHeadingContext(task, prevTask); } catch (e) {}
             const prevFlowRank = Number(prevTask.resolvedFlowRank ?? prevTask.resolved_flow_rank ?? prevTask.__tmResolvedFlowRank);
             if (Number.isFinite(prevFlowRank)) {
@@ -18668,7 +19574,7 @@
         try { return JSON.stringify(value ?? null); } catch (e) { return String(value ?? ''); }
     }
 
-    function __tmBuildTaskBlockVisibleDomPatch(prevTask, nextTask) {
+    function __tmBuildTaskBlockVisibleDomPatch(prevTask, nextTask, { includeRepeat = false } = {}) {
         const prev = (prevTask && typeof prevTask === 'object') ? prevTask : null;
         const next = (nextTask && typeof nextTask === 'object') ? nextTask : null;
         if (!prev || !next) return null;
@@ -18676,46 +19582,37 @@
         const nextContent = __tmTaskBlockStringValue(next, ['content', 'raw_content']);
         const prevMarkdown = __tmNormalizeTaskBlockMarkdownWithoutMarker(prev.markdown || '');
         const nextMarkdown = __tmNormalizeTaskBlockMarkdownWithoutMarker(next.markdown || '');
-        const structuralVisibleKeys = [
-            ['repeatRule', 'repeat_rule'],
-            ['repeatState', 'repeat_state'],
-            ['repeatHistory', 'repeat_history'],
-        ];
-        for (const keys of structuralVisibleKeys) {
-            if (__tmTaskBlockJsonValue(__tmTaskBlockScalarValue(prev, keys)) !== __tmTaskBlockJsonValue(__tmTaskBlockScalarValue(next, keys))) {
-                return null;
-            }
-        }
-
         const patch = {};
         if (prevContent !== nextContent || prevMarkdown !== nextMarkdown) patch.content = nextContent;
         if (!!prev.done !== !!next.done) patch.done = !!next.done;
-        const prevStatus = __tmTaskBlockStringValue(prev, ['customStatus', 'custom_status']);
-        const nextStatus = __tmTaskBlockStringValue(next, ['customStatus', 'custom_status']);
-        if (prevStatus !== nextStatus) patch.customStatus = nextStatus;
-        const scalarFields = [
-            ['priority', ['priority']],
-            ['pinned', ['pinned']],
-            ['startDate', ['startDate', 'start_date']],
-            ['completionTime', ['completionTime', 'completion_time']],
-            ['dateMode', ['dateMode', 'date_mode']],
-            ['taskCompleteAt', ['taskCompleteAt', 'task_complete_at']],
-            ['duration', ['duration']],
-            ['tomatoEstimateCount', ['tomatoEstimateCount', 'tomato_estimate_count']],
-            ['tomatoCount', ['tomatoCount', 'tomato_count']],
-            ['customTime', ['customTime', 'custom_time']],
-            ['remark', ['remark']],
-        ];
-        scalarFields.forEach(([field, keys]) => {
-            const prevValue = __tmTaskBlockStringValue(prev, keys);
-            const nextValue = __tmTaskBlockStringValue(next, keys);
-            if (prevValue !== nextValue) patch[field] = nextValue;
-        });
-        try {
-            const prevAttachments = __tmTaskBlockJsonValue(__tmGetTaskAttachmentPaths(prev));
-            const nextAttachments = __tmTaskBlockJsonValue(__tmGetTaskAttachmentPaths(next));
-            if (prevAttachments !== nextAttachments) patch.attachments = __tmGetTaskAttachmentPaths(next);
-        } catch (e) {}
+        // Keep this fast path in step with the same fields used by snapshot
+        // verification. Unsupported changes must reproject, not become no-ops.
+        const schema = globalThis.__tmTaskFieldSchema;
+        const skip = new Set(['content', 'markdown', 'done', 'parentTaskId', ...schema.getGroup('document')]);
+        const scalar = value => value === false ? '' : String(value ?? '').trim();
+        const structured = new Set(schema.getGroup('structured'));
+        for (const field of schema.getFields()) {
+            if (skip.has(field)) continue;
+            const keys = schema.getReadKeys(field);
+            const value = task => field === 'attachments' ? __tmGetTaskAttachmentPaths(task)
+                : __tmTaskBlockScalarValue(task, keys);
+            const before = value(prev), after = value(next);
+            if (before === after) continue;
+            if (structured.has(field)) {
+                const empty = field === 'repeatHistory' ? [] : {};
+                if (__tmTaskBlockJsonValue(before || empty) === __tmTaskBlockJsonValue(after || empty)) continue;
+                if (!includeRepeat && field.startsWith('repeat')) return null;
+                if (field === 'customFieldValues') {
+                    const changes = {};
+                    for (const id of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
+                        if (__tmTaskBlockJsonValue(before[id]) !== __tmTaskBlockJsonValue(after[id])) changes[id] = after[id] ?? '';
+                    }
+                    if (Object.keys(changes).length) patch[field] = changes;
+                    continue;
+                }
+            } else if (scalar(before) === scalar(after)) continue;
+            patch[field] = after;
+        }
         return patch;
     }
 
@@ -18736,6 +19633,7 @@
         };
         const supported = supportedByView[viewMode] || null;
         if (!supported || keys.some((key) => !supported.has(String(key || '').trim()))) return false;
+        if (__tmDoesPatchAffectCurrentGroupOrOrder(tid, nextPatch)) return false;
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'done') && !__tmGetShowCompletedTasksFromSettings()) return false;
         if (viewMode === 'kanban' && (Object.prototype.hasOwnProperty.call(nextPatch, 'done') || Object.prototype.hasOwnProperty.call(nextPatch, 'customStatus'))) return false;
         return true;
@@ -18876,7 +19774,7 @@
                 : null;
             const authoritativeTask = __tmBuildAuthoritativeTaskConfirmationCandidate(row, {
                 documentContentPatch,
-                previousTask: prevTask,
+                previousTask: globalThis.__tmTaskStore?.getConfirmed?.(taskId) || null,
             });
             const nextTask = __tmPrepareTaskBlockIncrementalRow(authoritativeTask, prevTask, normalizeTaskOptions);
             if (!nextTask || !authoritativeTask) return false;
@@ -18911,7 +19809,7 @@
         try {
             globalThis.__tmTaskStore?.acceptAuthoritative?.(
                 patches.map((item) => item.authoritativeTask).filter(Boolean),
-                { docIds: Array.from(changedDocIds) },
+                { docIds: Array.from(changedDocIds), changedFieldTaskIds: new Set(taskIds) },
             );
         } catch (e) {}
         patches.forEach((item) => {
@@ -19112,6 +20010,7 @@
         const snapshotTree = Array.isArray(opts.snapshotTree) ? opts.snapshotTree : null;
         if (snapshotTree && opts.forceDocRefresh !== true) return false;
         const commitView = opts.commitView !== false && opts.refreshView !== false;
+        const verifyingPreview = !snapshotTree && !commitView && opts.reason === 'board-snapshot-refresh' && !!state.__tmBoardSnapshotPreview;
         const viewMode = String(state.viewMode || '').trim();
         const deferRead = (reason) => {
             try { opts.onDeferred?.(reason); } catch (e) {}
@@ -19145,7 +20044,10 @@
         };
         let flushed = false;
         if (opts.committed !== true || opts.forceDocRefresh === true) {
-            try { flushed = await __tmFlushSqlTransactionsSafe('doc-incremental-refresh'); } catch (e) {}
+            try {
+                flushed = (snapshotTree && opts.physicalTasksOnly && opts.skipFlush === true)
+                    || await __tmFlushSqlTransactionsSafe('doc-incremental-refresh');
+            } catch (e) {}
             if (snapshotTree && !flushed) return false;
             if (!guardCurrent()) return false;
         }
@@ -19206,7 +20108,7 @@
             docFreshnessMap = freshness.map;
         }
         const invalidateQueries = () => docIds.forEach((docId) => {
-            try { __tmInvalidateTasksQueryCacheByDocId(docId, { keepVerifiedCandidate: !!snapshotTree }); } catch (e) {}
+            try { __tmInvalidateTasksQueryCacheByDocId(docId, { keepVerifiedCandidate: !!snapshotTree || verifyingPreview }); } catch (e) {}
         });
         invalidateQueries();
         if (viewMode === 'calendar' || opts.invalidateCalendarCache === true) {
@@ -19251,7 +20153,9 @@
                 const recent = __tmFindRecentGroupRepair(id, docFreshnessMap.get(id), repairPlan, editorOrderFor(id));
                 if (!recent) return true;
                 if (repairTree === snapshotTree) repairTree = snapshotTree.slice();
-                repairTree[index] = recent.doc;
+                // Deferred verification publishes the repaired tree directly; don't
+                // expose a private session copy to subsequent edits in that view.
+                repairTree[index] = snapshotTree === state.taskTree ? __tmCloneTaskSnapshotValue(recent.doc, 1) : recent.doc;
                 recentRepairs.set(id, { ...recent.record });
                 return false;
             });
@@ -19274,10 +20178,15 @@
             isCurrent: isReadStillCurrent,
         });
         // After the SQL barrier the document order read is independent of task rows.
-        // At most two non-empty documents. SQL retries discard the entire speculative read.
+        // Overlap the two largest document reads with SQL. Retries discard the speculative read.
         let orderRead = null;
-        if (snapshotTree && needFlowRank && docIds.length <= 2 && typeof API.getDocEnhanceSnapshot === 'function') {
-            const candidates = queryDocIds.filter(id => docFreshnessMap?.get(id)?.taskCount > 0);
+        const overlapOrder = snapshotTree ? docIds.length <= 2 || opts.physicalTasksOnly || opts.reason === 'group-switch-snapshot' : verifyingPreview && flushed;
+        if (overlapOrder && needFlowRank && typeof API.getDocEnhanceSnapshot === 'function') {
+            const candidates = queryDocIds.filter(id => docFreshnessMap?.get(id)?.taskCount > 0 && docFreshnessMap.get(id).taskFingerprint);
+            if (candidates.length > 2) {
+                candidates.sort((a, b) => docFreshnessMap.get(b).taskCount - docFreshnessMap.get(a).taskCount);
+                candidates.length = 2;
+            }
             if (candidates.length) {
                 const headingLevel = String(SettingsStore.data.taskHeadingLevel || 'h2');
                 const promise = __tmMapReadLimited(candidates, async docId => {
@@ -19348,7 +20257,12 @@
         const captureIndexRead = opts.indexReads && flushed && taskStoreReadToken
             && Array.isArray(res.limitReachedDocIds) && !res.limitReachedDocIds.length
             && (Number(res.customFieldRequestedFieldCount) || 0) >= bulkCustomFieldIds0.length;
-        const rowIds = (previousTaskIdsByDoc || captureIndexRead) && __tmBuildDocumentTaskIdMapFromRows(rawRows, docIds);
+        const rowIds = (previousTaskIdsByDoc || captureIndexRead || docFreshnessMap) && __tmBuildDocumentTaskIdMapFromRows(rawRows, docIds);
+        // Compare physical SQL rows only, before pending inserts and repeat instances.
+        if (docFreshnessMap && queryDocIds.some(id => {
+            const expected = docFreshnessMap.get(id)?.taskCount;
+            return Number.isFinite(expected) && rowIds.get(id)?.size !== expected;
+        })) return false;
         const taskSetDiff = previousTaskIdsByDoc && __tmDiffDocumentTaskIdMaps(previousTaskIdsByDoc, rowIds);
         if (taskSetDiff?.changed) {
             forcePositionRank = true;
@@ -19372,9 +20286,7 @@
                 && __tmTaskHasLocalPatchWatermarkForFields(taskId, ['content', 'markdown', 'done'])
                 ? __tmReadLiveDocumentTaskContentPatch(taskId)
                 : null;
-            const previousTask = taskId
-                ? (globalThis.__tmTaskBoundary?.getTask?.(taskId, { includePending: false, preferPending: false }) || null)
-                : null;
+            const previousTask = globalThis.__tmTaskStore?.getConfirmed?.(taskId) || null;
             const candidate = __tmBuildAuthoritativeTaskConfirmationCandidate(row, {
                 documentContentPatch,
                 previousTask,
@@ -19432,6 +20344,13 @@
             ? __tmApplyEditorDocumentTaskOrderToFlowRankMap(taskFlowRankMap, editorOrderSnapshots, new Set(taskIds0))
             : 0;
 
+        // Never publish or checkpoint a partial order/heading read as complete.
+        if (opts.physicalTasksOnly && opts.sessionRead) {
+            const coverage = __tmTaskEnhancementCoverage(taskIds0, h2ContextMap, taskFlowRankMap);
+            if (!coverage.flowReady || (opts.sessionRead.needH2 && !coverage.h2Ready)) {
+                return false;
+            }
+        }
         const tasksByDoc = new Map();
         const nextFlatTasksByDoc = new Map();
         const semanticChangedTaskIds = [];
@@ -19452,6 +20371,7 @@
             visibleDateFallbackTaskIds,
             todayDateKey: __tmNormalizeDateOnly(new Date()),
         };
+        const receiptOptions = { ...normalizeTaskOptions, receiptOnly: true };
         rows.forEach((task) => {
             if (!task || !task.root_id) return;
             const taskId = String(task.id || '').trim();
@@ -19460,7 +20380,11 @@
                 : null;
             try {
                 const mergedTask = __tmBuildAuthoritativeTaskConfirmationCandidate(task, { previousTask: prevTask });
-                ['customFieldValues', '__customFieldRawValues', '__tmLoadedAllCustomFields', '__tmLoadedCustomFieldIds'].forEach((key) => {
+                // Old values can fill a display gap, but a changed document must
+                // prove field coverage itself before the staged read can commit.
+                const keys = opts.physicalTasksOnly ? ['customFieldValues', '__customFieldRawValues']
+                    : ['customFieldValues', '__customFieldRawValues', '__tmLoadedAllCustomFields', '__tmLoadedCustomFieldIds'];
+                keys.forEach((key) => {
                     if (mergedTask && Object.prototype.hasOwnProperty.call(mergedTask, key)) task[key] = mergedTask[key];
                 });
             } catch (e) {}
@@ -19498,14 +20422,17 @@
             } else {
                 __tmApplyTaskHeadingContext(task, '');
             }
-            try {
-                const authoritativeTask = authoritativeTasksById.get(taskId) || null;
-                if (authoritativeTask) {
+            const authoritativeTask = authoritativeTasksById.get(taskId);
+            if (authoritativeTask) {
+                // Normalize the SQL receipt itself, never the optimistic display row.
+                normalizeTaskFields(authoritativeTask, docName, receiptOptions);
+                __tmCopyTaskHeadingContext(authoritativeTask, task);
+                try {
                     __tmConfirmLocalTaskPatchWatermarkFromTask(taskId, authoritativeTask, {
                         readWatermarkRevision: readWatermarkRevisions.get(taskId) || 0,
                     });
-                }
-            } catch (e) {}
+                } catch (e) {}
+            }
             try { __tmMergeLocalTaskPatchIntoTask(task); } catch (e) {}
             if (semanticTargetTaskIds.has(taskId)
                 && (!prevTask || String(prevTask.content || '').trim() !== String(task.content || '').trim())) {
@@ -19638,18 +20565,37 @@
         state.taskTree = nextTaskTree;
         __tmInvalidateFilteredTaskDerivedStateCache();
 
-        docIds.forEach((docId) => {
-            try { globalThis.__tmTaskStore?.removeFlatByDoc?.(docId); } catch (e) {}
-            (nextFlatTasksByDoc.get(docId) || []).forEach((task) => {
-                try {
-                    globalThis.__tmTaskStore?.upsertLocal?.(task, {
-                        status: 'partial-index-reload',
-                        replaceStructure: true,
-                    });
-                } catch (e) {}
+        if (verifyingPreview) {
+            // The verifier rebuilds the projection once after all batches. A per-row
+            // upsert walks the entire tree and mutates the preview we need for diffing.
+            const replaced = new Set(docIds);
+            const nextFlat = {};
+            for (const [id, task] of Object.entries(state.flatTasks || {})) {
+                if (!replaced.has(task?.root_id || task?.docId)) nextFlat[id] = task;
+            }
+            // A borrowed preview only installed a UI mirror. Promote its untouched
+            // documents here, never the locally projected rows of this SQL batch.
+            if (state.__tmBoardSnapshotPreview?.previewFlat === state.flatTasks) {
+                __tmReplaceFlatTasksThroughTaskStore({ ...nextFlat }, { authoritative: true, mergeOtherBlocks: false });
+            }
+            for (const id of docIds) {
+                for (const task of nextFlatTasksByDoc.get(id) || []) if (task.id) nextFlat[task.id] = task;
+            }
+            __tmReplaceFlatTasksThroughTaskStore(nextFlat);
+        } else {
+            docIds.forEach((docId) => {
+                try { globalThis.__tmTaskStore?.removeFlatByDoc?.(docId); } catch (e) {}
+                (nextFlatTasksByDoc.get(docId) || []).forEach((task) => {
+                    try {
+                        globalThis.__tmTaskStore?.upsertLocal?.(task, {
+                            status: 'partial-index-reload',
+                            replaceStructure: true,
+                        });
+                    } catch (e) {}
+                });
             });
-        });
-        __tmReplaceFlatTasksThroughTaskStore(globalThis.__tmTaskStore?.getFlatMap?.() || state.flatTasks || {});
+            __tmReplaceFlatTasksThroughTaskStore(globalThis.__tmTaskStore?.getFlatMap?.() || state.flatTasks || {});
+        }
         try {
             const structuredAuthoritativeTasks = __tmBuildStructuredAuthoritativeTaskList(
                 authoritativeTasksById,
@@ -19852,7 +20798,7 @@
     }
 
     function __tmSchedulePersistTaskSnapshot(options = {}) {
-        if (globalThis.__tmSuppressStorageWrites === true) return false;
+        if (globalThis.__tmSuppressStorageWrites === true || state.__tmBoardSnapshotPreview) return false;
         const opts = (options && typeof options === 'object') ? options : {};
         const groupId = String(opts.groupId || SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
         const activeDocId = String(opts.activeDocId || state?.activeDocId || 'all').trim() || 'all';
@@ -19861,12 +20807,30 @@
         const scopeKey = __tmBuildTaskSnapshotScopeKey(docIds, groupId);
         const pendingKey = `${scopeKey}|${activeDocId}`;
         const previousPending = __tmTaskSnapshotPendingDocSaves.get(pendingKey);
+        // An unchanged index verification only fills a gap or resumes a save
+        // interrupted by navigation. Never turn a queued document patch into a full write.
+        if (opts.onlyIfMissing && !previousPending
+            && __tmValidateTaskSnapshotForScope(__tmTaskSnapshotStoreCache?.snapshots?.[scopeKey], { docIds, groupId })) return false;
         const requestedDocs = Array.isArray(opts.changedDocIds) && opts.refreshViewStateBeforeSave !== true
             ? __tmNormalizeTaskSnapshotDocIds(opts.changedDocIds).filter((id) => docIds.includes(id)) : [];
         const mergedDocs = requestedDocs.length && previousPending?.changedDocIds !== null
             ? Array.from(new Set([...(previousPending?.changedDocIds || []), ...requestedDocs])) : null;
         const now = Date.now();
-        const pending = { firstDirtyAt: previousPending?.firstDirtyAt ?? now, changedDocIds: mergedDocs && mergedDocs.length <= 32 ? mergedDocs : null };
+        const carried = opts.onlyIfMissing && previousPending ? previousPending : null;
+        const pending = { firstDirtyAt: previousPending?.firstDirtyAt ?? now,
+            changedDocIds: carried ? carried.changedDocIds : (mergedDocs && mergedDocs.length <= 32 ? mergedDocs : null),
+            repair: carried?.repair,
+        };
+        // A coalesced edit must not discard the order resolved by the board load.
+        // Background verification and refresh callers do not always carry the
+        // loader's local list, so derive it from the active board when omitted.
+        const scopedDocTabOrderGroupIds = Object.prototype.hasOwnProperty.call(opts, 'docTabOrderGroupIds')
+            ? opts.docTabOrderGroupIds
+            : (String(state?.viewMode || '').trim() === 'comboBoard'
+                && typeof __tmGetCurrentCustomBoardDocTabOrderGroupIds === 'function'
+                ? __tmGetCurrentCustomBoardDocTabOrderGroupIds({ groupId })
+                : undefined);
+        pending.docTabOrderGroupIds = scopedDocTabOrderGroupIds ?? previousPending?.docTabOrderGroupIds;
         // Only a switch that actually repaired and rechecked these documents may
         // reconcile a backwards timestamp. An ordinary mutation drops this proof.
         if (pending.changedDocIds && opts.repairBase?.scopeKey === scopeKey) {
@@ -19879,103 +20843,212 @@
                 }
             }
         }
-        __tmTaskSnapshotPendingDocSaves.delete(pendingKey);
+        // A newer request replaces only the same scope. Other scopes keep their
+        // own checkpoint, so a quick view switch cannot starve a full snapshot.
+        if (previousPending) __tmCancelTaskSnapshotPendingSave(previousPending);
         __tmTaskSnapshotPendingDocSaves.set(pendingKey, pending);
         while (__tmTaskSnapshotPendingDocSaves.size > __TM_TASK_SNAPSHOT_MAX_ENTRIES) {
-            __tmTaskSnapshotPendingDocSaves.delete(__tmTaskSnapshotPendingDocSaves.keys().next().value);
+            const oldestKey = __tmTaskSnapshotPendingDocSaves.keys().next().value;
+            const oldest = __tmTaskSnapshotPendingDocSaves.get(oldestKey);
+            __tmTaskSnapshotPendingDocSaves.delete(oldestKey);
+            __tmCancelTaskSnapshotPendingSave(oldest);
         }
-        const clearPending = () => {
-            if (__tmTaskSnapshotPendingDocSaves.get(pendingKey) === pending) __tmTaskSnapshotPendingDocSaves.delete(pendingKey);
+        const clearPending = (cancelTimers = false) => {
+            if (__tmTaskSnapshotPendingDocSaves.get(pendingKey) !== pending) return;
+            __tmTaskSnapshotPendingDocSaves.delete(pendingKey);
+            if (cancelTimers) {
+                for (const handle of [pending.timer, pending.captureTimer]) {
+                    if (handle) try { clearTimeout(handle); } catch (e) {}
+                }
+                pending.timer = null;
+                pending.captureTimer = null;
+            }
         };
-        try {
-            if (__tmTaskSnapshotSaveTimer) clearTimeout(__tmTaskSnapshotSaveTimer);
-        } catch (e) {}
-        const saveGeneration = ++__tmTaskSnapshotSaveGeneration;
+        // This is a cache-epoch fence, not a per-scope sequence. Replacing one
+        // pending scope must not invalidate another scope's captured snapshot.
+        const saveGeneration = Number(__tmTaskSnapshotSaveGeneration) || 0;
         // Startup cache, not a write-ahead log: 12s quiet, a 45s soft deadline,
         // and at least 30s between successful runtime checkpoints in this window.
         const delayMs = Math.max(200, __tmTaskSnapshotLastCheckpointAt + 30000 - now,
             Math.min(Math.max(12000, Number(opts.delayMs) || 0), pending.firstDirtyAt + 45000 - now));
+        __tmTaskSnapshotSaveTimer = setTimeout(onSnapshotTimer, delayMs);
+        pending.timer = __tmTaskSnapshotSaveTimer;
         const scheduledGroupId = groupId;
         const scheduledDocKey = docIds.join(',');
         const scheduledActiveDocId = activeDocId;
         const scheduledOpenToken = Number(state.openToken) || 0;
-        const isSaveContextCurrent = () => scheduledGroupId === (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all')
+        const isSaveContextCurrent = () => !state.__tmBoardSnapshotPreview && scheduledGroupId === (String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all')
             && scheduledActiveDocId === (String(state.activeDocId || 'all').trim() || 'all')
             && scheduledOpenToken === (Number(state.openToken) || 0)
             && scheduledDocKey === __tmNormalizeTaskSnapshotDocIds(state.__tmLoadedDocIdsForTasks || []).join(',');
-        __tmTaskSnapshotSaveTimer = setTimeout(() => {
-            __tmTaskSnapshotSaveTimer = null;
-            const runSave = () => {
-                if (saveGeneration !== __tmTaskSnapshotSaveGeneration) return;
+        const isPendingCurrent = () => !pending.cancelled
+            && (typeof __tmRuntimeCleanupRequested !== 'boolean' || !__tmRuntimeCleanupRequested)
+            && __tmTaskSnapshotPendingDocSaves.get(pendingKey) === pending;
+        const backgroundWaitMs = () => {
+            let waitMs = 0;
+            try { waitMs = Math.max(waitMs, __tmGetHighPriorityInteractionWaitMs(120)); } catch (e) {}
+            try {
+                if (typeof __tmShouldDeferMainViewRefreshForActiveScroll === 'function'
+                    && __tmShouldDeferMainViewRefreshForActiveScroll({ mode: 'current' })) {
+                    waitMs = Math.max(waitMs, 520);
+                }
+            } catch (e) {}
+            try { waitMs = Math.max(waitMs, __tmGetExternalTaskTxQuietWaitMs(120)); } catch (e) {}
+            try {
+                if (typeof __tmMutationEngine !== 'undefined'
+                    && __tmMutationEngine?.hasActiveWrites?.() === true) {
+                    waitMs = Math.max(waitMs, 420);
+                }
+            } catch (e) {}
+            try {
+                if (globalThis.__tmTaskMutations?.hasPending?.()) waitMs = Math.max(waitMs, 420);
+            } catch (e) {}
+            return waitMs;
+        };
+        const scheduleRetry = (delayMs0, idleDelayMs = 180, capture = false, runner = null) => {
+            if (!isPendingCurrent()) return;
+            const token = {};
+            const waitMs0 = Math.max(80, Math.round(Number(delayMs0) || 180));
+            if (capture) pending.captureToken = token;
+            else pending.timerToken = token;
+            const handle = setTimeout(() => {
+                if (capture ? pending.captureToken !== token : pending.timerToken !== token) return;
+                if (capture) pending.captureTimer = null;
+                else pending.timer = null;
+                if (!isPendingCurrent()) return;
+                const run = capture ? captureSnapshot : runner;
+                if (typeof run !== 'function') return;
+                try { __tmScheduleIdleTask(run, idleDelayMs); }
+                catch (e) { setTimeout(run, 0); }
+            }, waitMs0);
+            if (capture) pending.captureTimer = handle;
+            else pending.timer = handle;
+        };
+        let captureSnapshot;
+        const capturedKind = !pending.changedDocIds && !requestedDocs.length;
+        if (capturedKind) {
+            captureSnapshot = () => {
+                pending.captureTimer = null;
+                if (!isPendingCurrent() || pending.capturedPayload) return;
+                // Capture only while the original verified view still owns the
+                // projection. Once detached, the payload is safe to write later.
                 if (!isSaveContextCurrent()) return;
-                let backgroundWaitMs = 0;
-                try { backgroundWaitMs = Math.max(backgroundWaitMs, __tmGetHighPriorityInteractionWaitMs(120)); } catch (e) {}
+                const waitMs = backgroundWaitMs();
+                if (waitMs > 0 || state.__tmBoardSnapshotPreview) {
+                    scheduleRetry(Math.max(320, waitMs), 180, true);
+                    return;
+                }
+                let peerCaptures = 0;
+                let peerDocs = 0;
+                let peerTasks = 0;
+                for (const item of __tmTaskSnapshotPendingDocSaves.values()) {
+                    if (item === pending || !item?.capturedPayload) continue;
+                    peerCaptures += 1;
+                    peerDocs += Number(item.capturedDocCount) || 0;
+                    peerTasks += Number(item.capturedTaskCount) || 0;
+                }
+                if (peerCaptures > 0 && peerDocs + docIds.length > __TM_TASK_SNAPSHOT_CAPTURE_MAX_DOCS) {
+                    pending.captureSkipped = true;
+                    return;
+                }
                 try {
-                    if (typeof __tmShouldDeferMainViewRefreshForActiveScroll === 'function'
-                        && __tmShouldDeferMainViewRefreshForActiveScroll({ mode: 'current' })) {
-                        backgroundWaitMs = Math.max(backgroundWaitMs, 520);
+                    const payload = __tmBuildTaskSnapshotPayload({
+                        docIds, groupId: scheduledGroupId, activeDocId: scheduledActiveDocId,
+                        queryLimit: opts.queryLimit || __TM_TASK_INDEX_QUERY_LIMIT,
+                        previousSnapshot: __tmTaskSnapshotStoreCache?.snapshots?.[scopeKey],
+                        docTabOrderGroupIds: pending.docTabOrderGroupIds,
+                    });
+                    const capturedIds = __tmNormalizeTaskSnapshotDocIds(payload?.docIds || []);
+                    if (!payload || capturedIds.join(',') !== scheduledDocKey) {
+                        pending.captureSkipped = true;
+                        return;
                     }
-                } catch (e) {}
-                try { backgroundWaitMs = Math.max(backgroundWaitMs, __tmGetExternalTaskTxQuietWaitMs(120)); } catch (e) {}
-                try {
-                    if (typeof __tmMutationEngine !== 'undefined'
-                        && __tmMutationEngine?.hasActiveWrites?.() === true) {
-                        backgroundWaitMs = Math.max(backgroundWaitMs, 420);
+                    const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(Array.isArray(payload.taskTree) ? payload.taskTree : []);
+                    const capturedTaskCount = Object.keys(flatTasks).length;
+                    if (peerCaptures > 0 && peerTasks + capturedTaskCount > __TM_TASK_SNAPSHOT_CAPTURE_MAX_TASKS) {
+                        pending.captureSkipped = true;
+                        return;
                     }
-                } catch (e) {}
-                try {
-                    if (globalThis.__tmTaskMutations?.hasPending?.()) {
-                        backgroundWaitMs = Math.max(backgroundWaitMs, 420);
+                    if (!__tmCanPersistTaskSnapshotProjection(capturedIds, flatTasks, opts)) {
+                        pending.captureSkipped = true;
+                        return;
                     }
-                } catch (e) {}
-                if (backgroundWaitMs > 0 || __tmTaskSnapshotSaveInFlight) {
-                    __tmTaskSnapshotSaveTimer = setTimeout(() => {
-                        __tmTaskSnapshotSaveTimer = null;
-                        __tmScheduleIdleTask(runSave, 180);
-                    }, Math.max(320, backgroundWaitMs, __tmTaskSnapshotSaveInFlight ? 1200 : 0));
+                    pending.capturedDocCount = capturedIds.length;
+                    pending.capturedTaskCount = capturedTaskCount;
+                    pending.capturedPayload = payload;
+                } catch (e) { pending.captureSkipped = true; }
+            };
+        }
+        function onSnapshotTimer() {
+            if (pending.timer === __tmTaskSnapshotSaveTimer) __tmTaskSnapshotSaveTimer = null;
+            pending.timer = null;
+            if (!isPendingCurrent()) return;
+            const runSave = () => {
+                if (!isPendingCurrent()) return;
+                const contextCurrent = isSaveContextCurrent();
+                const detached = !!pending.capturedPayload && !contextCurrent;
+                if (saveGeneration !== __tmTaskSnapshotSaveGeneration) return;
+                if (!detached && !contextCurrent) return;
+                const waitMs = Math.max(backgroundWaitMs(), detached
+                    ? Math.max(0, __tmTaskSnapshotLastCheckpointAt + 30000 - Date.now()) : 0);
+                if (waitMs > 0 || __tmTaskSnapshotSaveInFlight || state.__tmBoardSnapshotPreview) {
+                    scheduleRetry(Math.max(320, waitMs, __tmTaskSnapshotSaveInFlight ? 1200 : 0), 180, false, runSave);
                     return;
                 }
                 __tmTaskSnapshotSaveInFlight = true;
                 Promise.resolve()
                     .then(() => __tmWithTaskSnapshotWriteLock(async () => {
+                    // Keep live validation while the original scope is still
+                    // mounted. The detached copy is only a handoff for a scope
+                    // that has already left; it never bypasses a live edit.
+                    const capturedPayload = pending.capturedPayload && !isSaveContextCurrent()
+                        ? pending.capturedPayload : null;
+                    if (!isPendingCurrent()) return;
                     if (saveGeneration !== __tmTaskSnapshotSaveGeneration) return;
-                    const currentGroupId = String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
-                    const currentActiveDocId = String(state?.activeDocId || 'all').trim() || 'all';
-                    const currentLoadedDocKey = __tmNormalizeTaskSnapshotDocIds(state.__tmLoadedDocIdsForTasks || []).join(',');
-                    const currentTreeDocIds = __tmNormalizeTaskSnapshotDocIds((Array.isArray(state.taskTree) ? state.taskTree : [])
-                        .map((doc) => doc?.id));
-                    const scheduledDocSet = new Set(docIds);
-                    const hasUnexpectedTreeDoc = currentTreeDocIds.some((docId) => !scheduledDocSet.has(docId));
-                    if (!isSaveContextCurrent()
-                        || currentGroupId !== scheduledGroupId
-                        || currentActiveDocId !== scheduledActiveDocId
-                        || (currentLoadedDocKey && currentLoadedDocKey !== scheduledDocKey)
-                        || hasUnexpectedTreeDoc) {
-                        return;
-                    }
-                    let flatTasks = {};
-                    try {
-                        flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(state.taskTree);
-                    } catch (e) {}
-                    if (!__tmCanPersistTaskSnapshotProjection(docIds, flatTasks, opts)) return;
-                    if (opts.mergeLocalPatchesBeforeSave !== false) {
-                        try { __tmMergeLocalTaskPatchIntoTaskStateForSnapshot(); } catch (e) {}
-                    }
-                    if (opts.refreshViewStateBeforeSave === true) {
+                    if (state.__tmBoardSnapshotPreview) return;
+                    if (!capturedPayload) {
+                        const currentGroupId = String(SettingsStore?.data?.currentGroupId || 'all').trim() || 'all';
+                        const currentActiveDocId = String(state?.activeDocId || 'all').trim() || 'all';
+                        const currentLoadedDocKey = __tmNormalizeTaskSnapshotDocIds(state.__tmLoadedDocIdsForTasks || []).join(',');
+                        const currentTreeDocIds = __tmNormalizeTaskSnapshotDocIds((Array.isArray(state.taskTree) ? state.taskTree : [])
+                            .map((doc) => doc?.id));
+                        const scheduledDocSet = new Set(docIds);
+                        const hasUnexpectedTreeDoc = currentTreeDocIds.some((docId) => !scheduledDocSet.has(docId));
+                        if (!isSaveContextCurrent()
+                            || currentGroupId !== scheduledGroupId
+                            || currentActiveDocId !== scheduledActiveDocId
+                            || (currentLoadedDocKey && currentLoadedDocKey !== scheduledDocKey)
+                            || hasUnexpectedTreeDoc) {
+                            return;
+                        }
+                        let flatTasks = {};
                         try {
-                            if (typeof __tmRecomputeTaskProjection === 'function') {
-                                __tmRecomputeTaskProjection({ reason: 'snapshot-refresh-view-state' });
-                            }
+                            flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(state.taskTree);
                         } catch (e) {}
+                        if (!__tmCanPersistTaskSnapshotProjection(docIds, flatTasks, opts)) {
+                            return;
+                        }
+                        if (opts.mergeLocalPatchesBeforeSave !== false) {
+                            try { __tmMergeLocalTaskPatchIntoTaskStateForSnapshot(); } catch (e) {}
+                        }
+                        if (opts.refreshViewStateBeforeSave === true) {
+                            try {
+                                if (typeof __tmRecomputeTaskProjection === 'function') {
+                                    __tmRecomputeTaskProjection({ reason: 'snapshot-refresh-view-state' });
+                                }
+                            } catch (e) {}
+                        }
                     }
-                    const taskStoreReadToken = globalThis.__tmTaskStore?.captureRead?.(docIds) || null;
-                    const isProjectionCurrent = () => isSaveContextCurrent()
+                    const taskStoreReadToken = capturedPayload ? null : (globalThis.__tmTaskStore?.captureRead?.(docIds) || null);
+                    const isProjectionCurrent = () => !capturedPayload && isSaveContextCurrent()
                         && (!taskStoreReadToken || globalThis.__tmTaskStore?.isReadCurrent?.(taskStoreReadToken) === true);
                     const readStartedAt = Date.now();
                     const loadGeneration = state.__tmDocumentLoadGeneration;
                     const rawStore = await __tmReadDerivedCacheFile(TASK_SNAPSHOT_FILE_PATH);
-                    if (saveGeneration !== __tmTaskSnapshotSaveGeneration || !isProjectionCurrent()) return;
-                    if (pending.changedDocIds) {
+                    if (!isPendingCurrent() || saveGeneration !== __tmTaskSnapshotSaveGeneration
+                        || (!capturedPayload && !isProjectionCurrent())) return;
+                    if (pending.changedDocIds && !capturedPayload) {
+                        const flatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(state.taskTree);
                         const changedDocs = (state.taskTree || []).filter((doc) => pending.changedDocIds.includes(String(doc?.id || '')));
                         const patchOptions = { scopeKey, queryLimit: opts.queryLimit || __TM_TASK_INDEX_QUERY_LIMIT,
                             readStartedAt };
@@ -19992,44 +21065,52 @@
                         }
                         if (patched) {
                             if (patched.stale) return;
-                            if (!patched.affectedScopes.length) { clearPending(); return; }
+                            if (!patched.affectedScopes.length) { clearPending(true); return; }
                             const nextStore = __tmBuildTaskSnapshotStore(patched.store);
                             if (![...patched.affectedScopes, ...patched.deferredScopes].every((key) => nextStore.snapshots[key])) return;
                             if (saveGeneration !== __tmTaskSnapshotSaveGeneration || !isProjectionCurrent()) return;
                             const saved = await __tmWriteJsonFile(TASK_SNAPSHOT_FILE_PATH, nextStore);
                             if (saved) {
                                 __tmTaskSnapshotLastCheckpointAt = Date.now();
-                                clearPending();
+                                clearPending(true);
                                 if (saveGeneration === __tmTaskSnapshotSaveGeneration && isProjectionCurrent()) __tmTaskSnapshotStoreCache = nextStore;
                             }
                             return;
                         }
                     }
-                    let payload = __tmBuildTaskSnapshotPayload({
-                        docIds,
-                        groupId: scheduledGroupId,
-                        activeDocId: scheduledActiveDocId,
+                    const payload = capturedPayload || __tmBuildTaskSnapshotPayload({
+                        docIds, groupId: scheduledGroupId, activeDocId: scheduledActiveDocId,
                         queryLimit: opts.queryLimit || __TM_TASK_INDEX_QUERY_LIMIT,
+                        previousSnapshot: rawStore?.snapshots?.[scopeKey], docTabOrderGroupIds: pending.docTabOrderGroupIds,
                     });
-                    payload = __tmAttachTaskSnapshotViewState(payload, {
-                        groupId: payload?.groupId || scheduledGroupId,
-                        activeDocId: payload?.activeDocId || scheduledActiveDocId,
-                        previousSnapshot: rawStore?.snapshots?.[payload?.scopeKey],
-                    }) || payload;
-                    const payloadFlatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(Array.isArray(payload?.taskTree) ? payload.taskTree : []);
-                    if (!__tmCanPersistTaskSnapshotProjection(payload?.docIds || docIds, payloadFlatTasks, opts)) return;
+                    if (!capturedPayload) {
+                        const payloadFlatTasks = __tmBuildFlatTasksFromTaskSnapshotTree(Array.isArray(payload?.taskTree) ? payload.taskTree : []);
+                        if (!__tmCanPersistTaskSnapshotProjection(payload?.docIds || docIds, payloadFlatTasks, opts)) return;
+                    }
+                    const previousRecord = rawStore?.snapshots?.[payload.scopeKey];
+                    if (capturedPayload) {
+                        __tmAttachTaskSnapshotViewState(payload, {
+                            groupId: scheduledGroupId, activeDocId: scheduledActiveDocId,
+                            previousSnapshot: previousRecord, keepCapturedViewState: true,
+                        });
+                    }
                     const pools = { docs: {}, otherBlockSets: {} };
                     const record = __tmBuildTaskSnapshotRecordForStore(payload, pools, { owned: true });
                     if (!record) return;
-                    const previousRecord = rawStore?.snapshots?.[payload.scopeKey];
                     const persistSignature = __tmBuildTaskSnapshotPersistSignature(record, pools);
                     if (persistSignature && __tmIsUsableTaskSnapshot(previousRecord)
+                        && globalThis.__tmTaskStore?.isSourceCurrent?.(previousRecord, payload.docIds) !== false
                         && persistSignature === __tmBuildTaskSnapshotPersistSignature(previousRecord, rawStore)) {
-                        clearPending();
+                        clearPending(true);
+                        return;
+                    }
+                    const snapshotUpdatedAt = capturedPayload ? Number(capturedPayload.updatedAt || 0) || Date.now() : Date.now();
+                    if (capturedPayload && __tmIsUsableTaskSnapshot(previousRecord)
+                        && Number(previousRecord.updatedAt || previousRecord.createdAt || 0) > snapshotUpdatedAt) {
+                        clearPending(true);
                         return;
                     }
                     if (saveGeneration !== __tmTaskSnapshotSaveGeneration) return;
-                    const snapshotUpdatedAt = Date.now();
                     record.updatedAt = snapshotUpdatedAt;
                     const store = {
                         version: __TM_TASK_SNAPSHOT_VERSION,
@@ -20043,13 +21124,17 @@
                     }
                     const nextStore = __tmBuildTaskSnapshotStore(store);
                     if (!nextStore.snapshots[payload.scopeKey]) return;
-                    if (saveGeneration !== __tmTaskSnapshotSaveGeneration || !isProjectionCurrent()) return;
+                    if (!isPendingCurrent() || saveGeneration !== __tmTaskSnapshotSaveGeneration
+                        || (!capturedPayload && !isProjectionCurrent())) return;
                     const saved = await __tmWriteJsonFile(TASK_SNAPSHOT_FILE_PATH, nextStore);
                     if (saved) {
                         __tmTaskSnapshotLastCheckpointAt = Date.now();
-                        clearPending();
                         const cachedUpdatedAt = Number(__tmTaskSnapshotStoreCache?.updatedAt || 0) || 0;
-                        if (cachedUpdatedAt <= snapshotUpdatedAt && saveGeneration === __tmTaskSnapshotSaveGeneration && isProjectionCurrent()) {
+                        const canPublish = capturedPayload
+                            ? cachedUpdatedAt <= snapshotUpdatedAt
+                            : saveGeneration === __tmTaskSnapshotSaveGeneration && isProjectionCurrent();
+                        clearPending(true);
+                        if (canPublish) {
                             __tmTaskSnapshotStoreCache = nextStore;
                         }
                     }
@@ -20057,11 +21142,21 @@
                     .catch(() => {})
                     .finally(() => {
                         __tmTaskSnapshotSaveInFlight = false;
+                        if (!pending.timer && __tmTaskSnapshotPendingDocSaves.get(pendingKey) === pending) {
+                            pending.capturedPayload = null;
+                            pending.capturedDocCount = 0;
+                            pending.capturedTaskCount = 0;
+                        }
                     });
             };
             const idleDelayMs = Math.max(80, Math.round(Number(opts.idleDelayMs) || 900));
             try { __tmScheduleIdleTask(runSave, idleDelayMs); } catch (e) { setTimeout(runSave, 0); }
-        }, delayMs);
+        }
+        if (capturedKind) {
+            const captureDelayMs = Math.max(180, Math.min(delayMs,
+                Number.isFinite(Number(opts.captureDelayMs)) ? Number(opts.captureDelayMs) : 600));
+            scheduleRetry(captureDelayMs, 200, true);
+        }
         return true;
     }
 
@@ -20855,6 +21950,85 @@
         return true;
     }
 
+    function __tmTaskSourceMatcher() {
+        const excluded = new Set(__tmGetExcludedDocIdsForGroup('all'));
+        const direct = new Set(), nested = [];
+        for (const entry of __tmGetCurrentGroupSourceEntries('all')) {
+            if (entry.kind === 'notebook' || entry.recursive) nested.push(entry);
+            else if (!entry.excludedDocIds?.includes(entry.id)) direct.add(entry.id);
+        }
+        return id => {
+            if (id === SettingsStore.data.newTaskDocId) return true;
+            if (excluded.has(id)) return false;
+            if (direct.has(id)) return true;
+            if (!nested.length) return false;
+            const doc = __tmFindKnownDocById(state.allDocuments, id);
+            return __tmDocMatchesSourceEntries({ id, notebook: doc?.notebook || doc?.box, storagePath: doc?.storagePath }, nested);
+        };
+    }
+
+    // A suspended client can miss websocket events. Probe only documents with
+    // a real, cached baseline; an absent tree is not proof of zero tasks.
+    async function __tmVerifyUnloadedTaskIndex() {
+        const docs = __tmTaskIndexStoreCache?.docs;
+        if (!docs || Date.now() - (__tmTaskIndexPrewarmState.lastProbeAt || 0) < 60000) return;
+        const loaded = __tmGetLoadedTaskScopeDocIds();
+        const matches = __tmTaskSourceMatcher();
+        const tree = [];
+        for (const entry of Object.values(docs)) {
+            if (loaded.has(entry.id) || !matches(entry.id) || !entry.blocks?.length || !__tmIsUsableTaskIndexDoc(entry)) continue;
+            tree.push({ id: entry.id, docUpdated: entry.docUpdated, tasks: entry.blocks });
+        }
+        if (!tree.length) return;
+        __tmTaskIndexPrewarmState.lastProbeAt = Date.now();
+        const docIds = tree.map(doc => doc.id);
+        const token = globalThis.__tmTaskStore.captureRead(docIds);
+        const check = await __tmProbeCurrentGroupTaskFreshness({ docIds, taskTree: tree });
+        if (docs !== __tmTaskIndexStoreCache?.docs || !globalThis.__tmTaskStore.isReadCurrent(token)) return;
+        if (check.status !== 'changed') return;
+        const current = __tmGetLoadedTaskScopeDocIds();
+        const changed = check.changedDocIds.filter(id => !current.has(id));
+        if (!changed.length) return;
+        changed.forEach(id => __tmInvalidateTasksQueryCacheByDocId(id));
+        __tmInvalidateTaskSources(changed);
+    }
+
+    // Loaded roots follow the existing incremental reconciler. A root outside
+    // that tree can still supply a board, global search or the calendar. Never
+    // expand a notebook or read task rows on the websocket hot path.
+    function __tmInvalidateUnloadedTaskSources(docIds, loadedDocIds) {
+        const candidates = [...docIds].filter(id => !loadedDocIds.has(id));
+        if (!candidates.length) return;
+        const matches = __tmTaskSourceMatcher();
+        const affected = candidates.filter(id => {
+            if (matches(id)) return true;
+            // Cached scopes also cover recursive sources before metadata loads.
+            return __tmTaskIndexPendingDocs.has(id) || !!__tmTaskIndexStoreCache?.docs?.[id]
+                || Object.values(__tmDocScopeCacheStore?.scopes || {}).some(scope => scope.docIds?.includes(id))
+                || Array.from(__tmCustomBoardProjectionCache.values()).some(board => Object.prototype.hasOwnProperty.call(board.docFingerprints || {}, id));
+        });
+        if (affected.length) __tmInvalidateTaskSources(affected);
+    }
+
+    function __tmInvalidateTaskSources(docIds = null) {
+        globalThis.__tmTaskStore?.invalidateSource?.(docIds);
+        if (docIds) {
+            // Rebuild on the normal prewarm or next read, not on every keystroke.
+            for (const id of docIds) __tmTaskIndexPendingDocs.delete(id);
+        } else {
+            // A sync or an unbounded transaction has no trustworthy root list.
+            __tmInvalidateAllSqlCaches();
+            state.__tmGlobalWhiteboardAuthoritativeScope = { complete: false };
+        }
+        window.__tmCalendarAllTasksCache = null;
+        globalThis.__tmCalendarTaskDateIndex = null;
+        if (state.viewMode === 'calendar') __tmScheduleCalendarRefetchFromTx();
+        if (state.searchKeyword && (state.searchWorkspaceExpanded || state.searchWorkspacePreviewKey || state.searchWorkspaceLoading)) {
+            __tmCancelSearchWorkspaceRequest();
+            __tmScheduleSearchWorkspace();
+        }
+    }
+
     function __tmBindSqlCacheInvalidation() {
         if (__tmSqlCacheInvalidationBound) return;
         __tmSqlCacheInvalidationBound = true;
@@ -20882,15 +22056,22 @@
                     try { globalThis.__tmTaskStore?.clearPendingStructural?.(taskId); } catch (e) {}
                     try { globalThis.__tmTaskStore?.removePending?.(taskId); } catch (e) {}
                 });
-                if (docIds && docIds.size > 0) {
+                if (txTargets.wholeScopeDirty || txTargets.truncated) {
+                    txTargets.wholeScopeDirty = true;
+                    __tmInvalidateTaskSources();
+                } else if (docIds && docIds.size > 0) {
                     docIds.forEach((docId) => {
                         try { __tmInvalidateTasksQueryCacheByDocId(docId); } catch (e) {}
                     });
                     const loadedDocIds = __tmGetLoadedTaskScopeDocIds();
                     const loadedTargets = Array.from(docIds).filter((docId) => loadedDocIds.has(String(docId || '').trim()));
+                    if (loadedTargets.length < docIds.size) __tmInvalidateUnloadedTaskSources(docIds, loadedDocIds);
                     if (!loadedTargets.length) {
                         return;
                     }
+                    // Fence reads immediately. The debounced editor refresh may
+                    // run after a summary or Agent request has already finished.
+                    globalThis.__tmTaskStore?.invalidateSource?.(loadedTargets);
                     txTargets.docIds = new Set(loadedTargets);
                 }
                 const pluginVisible = typeof __tmIsPluginVisibleNow !== 'function' || __tmIsPluginVisibleNow();

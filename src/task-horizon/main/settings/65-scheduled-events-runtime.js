@@ -334,13 +334,8 @@
     }
 
     async function __tmScheduledLoadTodayCompletedTasks(occurrence) {
-        const ids = new Set(Array.isArray(SettingsStore.data.selectedDocIds) ? SettingsStore.data.selectedDocIds.map((id) => String(id || '').trim()).filter(Boolean) : []);
-        const groupScope = await __tmSummaryBuildGroupScope();
-        (Array.isArray(groupScope?.allDocIds) ? groupScope.allDocIds : []).forEach((id) => {
-            const value = String(id || '').trim();
-            if (value) ids.add(value);
-        });
-        const tasks = await __tmSummaryLoadTasksByDocs(Array.from(ids), {
+        const { allDocIds } = await __tmSummaryBuildGroupScope();
+        const tasks = await __tmSummaryLoadTasksByDocs(allDocIds, {
             ignoreExcludeCompleted: true,
             forceFresh: true,
             throwOnError: true,

@@ -156,7 +156,9 @@
                 return false;
             }
             try { await __tmEnsureFilterRulesLoaded(); } catch (e) { return false; }
-            if (request !== generation || key !== sessionKey() || !isCurrent()) return false;
+            if (request !== generation || key !== sessionKey() || !isCurrent()) {
+                return false;
+            }
             const item = items().find(entry => entry.id === saved.shortcutId);
             let value = item && { ...item, viewId: text(saved.viewId), ruleId: text(saved.ruleId),
                 groupMode: __tmNormalizeGroupModeValue(saved.groupMode, '') || item.groupMode || __tmGetCurrentGroupModeValue(),
@@ -180,21 +182,22 @@
                 }
             }
             const isComboBoardShortcut = value?.viewId === 'comboBoard';
-            if (!value || (!isComboBoardShortcut && (value.groupId !== saved.groupId || value.tabGroupId !== saved.tabGroupId
-                || value.docId !== saved.docId)) || issues(value, false).length) {
+            const invalid = !value || (!isComboBoardShortcut && (value.groupId !== saved.groupId || value.tabGroupId !== saved.tabGroupId
+                || value.docId !== saved.docId)) || issues(value, false).length;
+            // persistSession updates memory and local storage synchronously. Only
+            // the existing debounced settings write should outlive this open.
+            const discardInvalid = () => {
                 restoredSessions.add(key);
-                await persistSession();
+                void persistSession();
                 return false;
-            }
+            };
+            if (invalid) return discardInvalid();
             if (!isComboBoardShortcut && value.docId !== 'all' && !isOtherBlockTab(value.docId)) {
                 let docs;
-                try { docs = await documents(value.groupId, value.tabGroupId); } catch (e) { return false; }
+                try { docs = await documents(value.groupId, value.tabGroupId); }
+                catch (e) { return false; }
                 if (request !== generation || key !== sessionKey() || !isCurrent()) return false;
-                if (!docs.some(doc => doc.id === value.docId)) {
-                    restoredSessions.add(key);
-                    await persistSession();
-                    return false;
-                }
+                if (!docs.some(doc => doc.id === value.docId)) return discardInvalid();
             }
             restoredSessions.add(key);
             if (!isComboBoardShortcut) SettingsStore.data.currentGroupId = value.groupId;
@@ -284,12 +287,24 @@
                 whiteboardMultiSelectedTaskIds: state.whiteboardMultiSelectedTaskIds,
                 groupMode: __tmGetCurrentGroupModeValue(), kanbanBoardMode: __tmGetKanbanBoardMode(),
                 activeCustomBoardSetId: SettingsStore.data.activeCustomBoardSetId,
-                queryDoneOnly: state.__tmQueryDoneOnly, dateFilter: state.dateFilter };
+                queryDoneOnly: state.__tmQueryDoneOnly, dateFilter: state.dateFilter,
+                customBoardProjection: state.customBoardProjection,
+                customBoardLoading: state.__tmCustomBoardLoading,
+                customBoardLoadingToken: state.__tmCustomBoardLoadingToken,
+                customBoardSourceDocIdsByBoard: state.__tmCustomBoardSourceDocIdsByBoard,
+                customBoardSequenceScopesByBoard: state.__tmCustomBoardSequenceScopesByBoard,
+                customBoardScopedOrder: state.__tmCustomBoardScopedOrder,
+                customBoardReturnScope: state.__tmCustomBoardReturnScope };
+            const leavingComboBoard = previous.viewMode === __TM_CUSTOM_BOARD_VIEW_MODE && !isComboBoardShortcut;
             if (previous.shortcutContext?.shortcutId !== item.id) {
                 globalThis.__tmDateFilter?.clearForContextChange?.();
             }
             const groupChanged = !isComboBoardShortcut && previous.groupId !== item.groupId;
             if (isComboBoardShortcut) {
+                if (previous.viewMode !== __TM_CUSTOM_BOARD_VIEW_MODE
+                    && typeof __tmRememberCustomBoardReturnScope === 'function') {
+                    try { __tmRememberCustomBoardReturnScope(); } catch (e) {}
+                }
                 SettingsStore.data.activeCustomBoardSetId = item.comboBoardSetId;
                 const accessibleSetId = typeof __tmGetActiveCustomBoardSet === 'function'
                     ? String(__tmGetActiveCustomBoardSet()?.id || '').trim()
@@ -297,6 +312,18 @@
                 if (accessibleSetId) SettingsStore.data.activeCustomBoardSetId = accessibleSetId;
                 state.activeDocId = 'all';
             } else {
+                if (leavingComboBoard) {
+                    // Combo scopes are board-specific. A regular shortcut must
+                    // resolve its own document group, even when currentGroupId
+                    // happens to be unchanged from before the combo visit.
+                    state.__tmCustomBoardReturnScope = null;
+                    state.customBoardProjection = [];
+                    state.__tmCustomBoardLoading = false;
+                    state.__tmCustomBoardLoadingToken = 0;
+                    state.__tmCustomBoardSourceDocIdsByBoard = null;
+                    state.__tmCustomBoardSequenceScopesByBoard = null;
+                    state.__tmCustomBoardScopedOrder = null;
+                }
                 SettingsStore.data.currentGroupId = item.groupId;
                 state.activeDocId = item.docId !== 'all' ? item.docId
                     : item.tabGroupId ? __tmBuildDocTabCustomGroupActiveId(item.tabGroupId) : 'all';
@@ -335,15 +362,21 @@
                         source: 'shortcut-combo-board',
                         showInlineLoading: true,
                         preferFastFirstPaint: true,
-                        skipSnapshotFirstPaint: true,
-                        skipSessionRestoreFirstPaint: true,
-                        skipDocSessionRestoreFirstPaint: true,
+                        boardSnapshotFirstPaint: true,
+                        skipSessionRestoreFirstPaint: false,
+                        skipDocSessionRestoreFirstPaint: false,
                     });
                     if (loaded === false) throw new Error(__tmT("task.failedToLoadTasksTryAgainLater"));
-                } else if (groupChanged && !applied.customFieldReloadNeeded && !opensOtherBlocks) {
+                } else if ((groupChanged || leavingComboBoard) && !state.__tmBoardSnapshotPreview
+                    && !applied.customFieldReloadNeeded
+                    && !applied.headingContextReloadNeeded
+                    && !opensOtherBlocks) {
                     const readGeneration = state.__tmDocumentLoadGeneration;
                     const cached = await __tmLoadValidatedDocGroupSnapshot({
-                        groupId: item.groupId, isCurrent, runtimeMobileFastPath: __tmIsRuntimeMobileClient(), fallback,
+                        groupId: item.groupId,
+                        isCurrent,
+                        runtimeMobileFastPath: __tmIsRuntimeMobileClient(),
+                        fallback,
                     });
                     if (!isCurrent() || readGeneration !== state.__tmDocumentLoadGeneration) return false;
                     if (cached && !cached.canRestore()) fallback.forceFresh = true;
@@ -351,16 +384,26 @@
                         groupId: item.groupId, docIds: cached.docIds, taskCountMap: cached.taskCountMap,
                     });
                 }
-                if (!isComboBoardShortcut && !snapshotRestored && (groupChanged || applied.customFieldReloadNeeded || opensOtherBlocks || !(state.taskTree || []).length)) {
+                // Opening a shortcut supersedes the old verifier's openToken. The
+                // new view must own a load before it can release that write barrier.
+                if (!isComboBoardShortcut && !snapshotRestored
+                    && (state.__tmBoardSnapshotPreview || groupChanged || leavingComboBoard || applied.customFieldReloadNeeded || applied.headingContextReloadNeeded
+                        || opensOtherBlocks || !(state.taskTree || []).length)) {
                     const loaded = await loadSelectedDocuments({ source: 'shortcut', showInlineLoading: true,
-                        forceFreshTasks: fallback.forceFresh === true,
-                        skipSnapshotFirstPaint: true, skipSessionRestoreFirstPaint: true,
+                        boardSnapshotFirstPaint: true,
+                        showTargetLoadingShell: true,
+                        forceFreshTasks: fallback.forceFresh === true
+                            || applied.customFieldReloadNeeded === true || applied.headingContextReloadNeeded === true
+                            || opensOtherBlocks,
+                        preferFastFirstPaint: true,
+                        skipSessionRestoreFirstPaint: true,
                         skipDocSessionRestoreFirstPaint: true, waitWhiteboardInline: item.viewId === 'whiteboard' });
                     if (loaded === false) throw new Error(__tmT("task.failedToLoadTasksTryAgainLater"));
                 } else if (!isComboBoardShortcut) {
                     if (snapshotRestored) recalcStats();
                     __tmRecomputeTaskProjection({ reason: 'shortcut' });
-                    render();
+                    if (typeof __tmRenderPreservingCalendarSideDock === 'function') __tmRenderPreservingCalendarSideDock();
+                    else render();
                     if (snapshotRestored) __tmScheduleDocGroupSwitchVerifyAfterFirstPaint({
                         source: 'shortcut:snapshot-verify', scopeVerifyTtlMs: 60000,
                     });
@@ -381,12 +424,23 @@
                     attachmentLibraryOpen: previous.attachmentLibraryOpen, docTabsArchiveMode: previous.docTabsArchiveMode,
                     whiteboardSelectedTaskId: previous.whiteboardSelectedTaskId,
                     whiteboardMultiSelectedTaskIds: previous.whiteboardMultiSelectedTaskIds,
-                    __tmQueryDoneOnly: previous.queryDoneOnly, dateFilter: previous.dateFilter });
+                    __tmQueryDoneOnly: previous.queryDoneOnly, dateFilter: previous.dateFilter,
+                    customBoardProjection: previous.customBoardProjection,
+                    __tmCustomBoardLoading: previous.customBoardLoading,
+                    __tmCustomBoardLoadingToken: previous.customBoardLoadingToken,
+                    __tmCustomBoardSourceDocIdsByBoard: previous.customBoardSourceDocIdsByBoard,
+                    __tmCustomBoardSequenceScopesByBoard: previous.customBoardSequenceScopesByBoard,
+                    __tmCustomBoardScopedOrder: previous.customBoardScopedOrder,
+                    __tmCustomBoardReturnScope: previous.customBoardReturnScope });
                 globalThis.__tmDateFilter?.refresh?.();
                 __tmApplyCompletedVisibilityToRuntime();
                 __tmApplyGroupModeToRuntime(previous.groupMode);
                 __tmRecomputeTaskProjection({ reason: 'shortcut-rollback' });
-                render();
+                if (typeof __tmRenderPreservingCalendarSideDock === 'function') __tmRenderPreservingCalendarSideDock();
+                else render();
+                if (state.__tmBoardSnapshotPreview) {
+                    void loadSelectedDocuments({ source: 'shortcut-rollback', forceFreshTasks: true });
+                }
                 __tmShortcutSidebar.refresh();
                 hint(__tmT("task.failedToOpenTheShortcut", { value1: error?.message || error }), 'error');
                 return false;

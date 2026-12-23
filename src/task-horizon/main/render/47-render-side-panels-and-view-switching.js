@@ -1,4 +1,4 @@
-﻿    function __tmShouldShowCalendarSideDock() {
+    function __tmShouldShowCalendarSideDock() {
         if (state.homepageOpen) return false;
         // Prefer this module's live state. A stale runtime facade during a
         // dev reload can otherwise report the previous task view.
@@ -478,7 +478,7 @@
         return await window.tmOpenHomepage();
     };
 
-    const __TM_BODY_ONLY_VIEW_SWITCH_MODES = new Set(['list', 'checklist', 'timeline', 'kanban', 'calendar', 'whiteboard']);
+    const __TM_BODY_ONLY_VIEW_SWITCH_MODES = new Set(['list', 'checklist', 'timeline', 'kanban', 'comboBoard', 'calendar', 'whiteboard']);
 
     function __tmGetCalendarScrollHost(rootEl) {
         const root = rootEl instanceof Element ? rootEl : null;
@@ -570,7 +570,11 @@
             if (mode === 'kanban' || mode === 'comboBoard') {
                 const saved = __tmGetKanbanGroupScroll(mode);
                 const body = modal.querySelector('.tm-body.tm-body--kanban');
-                if (body instanceof HTMLElement) body.scrollLeft = Number(saved.left) || 0;
+                if (body instanceof HTMLElement) {
+                    const left = Number(saved.left) || 0;
+                    if (left) __tmSyncKanbanSnapMetrics(body);
+                    body.scrollLeft = left;
+                }
                 const cols = saved.cols && typeof saved.cols === 'object' ? saved.cols : {};
                 modal.querySelectorAll('.tm-kanban-col').forEach((col) => {
                     const key = __tmGetKanbanColScrollKey(col);
@@ -627,6 +631,37 @@
             tooltip: __tmT("task.switchToKanbanMode"),
             options: __tmBuildKanbanModeMenuOptions(),
         });
+    }
+
+    // Keep the fullscreen shell and its gestures mounted. Only the scope controls
+    // and, on return, the documents behind the tabs depend on the board scope.
+    function __tmSyncMobileBoardScope(modal, mode) {
+        const title = modal.querySelector('.tm-topbar-row--brand .tm-title');
+        const selectors = modal.querySelector('.tm-header-selectors');
+        const tabs = modal.querySelector('.tm-doc-tabs-scroll');
+        if (!title || !selectors || !tabs) return false;
+        if (mode === __TM_CUSTOM_BOARD_VIEW_MODE) {
+            const boardSet = __tmRenderCustomBoardSetTopbar();
+            modal.querySelector('#tmTopbarDocQuickSelect')?.remove();
+            title.querySelector('.tm-manager-title-label')?.remove();
+            title.insertAdjacentHTML('beforeend', boardSet);
+            selectors.replaceChildren();
+            modal.setAttribute('data-tm-combo-board-shell', '1');
+        } else {
+            const items = __tmRenderDocTabItems(mode);
+            const quickSelect = __tmRenderDocQuickSelect(__tmBuildDocGroupMenuOptions());
+            const fields = __tmRenderRuleAndGroupSelectors(__tmBuildRuleMenuOptions(), __tmBuildGroupModeMenuOptions());
+            title.querySelector('.tm-custom-board-topbar')?.remove();
+            if (!__tmShouldUseCompactTopbarBrand()) {
+                title.insertAdjacentHTML('beforeend', `<span class="tm-manager-title-label" data-tm-click-action="brand-title">${__tmT("common.taskManager")}</span>`);
+            }
+            title.insertAdjacentHTML('afterend', quickSelect);
+            selectors.innerHTML = fields;
+            tabs.innerHTML = items;
+            modal.removeAttribute('data-tm-combo-board-shell');
+        }
+        __tmApplyDocTabsVisibilityClasses(modal);
+        return true;
     }
 
     function __tmSyncCalendarTopbarActionForView(modeInput, modalEl) {
@@ -686,7 +721,7 @@
         });
     }
 
-    function __tmShowViewSwitchPendingShell(nextMode) {
+    function __tmShowViewSwitchPendingShell(nextMode, keepTaskLoading = false) {
         const modal = state.modal instanceof HTMLElement ? state.modal : null;
         if (!modal || !modal.isConnected) return null;
         __tmSyncBodyOnlyViewSwitcherButtons(modal, nextMode);
@@ -697,7 +732,9 @@
             stage.setAttribute('aria-busy', 'true');
         }
         // Leave the current view visible until the next stage is ready.
-        try { __tmSetInlineLoading(true, { owner: 'view-switch', styleKind: 'topbar', delayMs: 180 }); } catch (e) {}
+        if (!keepTaskLoading || state.uiInlineLoadingOwner !== 'task-load') {
+            try { __tmSetInlineLoading(true, { owner: 'view-switch', styleKind: 'topbar', delayMs: 180 }); } catch (e) {}
+        }
         return modal;
     }
 
@@ -705,10 +742,11 @@
         const modal = modalEl instanceof Element ? modalEl : null;
         if (!modal) return;
         modal.removeAttribute('data-tm-view-switch-pending');
+        modal.removeAttribute('data-tm-board-scope-pending');
         const stage = modal.querySelector('.tm-main-stage');
         if (stage instanceof HTMLElement) {
             stage.classList.remove('tm-main-stage--view-switch-pending');
-            stage.removeAttribute('aria-busy');
+            if (state.modal !== modal || state.uiInlineLoadingOwner !== 'task-load') stage.removeAttribute('aria-busy');
         }
         try {
             if (state.modal === modal) __tmSetInlineLoading(false, { owner: 'view-switch' });
@@ -718,6 +756,7 @@
 
     function __tmScheduleAfterNextPaint(callback) {
         if (typeof callback !== 'function') return false;
+        // Observe the existing two callbacks, not a separately scheduled paint probe.
         const run = () => {
             try { callback(); } catch (e) {}
         };
@@ -729,24 +768,28 @@
         return true;
     }
 
-    function __tmScheduleViewSwitchCommit(generation, nextMode, callback, onSkipped) {
-        const run = () => {
-            if (Number(state.__tmViewSwitchCommitGeneration || 0) !== generation
-                || String(state.viewMode || '').trim() !== nextMode) {
-                try { onSkipped?.(); } catch (e) {}
-                return;
+    function __tmScheduleViewSwitchCommit(generation, nextMode, callback) {
+        // Awaiters must not read a same-named field from the outgoing body.
+        // This covers the scheduled commit only, not subsequent background loads.
+        return new Promise(resolve => {
+            const run = () => {
+                try {
+                    if (Number(state.__tmViewSwitchCommitGeneration || 0) !== generation
+                        || String(state.viewMode || '').trim() !== nextMode) {
+                        return;
+                    }
+                    callback();
+                } finally { resolve(); }
+            };
+            const scheduleAfterFeedbackPaint = () => {
+                try { setTimeout(run, 0); } catch (e) { run(); }
+            };
+            try {
+                requestAnimationFrame(scheduleAfterFeedbackPaint);
+            } catch (e) {
+                try { setTimeout(scheduleAfterFeedbackPaint, 0); } catch (e2) { run(); }
             }
-            callback();
-        };
-        const scheduleAfterFeedbackPaint = () => {
-            try { setTimeout(run, 0); } catch (e) { run(); }
-        };
-        try {
-            requestAnimationFrame(scheduleAfterFeedbackPaint);
-        } catch (e) {
-            try { setTimeout(scheduleAfterFeedbackPaint, 0); } catch (e2) { run(); }
-        }
-        return true;
+        });
     }
 
     function __tmScheduleTimelineDateHydrationAfterViewSwitch(generation) {
@@ -838,11 +881,11 @@
                 reuseLeftRows: true,
             })) return false;
             if (!__tmBindTimelineStageInteractions(modal)) return false;
-        } else if (mode === 'kanban') {
+        } else if (mode === 'kanban' || mode === __TM_CUSTOM_BOARD_VIEW_MODE) {
             if (!(modal.querySelector('.tm-body.tm-body--kanban') instanceof HTMLElement)) return false;
             try { __tmNormalizeKanbanDetailFloatHost(modal); } catch (e) {}
             try { __tmBindKanbanPan(modal); } catch (e) {}
-            try { __tmScheduleKanbanBottomNavAvoidance(modal); } catch (e) {}
+            try { globalThis.__tmEnsureKanbanSubtaskWrapAutoSync?.(modal); } catch (e) {}
             try { __tmRefreshKanbanDetailInPlace(modal, { source: 'view-switch-body-only' }); } catch (e) {}
             try { __tmSyncKanbanHeadingModeSegmentedUi(modal); } catch (e) {}
         } else if (mode === 'calendar') {
@@ -866,8 +909,7 @@
             try { __tmApplySearchHighlights(modal, state.searchKeyword); } catch (e) {}
             try { __tmApplyReminderTaskNameMarks(modal); } catch (e) {}
             try { __tmScheduleReminderTaskNameMarksRefresh(modal); } catch (e) {}
-            try { __tmApplyTodayScheduledTaskNameMarks(modal); } catch (e) {}
-            try { __tmScheduleTodayScheduledTaskNameMarksRefresh(modal); } catch (e) {}
+            try { __tmMarkFreshTaskTitles(modal); } catch (e) {}
             try { __tmBindFloatingTooltips(modal); } catch (e) {}
             try { __tmBindTopbarOverflowTooltips(modal); } catch (e) {}
             try { __tmSyncCurrentViewDomRenderSignature(mode); } catch (e) {}
@@ -988,11 +1030,17 @@
 
     function __tmRenderPreservingCalendarSideDock() {
         const previous = state.__tmPreserveCalendarSideDockDuringRender === true;
+        const previousShell = state.__tmPreserveShellDuringViewSwitchRender === true;
         state.__tmPreserveCalendarSideDockDuringRender = true;
+        // Group switches and deferred verification also replace the whole
+        // shell. Keep the visible shell until the replacement is mounted so
+        // these paths do not flash a blank white frame like a hard re-render.
+        state.__tmPreserveShellDuringViewSwitchRender = true;
         try {
             render();
         } finally {
             state.__tmPreserveCalendarSideDockDuringRender = previous;
+            state.__tmPreserveShellDuringViewSwitchRender = previousShell;
         }
     }
 
@@ -1033,6 +1081,11 @@
             const isDockHost = !!__tmIsDockHost();
             const isLandscape = !!(isMobile && window.matchMedia?.('(orientation: landscape)')?.matches);
             const isDesktopNarrow = !!(!isMobile && window.matchMedia?.('(max-width: 768px)')?.matches);
+            const switchScope = (prevMode === __TM_CUSTOM_BOARD_VIEW_MODE) !== (nextMode === __TM_CUSTOM_BOARD_VIEW_MODE);
+            if (switchScope && (!isMobile || !modal.classList.contains('tm-modal--mobile')
+                || prevMode === 'calendar' || nextMode === 'calendar'
+                || (isLandscape && (prevMode === 'timeline' || nextMode === 'timeline'))
+                || state.whiteboardPluginFullscreen)) return false;
             const scene = __tmBuildRenderSceneContext({
                 bodyAnimClass: '',
                 tableAvailableWidth: Number(state.tableAvailableWidth) || 0,
@@ -1062,13 +1115,14 @@
                 try { __tmClearTimelineTodayIndicatorTimer(); } catch (e) {}
                 try { modal.__tmTimelineStageInteractionsCleanup?.(); } catch (e) {}
             }
-            if (prevMode === 'kanban') {
+            if (prevMode === 'kanban' || prevMode === __TM_CUSTOM_BOARD_VIEW_MODE) {
                 try { __tmClearKanbanDetailFloatingHandlers(); } catch (e) {}
-                try { __tmCleanupKanbanLaneAppearance(); } catch (e) {}
+                try { __tmCleanupKanbanLaneAppearance({ preserveBackground: true }); } catch (e) {}
             }
             state.listDomRenderSignature = '';
             toolbarExtra.innerHTML = __tmRenderBodyOnlyViewToolbarExtra(nextMode, scene);
             if (!__tmSyncCalendarTopbarActionForView(nextMode, modal)) return false;
+            if (switchScope && !__tmSyncMobileBoardScope(modal, nextMode)) return false;
             __tmCommitPersistentSideDockTransfers(persistentDockTransfers);
             stage.replaceWith(nextStage);
             const cleanupPreviousView = () => {
@@ -1082,8 +1136,16 @@
             __tmSyncMobileMenuForView(nextMode, scene, modal);
             __tmSyncBodyOnlyViewSwitcherButtons(modal, nextMode);
             if (!__tmBindBodyOnlyViewAfterSwitch(nextMode, modal, scene)) return false;
+            __tmSyncInlineLoadingOverlay(modal);
             __tmSyncPersistentSideDocksAfterViewSwitch(persistentDockTransfers, modal);
             __tmRestoreBodyOnlyViewScroll(nextMode, modal);
+            if (switchScope && nextMode !== __TM_CUSTOM_BOARD_VIEW_MODE) {
+                __tmScheduleAfterNextPaint(() => {
+                    if (state.modal !== modal || !nextStage.isConnected) return;
+                    __tmSyncDocTabsOverflowToggle(modal);
+                    __tmEnsureActiveDocTabVisible(modal);
+                });
+            }
             return true;
         } catch (e) {
             return false;
@@ -1096,6 +1158,8 @@
         try { await window.tmToggleCalendarSideDock(); } catch (e) {}
         return false;
     };
+
+    let __tmRegularViewSwitchLoad = null;
 
     window.tmSwitchViewMode = function(mode) {
         const next = __tmGetSafeViewMode(mode);
@@ -1121,23 +1185,53 @@
             return;
         }
         let customBoardProjectionRestored = false;
-        let normalProjectionRestored = false;
+        const enteringCustomBoard = prev !== __TM_CUSTOM_BOARD_VIEW_MODE && next === __TM_CUSTOM_BOARD_VIEW_MODE;
+        const leavingCustomBoard = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE;
+        const openToken = state.openToken;
+        if (__tmRegularViewSwitchLoad?.openToken !== openToken) __tmRegularViewSwitchLoad = null;
+        const mobile = __tmIsRuntimeMobileClient() || __tmIsMobileDevice();
+        const pendingRegularLoad = __tmRegularViewSwitchLoad;
+        const activeDocumentLoad = state.__tmActiveDocumentLoad?.generation === state.__tmDocumentLoadGeneration
+            && state.__tmActiveDocumentLoad?.openToken === openToken ? state.__tmActiveDocumentLoad : null;
+        const pendingForegroundLoad = pendingRegularLoad || !!activeDocumentLoad;
         // The desktop topbar action catalog and persistent side-dock shell
         // change with the calendar view, so do a full shell render at this
         // boundary instead of carrying the task-view dock through a body swap.
-        if (prev === 'calendar' || next === 'calendar' || prev === __TM_CUSTOM_BOARD_VIEW_MODE || next === __TM_CUSTOM_BOARD_VIEW_MODE) forceFullRender = true;
+        if (prev === 'calendar' || next === 'calendar' || (!mobile && (enteringCustomBoard || leavingCustomBoard))) forceFullRender = true;
         try { __tmRememberViewSwitchWindow(prev); } catch (e) {}
-        if (prev !== __TM_CUSTOM_BOARD_VIEW_MODE && next === __TM_CUSTOM_BOARD_VIEW_MODE
+        if (enteringCustomBoard && !__tmRegularViewSwitchLoad
             && state.modal?.getAttribute('data-tm-render-mode') !== __TM_CUSTOM_BOARD_VIEW_MODE
             && !state.modal?.querySelector?.('[data-tm-board-loading]')) {
             try { __tmRememberCustomBoardReturnScope(); } catch (e) {}
         }
+        // A snapshot preview is shared by all non-combo task views, so its
+        // verification may continue while the user switches between them.
+        // Every other view change cancels the previous document load immediately,
+        // including regular checklist/list/timeline switches that share a shell.
+        const keepPreviewVerification = !!state.__tmBoardSnapshotPreview
+            && !enteringCustomBoard && !leavingCustomBoard;
+        if (!keepPreviewVerification) {
+            state.__tmDocumentLoadGeneration = (Number(state.__tmDocumentLoadGeneration) || 0) + 1;
+            __tmRegularViewSwitchLoad = null;
+            // A cancelled task-load owns its old loading token and can no longer
+            // clear it (the generation changed). Release that old owner now so
+            // the new view's own loading state or completion can take over.
+            try {
+                if (state.uiInlineLoadingOwner === 'task-load') __tmSetInlineLoading(false, { owner: 'task-load' });
+            } catch (e) {}
+        }
         state.viewMode = next;
+        if (!keepPreviewVerification && pendingForegroundLoad && !enteringCustomBoard && !leavingCustomBoard
+            && next !== __TM_CUSTOM_BOARD_VIEW_MODE) {
+            // The old regular load is now stale. Keep its outgoing shell and
+            // read-only guard under a fresh load owned by the target view.
+            __tmRegularViewSwitchLoad = { openToken, started: false, missingDocs: pendingRegularLoad?.missingDocs };
+        }
         try { void __tmShortcuts?.persistSession?.(); } catch (e) {}
         if (prev === __TM_CUSTOM_BOARD_VIEW_MODE || next === __TM_CUSTOM_BOARD_VIEW_MODE) {
             __tmApplyCompletedVisibilityToRuntime();
             if (next === __TM_CUSTOM_BOARD_VIEW_MODE) {
-                try { customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection() === true; } catch (e) {}
+                try { customBoardProjectionRestored = __tmTryRestoreCachedCustomBoardProjection(null) === true; } catch (e) {}
                 if (!customBoardProjectionRestored) {
                     state.customBoardProjection = __tmBuildCustomBoardProjectionShell();
                     state.__tmCustomBoardLoading = true;
@@ -1155,7 +1249,11 @@
                 state.filteredDocIdsForTabs = [];
                 state.__tmCustomBoardSourceDocIdsByBoard = null;
                 try { __tmUpdateFilteredTaskRenderWindowState([]); } catch (e) {}
-                try { normalProjectionRestored = __tmTryRestoreCustomBoardReturnScope(); } catch (e) {}
+                let restoreResult = { restored: false, missingDocs: 0 };
+                try { restoreResult = __tmTryRestoreCustomBoardReturnScope() || restoreResult; } catch (e) {}
+                if (!restoreResult.restored) {
+                    __tmRegularViewSwitchLoad = { openToken, started: false, missingDocs: restoreResult.missingDocs };
+                }
             }
         }
         if (next !== 'whiteboard' && state.whiteboardTraversal) window.tmWhiteboardExitTraversal?.();
@@ -1173,16 +1271,33 @@
         try { __tmCancelProgressiveViewRender(); } catch (e) {}
         const generation = Math.max(0, Math.round(Number(state.__tmViewSwitchCommitGeneration) || 0)) + 1;
         state.__tmViewSwitchCommitGeneration = generation;
-        const pendingModal = __tmShowViewSwitchPendingShell(next);
-        __tmScheduleViewSwitchCommit(generation, next, () => {
+        const pendingModal = __tmShowViewSwitchPendingShell(next, !enteringCustomBoard && !leavingCustomBoard);
+        const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;
+        if (mobile && (loadCustomBoard || (__tmRegularViewSwitchLoad && next === 'kanban'))) {
+            globalThis.__tmTaskSnapshotService?.warm?.(0);
+        }
+        const boardLoadPending = loadCustomBoard || __tmRegularViewSwitchLoad;
+        // Keep the outgoing view mounted and read-only until target data can replace it.
+        // A temporary shell flashes on slow reads and rebuilds the full topbar.
+        const retainBody = boardLoadPending && pendingModal;
+        if (retainBody) pendingModal.setAttribute('data-tm-board-scope-pending', '');
+        return __tmScheduleViewSwitchCommit(generation, next, () => {
             if (pendingModal && (!pendingModal.isConnected || state.modal !== pendingModal)) {
                 __tmClearViewSwitchPendingShell(pendingModal);
                 return;
             }
-            const loadCustomBoard = next === __TM_CUSTOM_BOARD_VIEW_MODE && !customBoardProjectionRestored;
-            const loadRegularView = prev === __TM_CUSTOM_BOARD_VIEW_MODE && next !== __TM_CUSTOM_BOARD_VIEW_MODE && !normalProjectionRestored;
-            const showBoardHeaders = (loadCustomBoard || (loadRegularView && next === 'kanban'))
-                && (__tmIsRuntimeMobileClient() || __tmIsMobileDevice());
+            const regularLoad = __tmRegularViewSwitchLoad;
+            // Fast snapshots replace the read-only outgoing view in one commit.
+            const loadingBoard = loadCustomBoard || (regularLoad && next === 'kanban');
+            const showBoardHeaders = false;
+            const renderShell = (headersOnly) => {
+                state.__tmPreserveShellDuringViewSwitchRender = true;
+                state.__tmRenderBoardHeadersOnly = headersOnly;
+                try { render(); } finally {
+                    state.__tmRenderBoardHeadersOnly = false;
+                    state.__tmPreserveShellDuringViewSwitchRender = false;
+                }
+            };
             let progressiveJob = null;
             let restoredWindow = null;
             let committed = false;
@@ -1190,7 +1305,7 @@
             try {
                 const liveModal = state.modal instanceof HTMLElement ? state.modal : null;
                 const renderedMode = String(liveModal?.getAttribute('data-tm-render-mode') || prev || '').trim();
-                if (forceFullRender || renderedMode !== next) {
+                if (!retainBody && (forceFullRender || renderedMode !== next)) {
                     const needRefilter = !!SettingsStore.data.whiteboardSequenceMode && (renderedMode === 'whiteboard' || next === 'whiteboard');
                     if (needRefilter) {
                         try { __tmRecomputeTaskProjection({ reason: 'whiteboard-view-switch' }); } catch (e) {}
@@ -1199,14 +1314,7 @@
                     try { __tmResetViewRenderWindow(next); } catch (e) {}
                     try { restoredWindow = __tmRestoreViewSwitchWindow(next, progressiveJob); } catch (e) {}
                     inPlace = !forceFullRender && __tmTrySwitchViewBodyInPlace(renderedMode, next);
-                    if (!inPlace) {
-                        state.__tmPreserveShellDuringViewSwitchRender = true;
-                        state.__tmRenderBoardHeadersOnly = showBoardHeaders;
-                        try { render(); } finally {
-                            state.__tmRenderBoardHeadersOnly = false;
-                            state.__tmPreserveShellDuringViewSwitchRender = false;
-                        }
-                    }
+                    if (!inPlace) renderShell(showBoardHeaders);
                     committed = true;
                     if (restoredWindow?.scroll) {
                         const scrollKey = __tmIsListLikeViewMode(next) && next !== 'timeline' ? 'list' : next;
@@ -1218,30 +1326,61 @@
             } catch (e) {
                 return;
             } finally {
-                __tmClearViewSwitchPendingShell(pendingModal);
-                if (state.modal !== pendingModal) __tmClearViewSwitchPendingShell(state.modal);
+                if (!retainBody) {
+                    __tmClearViewSwitchPendingShell(pendingModal);
+                    if (state.modal !== pendingModal) __tmClearViewSwitchPendingShell(state.modal);
+                }
+            }
+            if (committed && !regularLoad && !enteringCustomBoard && !leavingCustomBoard) {
+                state.__tmBoardSnapshotPreview?.rememberViewSwitch?.();
             }
             try { __tmScheduleProgressiveViewRender(next, progressiveJob); } catch (e) {}
             try { __tmShortcutSidebar.refresh(); } catch (e) {}
-            if (loadCustomBoard || loadRegularView) {
-                const shell = showBoardHeaders && state.modal?.querySelector('[data-tm-board-loading]');
-                const current = () => state.__tmViewSwitchCommitGeneration === generation && state.viewMode === next;
+            if (loadCustomBoard || (regularLoad && !regularLoad.started)) {
+                let shell = showBoardHeaders && state.modal?.querySelector('[data-tm-board-loading]');
+                const current = () => state.openToken === openToken && (regularLoad
+                    ? __tmRegularViewSwitchLoad === regularLoad
+                    : state.__tmViewSwitchCommitGeneration === generation && state.viewMode === next);
                 const load = async () => {
-                    if (!current() || (shell && !state.modal?.contains(shell))) return;
+                    if (!current() || (shell && !state.modal?.contains(shell)) || regularLoad?.started) return;
+                    if (regularLoad) regularLoad.started = true;
+                    // Keep the outgoing shell visible for the whole read; the loader
+                    // commits the target view once its snapshot/live projection is ready.
                     try {
                         await loadSelectedDocuments({
                             source: 'custom-board-view-switch', preferFastFirstPaint: true,
+                            incompleteReturnScope: !!regularLoad?.missingDocs,
+                            boardSnapshotFirstPaint: (mobile && (loadingBoard || __tmIsListLikeViewMode(state.viewMode)))
+                                || (!!regularLoad?.missingDocs && ['kanban', 'checklist', 'list'].includes(next)),
                             retryEmptyDocScope: loadCustomBoard, showInlineLoading: !shell,
+                            ...(retainBody ? { loadingStyleKind: 'topbar', loadingDelayMs: 180 } : {}),
                         });
                     } catch (error) {
                         console.error('[Kanban] Failed to load board tasks:', error);
+                    } finally {
+                        if (loadCustomBoard && current() && state.modal === pendingModal && __tmIsBoardScopePending()) {
+                            // A failed read must not strand the outgoing view behind a read-only gate.
+                            __tmClearViewSwitchPendingShell(pendingModal);
+                            state.__tmCustomBoardLoading = false;
+                            state.__tmCustomBoardLoadingToken = 0;
+                            window.tmSwitchViewMode(prev);
+                        }
+                        if (regularLoad && current()) {
+                            __tmRegularViewSwitchLoad = null;
+                            const scopePending = __tmIsBoardScopePending();
+                            if (state.viewMode === 'kanban' && (scopePending || (shell && state.modal?.contains(shell)))) {
+                                // A failed read must not expose another scope's tasks as regular Kanban.
+                                __tmClearViewSwitchPendingShell(state.modal);
+                                window.tmSwitchViewMode(__TM_CUSTOM_BOARD_VIEW_MODE);
+                            } else if (scopePending) {
+                                __tmClearViewSwitchPendingShell(state.modal);
+                                try { renderShell(false); } catch (e) {}
+                            }
+                        }
                     }
-                    // The combo loader clears its own shell on failure. A failed
-                    // regular read must not strand the user on an empty board.
-                    if (shell && loadRegularView && current() && state.modal?.contains(shell)) window.tmSwitchViewMode(prev);
                 };
-                if (shell) __tmScheduleAfterNextPaint(load);
-                else Promise.resolve().then(load);
+                // Give the read a head start without waiting for the header frame.
+                Promise.resolve().then(load);
             }
             if (next === 'timeline') {
                 try { __tmScheduleTimelineDateHydrationAfterViewSwitch(generation); } catch (e) {}
@@ -1261,4 +1400,3 @@
             }
         });
     };
-

@@ -68,13 +68,13 @@ test('mobile first-paint batches yield only when busy and stop on a group switch
     for (const sourceLabel of ['openManager', 'mobile-startup-auto-open']) {
         let visited = 0, pauses = 0, now = 0, current = true;
         const context = vm.createContext({
-            sourceLabel, options: {}, loadBudget: { enabled: true }, res: { tasks: new Array(1024) },
+            sourceLabel, options: {}, activeBoardPreview: false, loadBudget: { enabled: true }, res: { tasks: new Array(1024) },
             __tmRuntimeHost: { getInfo: () => ({ runtimeMobileClient: true }) },
             performance: { now: () => now }, isTokenCurrent: () => current,
             visit: () => { visited++; },
             yieldToBrowser: async () => { pauses++; current = false; },
         });
-        vm.runInContext(between(loader, 'const isManagerOpenSource =', 'const isSwitchDocGroupLoad =') + run, context);
+        vm.runInContext(between(loader, 'const isManagerOpenSource =', 'const loadSync =') + run, context);
         await context.normalize();
         assert.equal(visited, 1024);
         assert.equal(pauses, 0);
@@ -91,7 +91,7 @@ test('mobile opens and group switches share parent-link time slices without chan
         'async function __tmMapReadLimited(', 'function __tmInvalidateTasksQueryCacheByDocId(')
         + between(read('40-render-runtime.js'), 'async function __tmResolveDocTaskParentLinks(', 'function __tmIsOtherBlockTabId(')
         + 'async function run() {\n'
-        + between(read('task-runtime/53c-document-loader-runtime.js'), 'const mobileManagerLoad =', 'const isSwitchDocGroupLoad =')
+        + between(read('task-runtime/53c-document-loader-runtime.js'), 'const isManagerOpenSource =', 'const loadSync =')
         + between(read('task-runtime/53c-document-loader-runtime.js'), 'const sliceNow =', 'const normalizeTasks =')
         + between(read('task-runtime/53c-document-loader-runtime.js'),
             'const rootTasksByDoc = new Map();', "if (abortSnapshotCacheVerifyIfContextChanged('after-parent-link'))")
@@ -112,7 +112,7 @@ test('mobile opens and group switches share parent-link time slices without chan
         };
         const context = vm.createContext({
             Map, Set, tasksByDoc, allDocIds: ['a', 'b', 'c', 'empty'], isSwitchDocGroupLoad,
-            isManagerOpenSource: !isSwitchDocGroupLoad, __tmIsRuntimeMobileClient: () => mobile,
+            sourceLabel: isSwitchDocGroupLoad ? 'switch-doc-group' : 'openManager', __tmIsRuntimeMobileClient: () => mobile,
             isTokenCurrent: () => true, loadBudget: { enabled: budget },
             setTimeout, yieldToBrowser: () => new Promise(setTimeout), performance: { now: () => (now += step) },
             parentLookupDepthOption: 2, __tmNormalizeTaskParentLookupDepth: depth => depth,

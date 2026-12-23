@@ -82,7 +82,9 @@
             try { state.__tmTimelineFullRowModel = __tmTimelineFullRowModel; } catch (e) {}
             try { globalThis.__tmTimelineRowModel = __tmTimelineFullRowModel; } catch (e) {}
         }
-        const mainBodyHtml = renderMode === 'attachments'
+        const mainBodyHtml = opts.openingKanban
+            ? '<div class="tm-body" data-tm-opening-kanban></div>'
+            : renderMode === 'attachments'
             ? __tmRenderAttachmentLibraryBodyHtml({ bodyAnimClass })
             : renderMode === 'home'
             ? `<div class="tm-body tm-body--homepage${homepageBodyAnimClass}" style="display:flex;flex-direction:column;min-height:0;"><div id="tmHomepageRoot" style="flex:1;min-height:0;"></div></div>`

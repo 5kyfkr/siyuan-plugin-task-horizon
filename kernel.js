@@ -2972,6 +2972,10 @@
         const rawState = task?.repeatState || task?.repeat_state || '';
         // Without stored repeat state there is no pending native reset to hold.
         if (!rawState || (typeof rawState === 'string' && !rawState.trim())) return false;
+        // Avoid rebuilding the whole history for the default state. Serialized
+        // states still need parsing, and either spelling can request a reset.
+        if (typeof rawState === 'object' && rawState.pendingNativeDoneReset !== true
+            && rawState.pending_native_done_reset !== true) return false;
         const repeatState = __tmNormalizeTaskRepeatState(rawState);
         if (repeatState.pendingNativeDoneReset !== true) return false;
         const marker = typeof __tmResolveTaskMarker === 'function' ? __tmResolveTaskMarker(task) : (task.taskMarker ?? task.task_marker);
@@ -2990,6 +2994,9 @@
         // Completion checks call this for every task; most have no repeat rule,
         // which normalizes to a disabled rule anyway.
         if (!rawRule || (typeof rawRule === 'string' && !rawRule.trim())) return false;
+        // Loaded tasks also carry a normalized, disabled rule. Its dates and
+        // interval cannot turn it into a check-in.
+        if (rawRule.enabled === false) return false;
         const rule = __tmNormalizeTaskRepeatRule(rawRule, {
             startDate: task?.startDate,
             completionTime: task?.completionTime,
@@ -7070,206 +7077,6 @@
         );
     }
 
-    const RECURRING_SYNC_DIR = 'recurring-transitions-v1';
-    const RECURRING_SYNC_BEIJING_OFFSET = 8 * 60 * 60 * 1000;
-    const RECURRING_HISTORY_CLEANUP_FILE = 'recurring-history-retention-v1.json';
-    const RECURRING_SYNC_NAME = /^([0-9]{14}-[A-Za-z0-9]+)--transition_[a-z0-9]+_[a-z0-9]+\.json$/;
-    const recurringHistoryYear = (now = Date.now()) => new Date(now + RECURRING_SYNC_BEIJING_OFFSET).getUTCFullYear();
-    const recurringHistoryYearStart = year => Date.UTC(year, 0, 1) - RECURRING_SYNC_BEIJING_OFFSET;
-    const recurringSyncCutoff = () => recurringHistoryYearStart(recurringHistoryYear() - 1);
-
-    let recurringHistoryCleanedYear = 0;
-    let recurringHistoryCleanupTimer = null;
-    let recurringHistoryCleanupFlight = null;
-
-    async function listRecurringHistory(directory) {
-        try { return await siyuan.storage.list(directory); }
-        catch (error) {
-            if (/not found|no such file|not exist|enoent|cannot find|\u4e0d\u5b58\u5728/i.test(text(error?.message))) return [];
-            throw error;
-        }
-    }
-
-    async function cleanupRecurringHistory() {
-        const year = recurringHistoryYear();
-        if (recurringHistoryCleanedYear >= year) return;
-        if (recurringHistoryCleanupFlight) return recurringHistoryCleanupFlight;
-        const flight = (async () => {
-            const marker = await readJsonState(RECURRING_HISTORY_CLEANUP_FILE);
-            if (marker.status !== 'valid' && marker.status !== 'missing') throw jsonStorageError(RECURRING_HISTORY_CLEANUP_FILE, marker);
-            if (Number(marker.value?.year) >= year) {
-                recurringHistoryCleanedYear = year;
-                return;
-            }
-            const cutoff = recurringHistoryYearStart(year - 1);
-            for (const [directory, names] of [[RECURRING_SYNC_DIR, RECURRING_SYNC_NAME], [REMINDER_DELETE_OUTBOX, REMINDER_DELETE_FILE_RE]]) {
-                for (const item of await listRecurringHistory(directory)) {
-                    if (item.isDir || item.isSymlink || !names.test(item.name)) continue;
-                    const path = `${directory}/${item.name}`;
-                    const file = await readJsonState(path);
-                    if (file.status === 'unavailable') throw jsonStorageError(path, file);
-                    if (file.status === 'valid' && Number.isFinite(file.value?.at) && file.value.at < cutoff) {
-                        await writeJson(path, {});
-                    }
-                }
-            }
-            await writeJson(RECURRING_HISTORY_CLEANUP_FILE, { year });
-            recurringHistoryCleanedYear = year;
-        })();
-        recurringHistoryCleanupFlight = flight;
-        try { await flight; } finally { recurringHistoryCleanupFlight = null; }
-    }
-
-    function startRecurringHistoryCleanup() {
-        if (recurringHistoryCleanupTimer !== null) return;
-        const tick = () => {
-            const now = Date.now();
-            const nextYear = recurringHistoryYearStart(recurringHistoryYear(now) + 1);
-            recurringHistoryCleanupTimer = setTimeout(tick, Math.min(86400000, nextYear - now));
-            return cleanupRecurringHistory().catch(error => console.warn('[task-horizon] recurring history cleanup failed', error));
-        };
-        return tick();
-    }
-    const RECURRING_SYNC_FIELDS = ['startDate', 'completionTime', 'repeatRule', 'repeatState', 'done', 'customStatus', 'taskCompleteAt'];
-
-    const pendingRecurringTransitions = new Map();
-    // A document may already contain the transition target when sync selects
-    // that version locally. Keep one in-memory acknowledgement so the UI and
-    // Dock Tomato still refresh appointments once, without replaying the same
-    // transition on every later sync.
-    const recurringContextRefreshFingerprints = new Map();
-    const recurringSyncFingerprint = task => stableJson([
-        task.repeatRule || null, text(task.startDate), text(task.completionTime),
-        TaskRecurrence.normalizeState(task.repeatState), task.done === true,
-        text(task.customStatus), text(task.taskCompleteAt),
-    ]);
-    const recurringHistoryEntries = task => Array.isArray(task.repeatHistory) ? task.repeatHistory : [];
-    const recurringHistoryID = entry => text(entry?.id || entry?.completedAt);
-
-    async function saveRecurringTransition(before, after, patch, boxID, options) {
-        if (!own(patch, 'repeatState') || !before.repeatRule?.enabled || !after.repeatRule?.enabled) return;
-        const reschedule = /^tomato-reminder-(?:dialog|follow-draft)$|^task-horizon-reminder$/.test(text(options?.source))
-            && (own(patch, 'startDate') || own(patch, 'completionTime'));
-        if (!reschedule && (!own(patch, 'repeatHistory') || stableJson(before.repeatRule) !== stableJson(after.repeatRule))) return;
-        const from = recurringSyncFingerprint(before), to = recurringSyncFingerprint(after);
-        if (from === to) return;
-        const previous = recurringHistoryEntries(before), next = recurringHistoryEntries(after);
-        const previousIDs = new Set(previous.map(recurringHistoryID)), nextIDs = new Set(next.map(recurringHistoryID));
-        const added = next.filter(entry => recurringHistoryID(entry) && !previousIDs.has(recurringHistoryID(entry)));
-        const removed = previous.filter(entry => recurringHistoryID(entry) && !nextIDs.has(recurringHistoryID(entry))).map(recurringHistoryID);
-        // In particular, keep an undo as its own transition, not as a rewrite of
-        // the original completion. Two devices never append to the same file.
-        if (!reschedule && !added.length && !removed.length) return;
-        // The journal is outside document-level encryption. Do not copy
-        // content or recurrence state from encrypted (or unverified) notebooks.
-        const notebooks = await api('/api/notebook/lsNotebooks', {}).catch(() => null);
-        if (notebooks?.notebooks?.find(box => box.id === boxID)?.encrypted !== false) return;
-        const record = {
-            taskID: before.id, at: Date.now(), from, to, added, removed,
-            patch: Object.fromEntries(RECURRING_SYNC_FIELDS.filter(key => own(patch, key)).map(key => [key, after[key]])),
-        };
-        const path = `${RECURRING_SYNC_DIR}/${record.taskID}--${token('transition')}.json`;
-        pendingRecurringTransitions.set(path, record);
-        try {
-            await writeJson(path, record);
-            pendingRecurringTransitions.delete(path);
-        } catch (error) {
-            // The task transaction is already verified. Do not report it as
-            // failed and encourage another click; retry the journal separately.
-            console.warn('[task-horizon] could not save recurring transition; will retry', error);
-        }
-    }
-
-    let recurringReconcileFlight = null;
-    async function reconcileRecurringTransitionsNow() {
-        await retryReminderDeletionMarkers();
-        const cutoff = recurringSyncCutoff();
-        for (const [path, record] of pendingRecurringTransitions) {
-            if (record.at >= cutoff) {
-                try { await writeJson(path, record); }
-                catch (error) { continue; }
-            }
-            pendingRecurringTransitions.delete(path);
-        }
-        const entries = await listRecurringHistory(RECURRING_SYNC_DIR);
-        const byTask = new Map();
-        for (const item of entries) {
-            const match = RECURRING_SYNC_NAME.exec(item.name);
-            if (!match || item.isDir || item.isSymlink) continue;
-            const path = `${RECURRING_SYNC_DIR}/${item.name}`;
-            const file = await readJsonState(path);
-            const value = file.value;
-            if (file.status !== 'valid' || value?.taskID !== match[1] || !Number.isFinite(value.at)
-                || !value.from || !value.to || !Array.isArray(value.added) || !Array.isArray(value.removed)
-                || !value.patch || !Object.keys(value.patch).every(key => RECURRING_SYNC_FIELDS.includes(key))) continue;
-            if (value.at < cutoff) continue;
-            if (!byTask.has(value.taskID)) byTask.set(value.taskID, []);
-            byTask.get(value.taskID).push({ ...value, path });
-        }
-        if (!byTask.size) return { taskIDs: [] };
-        await api('/api/sqlite/flushTransaction', {});
-        const taskIDs = [];
-        for (const [id, records] of byTask) {
-            try {
-                let task = await taskDTO(id);
-                const edges = new Map();
-                for (const record of records) {
-                    if (!edges.has(record.from)) edges.set(record.from, []);
-                    edges.get(record.from).push(record);
-                }
-                const used = new Set();
-                // Walk the actual state transitions, independent of device
-                // clocks. A fork is not an unambiguous document rollback.
-                while (true) {
-                    const current = recurringSyncFingerprint(task);
-                    const candidates = (edges.get(current) || []).filter(record => {
-                        // A completion whose receipt was undone must not be
-                        // replayed when undo restored the exact source state.
-                        return !(edges.get(record.to) || []).some(reverse => reverse.to === current && (
-                            record.added.length ? record.added.every(entry => reverse.removed.includes(recurringHistoryID(entry)))
-                                : !record.removed.length && !reverse.added.length && !reverse.removed.length && reverse.at >= record.at
-                        ));
-                    });
-                    if (candidates.length !== 1 || used.has(current) || used.has(candidates[0].to)) break;
-                    used.add(current);
-                    const record = candidates[0];
-                    const ids = new Set(record.removed);
-                    const additions = new Set(record.added.map(recurringHistoryID));
-                    const repeatHistory = [...record.added, ...recurringHistoryEntries(task)
-                        .filter(entry => !ids.has(recurringHistoryID(entry)) && !additions.has(recurringHistoryID(entry)))];
-                    const patch = record.added.length || record.removed.length ? { ...record.patch, repeatHistory } : record.patch;
-                    if (recurringSyncFingerprint({ ...task, ...patch }) !== record.to) break;
-                    const expected = Object.fromEntries([...RECURRING_SYNC_FIELDS, 'repeatRule', 'repeatHistory'].map(key => [key, task[key] ?? null]));
-                    const result = await applyTaskPatch(id, patch, {
-                        allowSystem: true, expected, recordUndo: false, recurringReplay: true,
-                    });
-                    task = result.task;
-                    if (!taskIDs.includes(id)) taskIDs.push(id);
-                }
-                const convergedFingerprint = recurringSyncFingerprint(task);
-                if (records.some(record => record.to === convergedFingerprint)
-                    && recurringContextRefreshFingerprints.get(id) !== convergedFingerprint) {
-                    recurringContextRefreshFingerprints.set(id, convergedFingerprint);
-                    if (!taskIDs.includes(id)) taskIDs.push(id);
-                }
-
-            } catch (error) {
-                // Missing tasks are not recreated; transient failures retry on the next sync.
-                if (error?.code !== ERROR.NOT_FOUND && error?.code !== ERROR.CONFLICT) {
-                    console.warn('[task-horizon] recurring transition reconciliation failed', id, error);
-                }
-            }
-        }
-        return { taskIDs };
-    }
-
-    async function reconcileRecurringTransitions() {
-        if (recurringReconcileFlight) return await recurringReconcileFlight;
-        const flight = reconcileRecurringTransitionsNow();
-        recurringReconcileFlight = flight;
-        try { return await flight; } finally { recurringReconcileFlight = null; }
-    }
-
     async function applyTaskPatch(taskID, rawPatch, options) {
         const id = requireID(taskID, __tmT("kernel.taskId"));
         const laneID = text(options?.laneID || options?.laneId) || id;
@@ -7366,7 +7173,6 @@
                 updated: nowIso(),
                 attrHostID: context.primaryHostID,
             }, normalized.registry);
-            if (options?.recurringReplay !== true) await saveRecurringTransition(before, after, patch, row.box, options);
             let undoID = '';
             if (!options || options.recordUndo !== false) {
                 const inverse = {};
@@ -8938,7 +8744,65 @@
 
     const REMINDER_DELETE_OUTBOX = 'reminder-deletion-outbox-v1';
     const REMINDER_DELETE_FILE_RE = /^\d{14}-[A-Za-z0-9]+--[A-Za-z0-9_-]+\.json$/;
+    const REMINDER_DELETE_BEIJING_OFFSET = 8 * 60 * 60 * 1000;
+    const REMINDER_DELETE_RETENTION_FILE = 'reminder-deletion-retention-v1.json';
+    const reminderDeletionYear = (now = Date.now()) => new Date(now + REMINDER_DELETE_BEIJING_OFFSET).getUTCFullYear();
+    const reminderDeletionYearStart = year => Date.UTC(year, 0, 1) - REMINDER_DELETE_BEIJING_OFFSET;
+    const reminderDeletionCutoff = () => reminderDeletionYearStart(reminderDeletionYear() - 1);
     const pendingReminderDeletionMarkers = new Map();
+    // A no-change sync should not reread every already delivered outbox file.
+    let reminderDeletionRetryNeeded = true;
+    let reminderDeletionCleanedYear = 0;
+    let reminderDeletionCleanupTimer = null;
+    let reminderDeletionCleanupFlight = null;
+
+    async function listReminderDeletionOutbox() {
+        try { return await siyuan.storage.list(REMINDER_DELETE_OUTBOX); }
+        catch (error) {
+            if (/not found|no such file|not exist|enoent|cannot find|\u4e0d\u5b58\u5728/i.test(text(error?.message))) return [];
+            throw error;
+        }
+    }
+
+    async function cleanupReminderDeletionMarkers() {
+        const year = reminderDeletionYear();
+        if (reminderDeletionCleanedYear >= year) return;
+        if (reminderDeletionCleanupFlight) return reminderDeletionCleanupFlight;
+        const flight = (async () => {
+            const marker = await readJsonState(REMINDER_DELETE_RETENTION_FILE);
+            if (marker.status !== 'valid' && marker.status !== 'missing') throw jsonStorageError(REMINDER_DELETE_RETENTION_FILE, marker);
+            if (Number(marker.value?.year) >= year) {
+                reminderDeletionCleanedYear = year;
+                return;
+            }
+            const cutoff = reminderDeletionYearStart(year - 1);
+            const entries = await listReminderDeletionOutbox();
+            for (const item of entries) {
+                if (item.isDir || item.isSymlink || !REMINDER_DELETE_FILE_RE.test(item.name)) continue;
+                const path = `${REMINDER_DELETE_OUTBOX}/${item.name}`;
+                const file = await readJsonState(path);
+                if (file.status === 'unavailable') throw jsonStorageError(path, file);
+                if (file.status === 'valid' && Number.isFinite(file.value?.at) && file.value.at < cutoff) {
+                    await writeJson(path, {});
+                }
+            }
+            await writeJson(REMINDER_DELETE_RETENTION_FILE, { year });
+            reminderDeletionCleanedYear = year;
+        })();
+        reminderDeletionCleanupFlight = flight;
+        try { await flight; } finally { reminderDeletionCleanupFlight = null; }
+    }
+
+    function startReminderDeletionMaintenance() {
+        if (reminderDeletionCleanupTimer !== null) return Promise.resolve();
+        const tick = () => {
+            const now = Date.now();
+            const nextYear = reminderDeletionYearStart(reminderDeletionYear(now) + 1);
+            reminderDeletionCleanupTimer = setTimeout(tick, Math.min(86400000, nextYear - now));
+            return cleanupReminderDeletionMarkers().catch(error => console.warn('[task-horizon] reminder deletion cleanup failed', error));
+        };
+        return tick();
+    }
 
     async function writeReminderDeletionMarker(name, at) {
         const form = new FormData();
@@ -8963,41 +8827,51 @@
                     pendingReminderDeletionMarkers.set(name, at);
                     console.warn('[task-horizon] reminder deletion retry is not yet persisted', id, queueError);
                 }
+                reminderDeletionRetryNeeded = true;
             }
         }
     }
 
     async function retryReminderDeletionMarkersNow() {
-        const cutoff = recurringSyncCutoff();
+        const cutoff = reminderDeletionCutoff();
         for (const [name, at] of pendingReminderDeletionMarkers) {
             try {
                 if (at >= cutoff) await writeJson(`${REMINDER_DELETE_OUTBOX}/${name}`, { at });
                 pendingReminderDeletionMarkers.delete(name);
-            } catch (error) {}
+            } catch (error) { reminderDeletionRetryNeeded = true; }
         }
-        let entries;
-        try { entries = await siyuan.storage.list(REMINDER_DELETE_OUTBOX); }
-        catch (error) { return; }
+        const entries = await listReminderDeletionOutbox();
         for (const item of entries) {
             if (item.isDir || item.isSymlink || !REMINDER_DELETE_FILE_RE.test(item.name)) continue;
             const path = `${REMINDER_DELETE_OUTBOX}/${item.name}`;
             try {
                 const queued = await readJsonState(path);
+                if (queued.status === 'unavailable') throw jsonStorageError(path, queued);
                 const at = queued.value?.at;
                 if (queued.status !== 'valid' || !Number.isFinite(at) || at < cutoff) continue;
                 await writeReminderDeletionMarker(item.name, at);
                 await writeJson(path, {});
             } catch (error) {
+                reminderDeletionRetryNeeded = true;
                 console.warn('[task-horizon] reminder deletion is pending', item.name, error);
             }
         }
     }
 
     let reminderDeletionRetryFlight = null;
-    async function retryReminderDeletionMarkers() {
+    async function retryReminderDeletionMarkers(storageChanged = false) {
+        // A storage notification may arrive after an in-flight directory listing.
+        // Wait for that pass, then share one follow-up scan across windows.
+        if (storageChanged && reminderDeletionRetryFlight) await reminderDeletionRetryFlight;
         if (reminderDeletionRetryFlight) return reminderDeletionRetryFlight;
+        if (!storageChanged && !reminderDeletionRetryNeeded) return;
+        reminderDeletionRetryNeeded = false;
         reminderDeletionRetryFlight = retryReminderDeletionMarkersNow();
-        try { await reminderDeletionRetryFlight; } finally { reminderDeletionRetryFlight = null; }
+        try { await reminderDeletionRetryFlight; }
+        catch (error) {
+            reminderDeletionRetryNeeded = true;
+            throw error;
+        } finally { reminderDeletionRetryFlight = null; }
     }
 
     async function deleteTaskNow(taskID) {
@@ -12564,7 +12438,6 @@
         await siyuan.rpc.bind('taskHorizonRegisterDocumentGroupSnapshot', (input) => asResult(() => registerDocumentGroupSnapshot(input || {})));
         await siyuan.rpc.bind('taskHorizonResolveTaskBinding', (blockID) => asResult(() => resolveTaskBinding(blockID)));
         await siyuan.rpc.bind('taskHorizonGetCustomFieldDefinitions', () => asResult(async () => customFieldDefinitions(await getFieldRegistry())));
-        await siyuan.rpc.bind('taskHorizonReconcileRecurringTransitions', () => asResult(reconcileRecurringTransitions));
         await siyuan.rpc.bind('taskHorizonGetTask', (taskID, fields) => asResult(() => getTaskDTO(taskID, fields)));
         await siyuan.rpc.bind('taskHorizonGetTaskPlacement', (taskID) => asResult(() => taskPlacementDTO(taskID)));
         await siyuan.rpc.bind('taskHorizonQueryTasks', (input) => asResult(() => queryTaskRows(input || {})));
@@ -12574,6 +12447,7 @@
         await siyuan.rpc.bind('taskHorizonCreateTask', (input) => asResult(() => executeTaskCommandValue({ ...(input || {}), action: 'create' })));
         await siyuan.rpc.bind('taskHorizonUpdateTask', (taskID, patch, options) => asResult(() => executeTaskCommandValue({ action: 'patch', taskID, patch: patch || {}, options: options || {} })));
         await siyuan.rpc.bind('taskHorizonConfigureTaskReminder', (input) => asResult(() => configureTaskReminder(input || {})));
+        await siyuan.rpc.bind('taskHorizonRetryReminderDeletions', (input) => asResult(() => retryReminderDeletionMarkers(input?.storageChanged === true)));
         await siyuan.rpc.bind('taskHorizonLoadAgentSchedules', () => asResult(() => loadAgentSchedules({ allowMissing: false })));
         await siyuan.rpc.bind('taskHorizonReplaceAgentSchedules', (input) => asResult(() => replaceAgentSchedules(input || {})));
         await siyuan.rpc.bind('taskHorizonSaveAgentSchedule', (input) => asResult(() => saveAgentSchedule(input || {})));
@@ -12619,7 +12493,7 @@
 
     const RPC_NAMES = [
         'taskHorizonGetCapabilities', 'taskHorizonSyncMcpEntitlement', 'taskHorizonSetMcpEnabled', 'taskHorizonSetMcpToolConfig', 'taskHorizonRegisterTaskScope', 'taskHorizonResolveTaskBinding', 'taskHorizonGetCustomFieldDefinitions',
-        'taskHorizonReconcileRecurringTransitions', 'taskHorizonGetTask', 'taskHorizonGetTaskPlacement', 'taskHorizonQueryTasks', 'taskHorizonSearchDocuments', 'taskHorizonListTaskScopes', 'taskHorizonMutateTask', 'taskHorizonCreateTask', 'taskHorizonUpdateTask', 'taskHorizonConfigureTaskReminder',
+        'taskHorizonGetTask', 'taskHorizonGetTaskPlacement', 'taskHorizonQueryTasks', 'taskHorizonSearchDocuments', 'taskHorizonListTaskScopes', 'taskHorizonMutateTask', 'taskHorizonCreateTask', 'taskHorizonUpdateTask', 'taskHorizonConfigureTaskReminder', 'taskHorizonRetryReminderDeletions',
         'taskHorizonLoadAgentSchedules', 'taskHorizonReplaceAgentSchedules', 'taskHorizonSaveAgentSchedule', 'taskHorizonDeleteAgentSchedule', 'taskHorizonClaimAgentScheduleOccurrence', 'taskHorizonRenewAgentScheduleOccurrence', 'taskHorizonFinishAgentScheduleOccurrence', 'taskHorizonResolveAgentScheduleOutputDocument', 'taskHorizonPersistUiTaskAttrs', 'taskHorizonPersistUiBlockOperation',
         'taskHorizonMoveTask', 'taskHorizonPreviewDeleteTask', 'taskHorizonDeleteTask',
         'taskHorizonLoadSchedules', 'taskHorizonSaveSchedules', 'taskHorizonQuerySchedules',
@@ -12648,13 +12522,13 @@
     };
 
     siyuan.plugin.lifecycle.onrunning = function () {
-        void retryReminderDeletionMarkers().catch(error => console.warn('[task-horizon] initial reminder deletion retry failed', error));
-        return startRecurringHistoryCleanup();
+        const reminderRetry = retryReminderDeletionMarkers().catch(error => console.warn('[task-horizon] initial reminder deletion retry failed', error));
+        return Promise.all([reminderRetry, startReminderDeletionMaintenance()]);
     };
 
     siyuan.plugin.lifecycle.onunload = async function () {
-        if (recurringHistoryCleanupTimer !== null) clearTimeout(recurringHistoryCleanupTimer);
-        recurringHistoryCleanupTimer = null;
+        if (reminderDeletionCleanupTimer !== null) clearTimeout(reminderDeletionCleanupTimer);
+        reminderDeletionCleanupTimer = null;
         await unregisterTools();
         for (const name of RPC_NAMES) {
             try { await siyuan.rpc.unbind(name); } catch (error) {}

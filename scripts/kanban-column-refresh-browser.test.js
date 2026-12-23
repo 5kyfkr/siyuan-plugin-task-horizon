@@ -22,7 +22,7 @@ const filterCode = [
     section(dialogRuntime, 'function applyFilters()', 'function __tmIsTaskAndDescDone('),
 ].join('\n');
 let renderer = section(read('render/43-render-timeline-kanban-calendar-body.js'),
-    'function __tmBuildRenderSceneKanbanBodyHtml(', 'function __tmBuildRenderSceneCalendarBodyHtml(');
+    'function __tmBuildKanbanDocOrderIndex(', 'function __tmBuildRenderSceneCalendarBodyHtml(');
 const decoration = section(renderer, 'const renderCard = ', 'const kanbanBoardNavItems = ');
 const sharedGroups = section(renderer, 'const renderKanbanGroupItems = ', '            if (isCustomBoard) {');
 renderer = renderer.replace(decoration, `const renderCard = (task, sub, childRoot, title, children, hasVisibleChildren) => {
@@ -55,7 +55,7 @@ const code = [read('32-runtime-state-and-events.js'), read('33-task-boundary-fac
     section(runtime, 'function __tmPatchKanbanColumnBranches(', 'function __tmTryReconcileKanbanParentCards('),
     section(runtime, 'function __tmApplyTodayScheduledTaskNameMarks(', 'function __tmGetPriorityTitleOpacityRanges('),
     section(viewSwitch, 'function __tmCaptureBodyOnlyViewScroll(', 'function __tmRenderBodyOnlyViewToolbarExtra('),
-    section(viewSwitch, 'window.tmSwitchViewMode = function(mode)', '\n    };') + '\n    };',
+    section(viewSwitch, 'let __tmRegularViewSwitchLoad', '\n    };') + '\n    };',
 ].join('\n');
 
 async function setup(page) {
@@ -446,7 +446,7 @@ async function setup(page) {
                 { id: 'not-urgent-not-important', column: 'quadrant:not-urgent-not-important' },
             ]);
             assert.deepEqual(result.groupCounts, { doc: 4, time: 4, task: 4 }, 'quadrant columns retain non-quadrant grouping modes');
-            assert.deepEqual(result.groupMenuValues, ['none', 'doc', 'time', 'task'], 'only redundant quadrant grouping is excluded');
+            assert.deepEqual(result.groupMenuValues, ['none', 'doc', 'headingName', 'time', 'task'], 'only redundant quadrant grouping is excluded');
             const updated = await page.evaluate(() => {
                 __tmTaskStore.applyMutation({ type: 'taskPatch', phase: 'optimistic', opId: 'quadrant-priority-change',
                     taskId: 'urgent-important', patch: { priority: 'low' } });
@@ -1253,7 +1253,8 @@ async function setup(page) {
                 boardMode = 'heading'; setModel([{ id: 'child' }, { id: 'b', root_id: 'doc2', docId: 'doc2' }]); mount();
                 const before = state.modal.innerHTML;
                 setModel([{ id: 'child', root_id: 'doc2', docId: 'doc2' }, { id: 'b', root_id: 'doc2', docId: 'doc2' }]);
-                return { ok: patch(['child']), unchanged: state.modal.innerHTML === before };
+                const ok = __tmTryRefreshKanbanColumns(state.modal, ['child']);
+                return { ok, unchanged: state.modal.innerHTML === before };
             });
             assert.deepEqual(result, { ok: false, unchanged: true });
         });
@@ -1349,6 +1350,17 @@ async function setup(page) {
                     created: placement('created').length, deleted: placement('deleted').length };
             });
             assert.deepEqual(result, { ok: true, bodyKept: true, otherKept: true, title: 'fresh title', created: 1, deleted: 0 });
+        });
+        await run('column patch rejects unknown tasks without mutating the DOM', async (page) => {
+            const result = await page.evaluate(() => {
+                setModel([{ id: 'visible' }, { id: 'filtered-out' }]);
+                state.filteredTasks = state.filteredTasks.filter(task => task.id === 'visible');
+                mount();
+                const before = state.modal.innerHTML;
+                const ok = __tmTryRefreshKanbanColumns(state.modal, ['filtered-out', 'no-such-task']);
+                return { ok, unchanged: state.modal.innerHTML === before };
+            });
+            assert.deepEqual(result, { ok: false, unchanged: true });
         });
         await run('document-only confirmation outside visible columns leaves the board unchanged', async (page) => {
             const result = await page.evaluate(() => {

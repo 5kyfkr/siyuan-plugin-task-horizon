@@ -114,6 +114,9 @@ store.applyMutation({
     patch: { priority: 'low' },
 }, { applyLocal: false });
 
+const ownedRow = { ...baseTask };
+assert.notEqual(store.projectRead(ownedRow), ownedRow, 'normal store reads still return isolated records');
+assert.equal(store.projectRead(ownedRow, { reuseIfUnchanged: true }), ownedRow, 'snapshot merge can skip an unchanged copy');
 const readBeforeWrite = store.captureRead(['doc-a']);
 store.applyMutation({
     type: 'taskPatch',
@@ -124,6 +127,8 @@ store.applyMutation({
 }, { applyLocal: false });
 assert.equal(store.isReadCurrent(readBeforeWrite), false, 'a query started before a mutation must become stale');
 assert.equal(store.getProjected('task-a').priority, 'high');
+assert.equal(store.projectRead(ownedRow, { reuseIfUnchanged: true }).priority, 'high');
+assert.equal(ownedRow.priority, baseTask.priority, 'applying a pending overlay cannot mutate the input');
 assert.equal(store.getProjected('task-a').priorityScore, 120,
     'an optimistic importance overlay must expose its recomputed priority score');
 

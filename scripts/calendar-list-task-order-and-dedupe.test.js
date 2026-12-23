@@ -46,9 +46,10 @@ const context = vm.createContext({
     getReminderTimes: () => ['09:00'], getReminderCompletedSet: () => new Set(),
     doesReminderOccurOnDate: () => true, isReminderDateCompleted: () => false,
 });
+vm.runInContext(source.slice(source.indexOf('    const calendarTaskIndexes ='), source.indexOf('    globalThis.__tmCalendarGetCachedTask =')), context);
 vm.runInContext([
     ...['isIndependentScheduleEventExt', 'resolveSharedPrototypeEventStart', 'resolveSharedPrototypeEventEnd', 'mergeCalendarAllDayReminders', 'buildCalendarMergedReminderMarkup'].map(readFunction),
-    segment('const protoListEventOverlapsDay =', 'const protoListDateCell ='),
+    segment('const protoListEventsForDay =', 'const protoListDateCell ='),
     segment('const protoRenderList =', 'const protoRenderDayPanel ='),
     segment('function isReminderFollowingTask(', 'function syncReminderDateFromTaskPatch('),
     segment('function buildEventsFromReminders(', 'function normalizeCalendarCustomHolidayOverrides('),
@@ -225,4 +226,53 @@ context.state.settingsStore.data.currentGroupId = 'hidden';
 assert.deepEqual(renderIds([completedDue]), [], 'Switching groups must immediately apply that group’s setting');
 context.__tmCalendarKanbanCardHelpers.showCompletedTasks = () => true;
 assert.deepEqual(renderIds([completedDue]), ['due-a'], 'The shared task helper is authoritative when available');
-console.log('calendar list task order and dedupe tests passed');
+// Run the actual snapshot reader with a cache much larger than the visible day.
+// Count work, not wall time, so slower CI machines exercise the same contract.
+let cacheReads = 0;
+let liveReads = 0;
+let sorts = 0;
+const batch = Array.from({ length: 100 }, (_, i) => event(`due-${i}`, `task-${i}`));
+const cache = Array.from({ length: 2000 }, (_, i) => ({
+    get id() { cacheReads++; return `task-${i}`; }, content: `Cached ${i}`,
+}));
+context.window.__tmCalendarAllTasksCache = { tasks: cache, complete: true };
+context.__tmRuntimeState = { getTaskById() { liveReads++; return null; } };
+context.__tmApplyCalendarRuleSort = tasks => { sorts++; return tasks; };
+vm.runInContext(readFunction('getCalendarTaskSnapshotById'), context);
+assert.deepEqual(renderIds(batch), ids(batch));
+assert.equal(sorts, 1, 'Regular cards must not be built both grouped and ungrouped');
+assert.equal(liveReads, batch.length, 'Filter, sort, pins and cards share a snapshot');
+assert.ok(cacheReads < cache.length * 2, `Repeated calendar cache scans: ${cacheReads}`);
+cache[0].taskMarker = '-';
+assert.deepEqual(renderIds(batch), ids(batch.slice(1)), 'The next render must see in-place edits');
+async function checkListWarmUp() {
+    let warmRequests = 0;
+    let refreshes = 0;
+    context.window.__tmCalendarAllTasksCache.complete = false;
+    context.window.tmEnsureCalendarTaskCache = async () => {
+        warmRequests++;
+        context.window.__tmCalendarAllTasksCache.complete = true;
+    };
+    context.prototypeSurface = { isConnected: true };
+    context.calendar = {};
+    context.getCalendarView = () => ({ type: 'listMonth' });
+    context.isCalendarListViewType = view => view === 'listMonth';
+    context.state.queuePrototypeSurfaceRender = () => { refreshes++; };
+    renderIds([]);
+    renderIds([early, late]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(warmRequests, 0, 'Empty lists and standalone schedules must not request all tasks');
+    const dateWindow = { tasks: [{ id: 'task-a' }, { id: 'child', parentTaskId: 'task-a', content: 'undated' }] };
+    context.__tmGetCalendarTaskDateWindow = () => dateWindow;
+    renderIds([due]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(warmRequests, 0, 'A verified document window already includes the undated children');
+    assert.equal(context.getCalendarTaskSnapshotById('task-a').children[0].id, 'child');
+    renderIds([otherDue]);
+    renderIds([otherDue]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(warmRequests, 1, 'Linked cards share one request for missing subtasks');
+    assert.equal(refreshes, 1, 'New children must be shown even if task dates did not change');
+}
+checkListWarmUp().then(() => console.log('calendar list task order and dedupe tests passed'))
+    .catch(error => { console.error(error); process.exitCode = 1; });

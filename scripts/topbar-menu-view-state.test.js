@@ -68,6 +68,7 @@ function fixture({ mobile = false, dock = false } = {}) {
         __tmPreparePersistentSideDockTransfers: () => [],
         __tmSyncCalendarTopbarActionForView: () => true,
         __tmBindBodyOnlyViewAfterSwitch: () => true,
+        __tmSyncInlineLoadingOverlay() {},
     };
     for (const name of ['__tmCaptureBodyOnlyViewScroll', '__tmHideFloatingTooltip', '__tmClearKanbanDetailFloatingHandlers', '__tmCommitPersistentSideDockTransfers', '__tmReleaseDetachedViewStage', '__tmSyncBodyOnlyViewSwitcherButtons', '__tmSyncPersistentSideDocksAfterViewSwitch', '__tmRestoreBodyOnlyViewScroll']) context[name] = () => {};
     vm.createContext(context);

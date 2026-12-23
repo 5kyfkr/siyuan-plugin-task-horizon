@@ -349,7 +349,11 @@
 
     async function __tmApplyCompletionReceiptEffects(taskId, options) {
         const receipt = options.completion;
-        const task = globalThis.__tmTaskBoundary?.getTask?.(taskId);
+        // The committed task is written to the projected store before effects
+        // run. Prefer it over the compatibility boundary, which can still expose
+        // the previous round for a tick; link repair needs the new history entry.
+        const task = globalThis.__tmTaskStore?.getProjected?.(taskId)
+            || globalThis.__tmTaskBoundary?.getTask?.(taskId);
         const followUpOps = [];
         let timerError = '';
         if (receipt.outcome === 'alreadyApplied' && !receipt.restoredCompletionId) {
@@ -1005,23 +1009,41 @@
         if (__tmRecurringDueReconcilePromise) return await __tmRecurringDueReconcilePromise;
         if (!taskIds.length) return 0;
         const generation = __tmRecurringReconcileGeneration;
+        const scopeCurrent = (opts) => typeof opts?.isCurrent !== 'function' || opts.isCurrent() !== false;
+        // Let queued input run between candidates without assuming a browser timer
+        // exists in source-slice tests. A newer view may join during any await;
+        // only disposal of the entire runtime can cancel the shared queue.
+        const yieldBetweenCandidates = () => new Promise((resolve) => {
+            try {
+                if (typeof setTimeout === 'function') setTimeout(resolve, 0);
+                else Promise.resolve().then(resolve);
+            } catch (e) { resolve(); }
+        });
         const job = (async () => {
             let changed = 0;
             while (__tmRecurringReconcilePending.size && generation === __tmRecurringReconcileGeneration) {
                 const taskId = __tmRecurringReconcilePending.keys().next().value;
                 const opts = __tmRecurringReconcilePending.get(taskId) || {};
                 __tmRecurringReconcilePending.delete(taskId);
+                if (!scopeCurrent(opts)) continue;
                 const todayKey = __tmNormalizeDateOnly(opts.todayKey || new Date());
                 const task = await __tmResolveTaskForRepeat(taskId);
                 if (generation !== __tmRecurringReconcileGeneration) break;
+                if (!scopeCurrent(opts)) continue;
                 if (!task?.id) continue;
                 const repeatState = __tmNormalizeTaskRepeatState(task?.repeatState);
                 const lastEntry = task.repeatHistory?.find(entry => entry.id && entry.id === repeatState.lastCompletionId);
-                if (repeatState.lastRestoredCompletionId) await __tmSynchronizeCompletionLinks(task, { restoredCompletionId: repeatState.lastRestoredCompletionId });
+                const syncLinks = receipt => __tmSynchronizeCompletionLinks(task, receipt);
+                if (repeatState.lastRestoredCompletionId) {
+                    await syncLinks({ restoredCompletionId: repeatState.lastRestoredCompletionId });
+                    if (generation !== __tmRecurringReconcileGeneration) break;
+                    if (!scopeCurrent(opts)) continue;
+                }
                 if (lastEntry) {
                     const recovered = __tmBuildTaskCompletionPlan(task, { done: true }, { operationId: lastEntry.id });
-                    await __tmSynchronizeCompletionLinks(task, recovered.receipt);
+                    await syncLinks(recovered.receipt);
                     if (generation !== __tmRecurringReconcileGeneration) break;
+                    if (!scopeCurrent(opts)) continue;
                     if (!lastEntry.nextStart && !lastEntry.nextDue) continue;
                 }
                 if (repeatState.pendingNativeDoneReset === true) {
@@ -1030,6 +1052,11 @@
                         source: 'task-repeat-load-native-reset',
                     });
                     if (reset) changed += 1;
+                }
+                if (generation !== __tmRecurringReconcileGeneration) break;
+                if (!scopeCurrent(opts)) continue;
+                if (__tmRecurringReconcilePending.size && generation === __tmRecurringReconcileGeneration) {
+                    await yieldBetweenCandidates();
                 }
             }
             return changed;

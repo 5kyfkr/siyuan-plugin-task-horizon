@@ -225,8 +225,8 @@ assert.match(storesSource, /mergeCustomFieldSnapshot[\s\S]*freshLoadedIds[\s\S]*
     'incremental document confirmations must merge partial custom field reads with the previous snapshot');
 assert.match(storesSource, /const mergedTask = __tmBuildAuthoritativeTaskConfirmationCandidate\(task, \{ previousTask: prevTask \}\)[\s\S]*customFieldValues/,
     'incremental document task rows must retain merged custom fields before replacing the mounted document');
-assert.match(storesSource, /__tmBuildAuthoritativeTaskConfirmationCandidate\(row, \{[\s\S]*previousTask: prevTask[\s\S]*\}\);\s*const nextTask = __tmPrepareTaskBlockIncrementalRow\(authoritativeTask/,
-    'single-task incremental refreshes must normalize the custom-field-preserving authoritative row');
+assert.match(storesSource, /__tmBuildAuthoritativeTaskConfirmationCandidate\(row, \{[\s\S]*previousTask: globalThis\.__tmTaskStore\?\.getConfirmed\?\.\(taskId\)[\s\S]*\}\);\s*const nextTask = __tmPrepareTaskBlockIncrementalRow\(authoritativeTask/,
+    'single-task incremental refreshes must merge partial custom fields from the confirmed, not optimistic, task');
 
 assert.match(
     timeRefreshSource,

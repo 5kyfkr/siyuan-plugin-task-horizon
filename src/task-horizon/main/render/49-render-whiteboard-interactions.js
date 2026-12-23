@@ -7108,18 +7108,24 @@
             const globalCanvasDocId = typeof __tmGetWhiteboardGlobalCanvasDocId === 'function'
                 ? __tmGetWhiteboardGlobalCanvasDocId()
                 : '__tm_global_whiteboard__';
-            const visibleTaskIds = new Set();
-            if (isGlobalBody) {
-                try {
-                    docBody.querySelectorAll('.tm-whiteboard-node[data-task-id]').forEach((el) => {
-                        const tid = String(el?.getAttribute?.('data-task-id') || '').trim();
-                        if (tid) visibleTaskIds.add(tid);
-                    });
-                } catch (e) {}
-            }
             const svg = docBody.querySelector('.tm-whiteboard-edges:not(.tm-whiteboard-edges--subtask)');
             const subtaskSvg = docBody.querySelector('.tm-whiteboard-edges--subtask');
             if (!(svg instanceof SVGElement) || !(subtaskSvg instanceof SVGElement)) return;
+            const manualLinks = isGlobalBody && typeof __tmGetWhiteboardGlobalTaskLinks === 'function'
+                ? __tmGetWhiteboardGlobalTaskLinks(__tmGetWhiteboardActiveBoardKey())
+                : __tmGetAllTaskLinks({ docId, includeAuto: false });
+            // No routes or drag preview: avoid a forced layout and measuring
+            // every obstacle on both passes of the initial edge redraw.
+            if (!manualLinks.length && !(state.whiteboardLinkFromTaskId && state.whiteboardLinkPreview)) {
+                if (svg.firstChild) svg.replaceChildren();
+                if (subtaskSvg.firstChild) subtaskSvg.replaceChildren();
+                return;
+            }
+            const nodesById = new Map();
+            docBody.querySelectorAll('.tm-whiteboard-node[data-task-id]').forEach((el) => {
+                const id = String(el.dataset.taskId || '').trim();
+                if (id && !nodesById.has(id)) nodesById.set(id, el);
+            });
             const width = Math.max(Math.ceil(docBody.scrollWidth), Math.ceil(docBody.clientWidth), 1);
             const height = Math.max(Math.ceil(docBody.scrollHeight), Math.ceil(docBody.clientHeight), 1);
             [svg, subtaskSvg].forEach((edgeSvg) => {
@@ -7140,19 +7146,19 @@
             const hasRenderedEndpoint = (taskId, endpointDocId) => {
                 const id = String(taskId || '').trim();
                 if (!id) return false;
-                if (visibleTaskIds.has(id)) return true;
+                if (nodesById.has(id)) return true;
                 const proxyTaskId = resolveCollapsedProxyTaskId(id, endpointDocId);
-                return !!proxyTaskId && visibleTaskIds.has(proxyTaskId);
+                return !!proxyTaskId && nodesById.has(proxyTaskId);
             };
-            const links = isGlobalBody && typeof __tmGetWhiteboardGlobalTaskLinks === 'function'
-                ? __tmGetWhiteboardGlobalTaskLinks(__tmGetWhiteboardActiveBoardKey()).filter((link) => {
+            const links = isGlobalBody
+                ? manualLinks.filter((link) => {
                     const from = String(link?.from || '').trim();
                     const to = String(link?.to || '').trim();
                     return !!from && !!to
                         && hasRenderedEndpoint(from, resolveEndpointDocId(link, 'from'))
                         && hasRenderedEndpoint(to, resolveEndpointDocId(link, 'to'));
                 })
-                : __tmGetAllTaskLinks({ docId, includeAuto: false });
+                : manualLinks;
             const rootRect = docBody.getBoundingClientRect();
             const zoom = Math.max(0.01, Number(__tmGetWhiteboardView()?.zoom) || 1);
             const getLocalCenter = (el) => {
@@ -7170,11 +7176,11 @@
             const getPt = (taskId, kind, collapsedProxyTaskId = '', anchorSide = '') => {
                 const id = String(taskId || '').trim();
                 if (!id) return null;
-                const node = docBody.querySelector(`.tm-whiteboard-node[data-task-id="${CSS.escape(id)}"]`);
+                const node = nodesById.get(id);
                 if (!(node instanceof Element)) {
                     const proxyTaskId = String(collapsedProxyTaskId || '').trim();
                     if (!proxyTaskId) return null;
-                    const proxyNode = docBody.querySelector(`.tm-whiteboard-node[data-task-id="${CSS.escape(proxyTaskId)}"]`);
+                    const proxyNode = nodesById.get(proxyTaskId);
                     if (!(proxyNode instanceof Element)) return null;
                     const proxyDotSelector = kind === 'from'
                         ? '.tm-whiteboard-collapse-proxy-dot--out'
@@ -7213,9 +7219,7 @@
             const rootTaskIdByTaskId = new Map();
             const subtaskTaskIds = new Set();
             try {
-                docBody.querySelectorAll('.tm-whiteboard-node[data-task-id]').forEach((el) => {
-                    if (!(el instanceof Element)) return;
-                    const rid = String(el.getAttribute('data-task-id') || '').trim();
+                nodesById.forEach((el, rid) => {
                     const rr = getLocalRect(el);
                     if (!rid || !rr) return;
                     rectByTaskId.set(rid, rr);
@@ -7833,7 +7837,7 @@
             const fromDocId = String(state.whiteboardLinkFromDocId || '').trim();
             const preview = state.whiteboardLinkPreview && typeof state.whiteboardLinkPreview === 'object' ? state.whiteboardLinkPreview : null;
             const shouldRenderPreview = isGlobalBody
-                ? (fromTaskId && visibleTaskIds.has(fromTaskId))
+                ? (fromTaskId && nodesById.has(fromTaskId))
                 : (fromTaskId && fromDocId === docId);
             if (shouldRenderPreview && preview) {
                 const fromProxyDocId = isGlobalBody ? (fromDocId || docId) : docId;

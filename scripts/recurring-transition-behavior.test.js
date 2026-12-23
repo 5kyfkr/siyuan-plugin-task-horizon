@@ -480,6 +480,41 @@ async function testHeldOccurrenceResetPreservesCompletion() {
     assert.deepEqual(clone(earlyReset.patch), {}, 'a task postponed while waiting must retain its held checkbox');
 }
 
+async function testCompletionLinkRepairUsesCommittedProjection() {
+    const staleTask = task({ repeatHistory: [] });
+    const committedTask = task({
+        repeatHistory: [{ id: 'completion-link', completedAt: '2026-12-22T09:00:00+08:00' }],
+    });
+    const links = [];
+    const effects = vm.createContext({
+        console,
+        SettingsStore: { data: { enableTomatoIntegration: false } },
+        __tmTaskStore: { getProjected: id => id === committedTask.id ? committedTask : null },
+        __tmTaskBoundary: { getTask: () => staleTask },
+        __tmPublicApiRuntime: { notifyCompleted() {} },
+        __tmReassignCompletedScheduleToRecurringInstance: async (...args) => {
+            links.push(args);
+            return true;
+        },
+        __tmSyncParentDoneStateFromSubtasks: async () => null,
+    });
+    vm.runInContext(
+        fn(runtime, '__tmSynchronizeCompletionLinks') + '\n'
+        + fn(runtime, '__tmApplyCompletionReceiptEffects'),
+        effects,
+    );
+    const receipt = {
+        outcome: 'alreadyApplied', recurring: true, completedOccurrence: false,
+        completionId: 'completion-link', origin: { scheduleId: 'all-day-schedule' },
+    };
+    const result = await effects.__tmApplyCompletionReceiptEffects(committedTask.id, { completion: receipt });
+    assert.equal(result.linkage.ok, true);
+    assert.equal(links.length, 1, 'retrying or first-time link repair must use the committed repeat history');
+    assert.equal(links[0][0], 'all-day-schedule');
+    assert.equal(links[0][1].repeatHistory[0].id, 'completion-link',
+        'a stale compatibility boundary must not hide the newly committed history instance');
+}
+
 async function testCapturedIntent() {
     const api = read('src/task-horizon/main/20-api-and-runtime-services.js');
     let latest = { id: 'task', occurrence: 'old-round' }, sessionId = 'old-timer', release, queued;
@@ -608,4 +643,4 @@ async function testSkipCompletionBasedRound() {
     assert.equal(future.startDate, '2026-12-13');
 }
 
-testRepeatRuleClearsStartDate().then(testSkipCompletionBasedRound).then(testExecutor).then(testRestoredEffects).then(testRecoveredCompletionDoesNotReward).then(testHeldOccurrenceResetPreservesCompletion).then(testCapturedIntent).then(() => console.log('recurring transition, dates, identity, undo, index and single-write behavior passed')).catch(error => { console.error(error); process.exitCode = 1; });
+testRepeatRuleClearsStartDate().then(testSkipCompletionBasedRound).then(testExecutor).then(testRestoredEffects).then(testRecoveredCompletionDoesNotReward).then(testHeldOccurrenceResetPreservesCompletion).then(testCompletionLinkRepairUsesCommittedProjection).then(testCapturedIntent).then(() => console.log('recurring transition, dates, identity, undo, index and single-write behavior passed')).catch(error => { console.error(error); process.exitCode = 1; });

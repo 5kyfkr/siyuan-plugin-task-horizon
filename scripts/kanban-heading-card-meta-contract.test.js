@@ -11,7 +11,7 @@ const end = render.indexOf('const renderTree =', start);
 assert.ok(start >= 0 && end > start, 'kanban card renderer must exist');
 const renderCard = render.slice(start, end);
 
-assert.match(renderCard, /const docChipHtml = \(!isSub && isAllTabsView && !headingMode && docName\)/, 'heading board cards must omit the document chip because the column already identifies the document');
+assert.match(renderCard, /const docChipHtml = \(!isSub && isAllTabsView && \(!headingMode \|\| headingNameColumns\) && docName\)/, 'document lanes omit the redundant source chip, but shared heading lanes must identify the source document');
 assert.match(renderCard, /if \(docChipHtml\) metaParts\.push\(docChipHtml\);\s*const cardMetaHtml = !isSub && metaParts\.length/, 'status and time boards must keep the existing document chip in the card metadata');
 assert.match(renderCard, /const subtaskMetaHtml = isSub && metaParts\.length/, 'subtask metadata must remain independent from the root-card document chip');
 assert.match(styles, /\.tm-kanban-more\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/s, 'kanban detail buttons must center the more icon on both axes');

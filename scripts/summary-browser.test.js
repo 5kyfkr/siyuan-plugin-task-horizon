@@ -90,6 +90,9 @@ async function exercise(browser) {
         }));
         window.__tmSummaryBuildDocNameMapByGroups = async () => ({ doc: '项目管理' });
         window.__tmSummaryBuildGroupScope = async () => ({ allDocIds: ['doc'], groupDocIdsMap: { work: ['doc'] }, docGroupIdsMap: { doc: ['work'] } });
+        window.summaryRevision = 1;
+        window.__tmCaptureTaskReadToken = () => window.summaryRevision;
+        window.__tmIsTaskReadTokenCurrent = token => token === window.summaryRevision;
         window.__tmSummaryLoadTasksByDocs = async () => rows;
         Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
         await tmShowSummaryModal();
@@ -225,6 +228,7 @@ async function exercise(browser) {
 
     // Hold the preview read open across close/reopen, then finish it after a newer choice.
     await page.evaluate(() => {
+        window.summaryRevision++;
         const load = window.__tmSummaryLoadTasksByDocs;
         window.__tmSummaryLoadTasksByDocs = (...args) => {
             window.__tmSummaryLoadTasksByDocs = load;

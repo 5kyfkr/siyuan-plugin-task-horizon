@@ -154,6 +154,8 @@
     let inlineMetaCache = new Map();
     let inlineMetaCacheTs = new Map();
     let inlineMetaOptimisticPatches = new Map();
+    // 只跟踪已展示或正在读取的任务。字段更新使此前的异步读取失效，不依赖乐观补丁的过期时间。
+    const inlineMetaFieldVersions = new Map();
     const QUICKBAR_INLINE_OPTIMISTIC_PATCH_TTL_MS = 6000;
     const QUICKBAR_INLINE_USE_NATIVE_HOST = true;
     let inlineMetaLayoutCache = new Map();
@@ -227,6 +229,7 @@
     let inlineMetaScopeDocIds = null;
     let inlineMetaScopeDocIdsTs = 0;
     let inlineMetaScopeDocIdsPromise = null;
+    let inlineMetaFieldRefreshPending = false;
     let quickbarCustomFieldScopeByDoc = new Map();
     let quickbarCustomFieldScopePromises = new Map();
     let quickbarCustomFieldScopeRevision = 0;
@@ -453,7 +456,9 @@
 
     function getQuickbarCustomFieldConfigByAttrKey(attrKey) {
         const key = String(attrKey || '').trim();
-        if (!key) return null;
+        // Only custom fields use the storage prefix. Built-in chips should not
+        // rebuild every custom select model during their render.
+        if (!key.startsWith('custom-tm-')) return null;
         for (const field of getQuickbarCustomFieldDefs()) {
             const config = buildQuickbarCustomFieldConfig(field);
             if (config && config.attrKey === key) return config;
@@ -1034,21 +1039,10 @@
         return globalThis.__tmTaskStatusRules.normalizeMarker(value, fallback);
     }
 
-    function isQuickbarDoneStatusValue(value, statusOptionsInput = null) {
-        const statusId = String(value || '').trim();
-        if (!statusId) return false;
-        const statusOptions = Array.isArray(statusOptionsInput) && statusOptionsInput.length
-            ? statusOptionsInput
-            : getStatusOptionsSnapshot();
-        // 完成语义由标记决定，旧复选框绑定不能把 / 或 - 当作完成。
-        const matched = statusOptions.find((item) => String(item?.id || '').trim() === statusId) || null;
-        if (matched) {
-            const marker = normalizeQuickbarStatusMarker(matched.marker, '');
-            if (marker) return globalThis.__tmTaskStatusRules.isDone(marker);
-            const source = `${String(matched.id || '').trim()} ${String(matched.name || '').trim()}`.toLowerCase();
-            return source.includes('done') || source.includes('finish') || source.includes('完成');
-        }
-        return statusId === 'done';
+    function getQuickbarStatusMarker(value, statusOptions = getStatusOptionsSnapshot()) {
+        const id = String(value || '').trim();
+        const option = statusOptions.find(item => item.id === id);
+        return normalizeQuickbarStatusMarker(option?.marker, id === 'done' ? 'X' : '');
     }
 
     function isQuickbarPropsDone(props) {
@@ -1056,18 +1050,21 @@
         const marker = globalThis.__tmTaskStatusRules.normalizeMarker(data.taskMarker ?? data.task_marker, '') || globalThis.__tmTaskStatusRules.fromMarkdown(data.markdown);
         if (marker) return globalThis.__tmTaskStatusRules.isDone(marker);
         if (data.done === true || data.done === 'true' || data.done === '1' || data.done === 1) return true;
-        return isQuickbarDoneStatusValue(readQuickbarTaskMetaAttrValue(data, 'customStatus', '') || data.customStatus || data.custom_status);
+        const status = readQuickbarTaskMetaAttrValue(data, 'customStatus', '') || data.customStatus || data.custom_status;
+        return globalThis.__tmTaskStatusRules.isDone(getQuickbarStatusMarker(status));
     }
 
     function shouldShowQuickbarTaskCompleteAt(props) {
         const data = props && typeof props === 'object' ? props : {};
         const completeAt = String(data.taskCompleteAt || data.task_complete_at || readQuickbarTaskMetaAttrValue(data, 'taskCompleteAt', '') || '').trim();
+        if (!completeAt) return false;
         const marker = globalThis.__tmTaskStatusRules.normalizeMarker(data.taskMarker ?? data.task_marker, '')
-            || globalThis.__tmTaskStatusRules.fromMarkdown(data.markdown);
+            || globalThis.__tmTaskStatusRules.fromMarkdown(data.markdown)
+            || getQuickbarStatusMarker(data['custom-status']);
         const closed = marker
             ? globalThis.__tmTaskStatusRules.isClosed(marker)
             : isQuickbarPropsDone(data);
-        return closed && !!completeAt;
+        return closed;
     }
 
     async function getManagedTaskStatusSnapshot(taskIdOrBlockId) {
@@ -1096,8 +1093,9 @@
             || key === 'tm_doc_tab_custom_groups';
     }
 
-    function clearInlineMetaScopeDocCache() {
-        inlineMetaScopeDocIds = null;
+    function invalidateInlineMetaScopeDocCache() {
+        // Keep the last confirmed scope on screen during a cross-window reload.
+        // Dropping the promise also prevents a late response from winning.
         inlineMetaScopeDocIdsTs = 0;
         inlineMetaScopeDocIdsPromise = null;
     }
@@ -1180,22 +1178,19 @@
         if (!forceRefresh && inlineMetaScopeDocIdsPromise) return inlineMetaScopeDocIdsPromise;
         const bridge = globalThis?.['siyuan-plugin-task-horizon']?.aiBridge;
         if (typeof bridge?.getConfiguredDocIds !== 'function') {
-            inlineMetaScopeDocIds = null;
             inlineMetaScopeDocIdsTs = now;
-            return null;
+            return inlineMetaScopeDocIds;
         }
-        const p = Promise.resolve(bridge.getConfiguredDocIds({ forceRefresh: !!forceRefresh }))
+        const p = Promise.resolve().then(() => bridge.getConfiguredDocIds({ forceRefresh: !!forceRefresh }))
             .then((docIds) => {
-                const next = new Set((Array.isArray(docIds) ? docIds : []).map((id) => String(id || '').trim()).filter(Boolean));
+                if (inlineMetaScopeDocIdsPromise !== p) return;
+                if (!Array.isArray(docIds)) return inlineMetaScopeDocIds;
+                const next = new Set(docIds.map((id) => String(id || '').trim()).filter(Boolean));
                 inlineMetaScopeDocIds = next;
                 inlineMetaScopeDocIdsTs = Date.now();
                 return next;
             })
-            .catch(() => {
-                inlineMetaScopeDocIds = null;
-                inlineMetaScopeDocIdsTs = Date.now();
-                return null;
-            })
+            .catch(() => inlineMetaScopeDocIdsPromise === p ? inlineMetaScopeDocIds : undefined)
             .finally(() => {
                 if (inlineMetaScopeDocIdsPromise === p) inlineMetaScopeDocIdsPromise = null;
             });
@@ -1252,7 +1247,9 @@
     function touchInlineMetaHost(host, now = Date.now()) {
         if (!(host instanceof HTMLElement)) return;
         if (isQuickbarNativeEditorSurface(host)) return;
-        try { host.dataset.inlineTouchedAt = String(Math.max(0, Number(now) || Date.now())); } catch (e) {}
+        // Do not mutate the editor DOM just to maintain the eviction clock.
+        host.__tmQuickbarTouchedAt = Math.max(0, Number(now) || Date.now());
+        if (!host.dataset.inlineTouchedAt) host.dataset.inlineTouchedAt = String(host.__tmQuickbarTouchedAt);
     }
 
     function cleanupInlineMetaHostParent(host, parent = null, layoutParent = null) {
@@ -4353,7 +4350,7 @@
         __tmQBStatusRenderStorageHandler = (e) => {
             if (!e) return;
             if (isQuickbarCustomFieldScopeStorageKey(e.key)) {
-                invalidateQuickbarCustomFieldScope();
+                invalidateQuickbarCustomFieldScope(e.key === 'tm_doc_groups');
                 return;
             }
             if (e.key === 'tm_custom_status_options' || e.key === 'tm_checkbox_undone_status_id') {
@@ -4374,8 +4371,7 @@
                 return;
             }
             if (isInlineMetaScopeStorageKey(e.key)) {
-                clearInlineMetaScopeDocCache();
-                try { refreshInlineMetaMode(true); } catch (e) {}
+                try { refreshInlineMetaMode(true, true); } catch (e) {}
                 return;
             }
         };
@@ -5225,25 +5221,9 @@
             return { total, completed };
         }
 
-        function resolveTaskCompleteAtFromTaskLike(task) {
-            if (!(task && typeof task === 'object') || !isQuickbarTaskLikeDone(task)) return '';
-            return String(
-                task.taskCompleteAt
-                || task.task_complete_at
-                || readQuickbarTaskMetaAttrValue(task, 'taskCompleteAt', '')
-                || task['custom-task-complete-at']
-                || task.completedAt
-                || task.updated
-                || task.updatedAt
-                || task.updateTime
-                || task.update_time
-                || task.completionTime
-                || task.completion_time
-                || ''
-            ).trim();
-        }
-
         function getRuntimeTaskCustomProps(blockId, blockEl = null) {
+            // 另一个窗口的提交并不会更新本窗口的任务 Store。
+            if (inlineMetaFieldVersions.has(blockId)) return null;
             const task = getRuntimeTaskByQuickbarId(blockId, blockEl);
             if (!(task && typeof task === 'object')) return null;
             const minutesKey = getConfiguredTomatoSpentAttrKey('minutes');
@@ -5260,7 +5240,8 @@
                 'custom-remark': String(task.remark || task.custom_remark || readQuickbarTaskMetaAttrValue(task, 'remark', '') || '').trim(),
                 'custom-pinned': String(task.pinned || task.custom_pinned || readQuickbarTaskMetaAttrValue(task, 'pinned', '') || '').trim(),
                 done: isQuickbarTaskLikeDone(task),
-                taskCompleteAt: resolveTaskCompleteAtFromTaskLike(task),
+                taskCompleteAt: String(task.taskCompleteAt ?? task.task_complete_at ?? task.completedAt
+                    ?? readQuickbarTaskMetaAttrValue(task, 'taskCompleteAt', '')).trim(),
                 'bookmark': String(task.bookmark || '').trim()
             };
             const runtimeTomatoMinutes = String(task.tomatoMinutes || task.tomato_minutes || task[minutesKey] || task['custom-tomato-minutes'] || '').trim();
@@ -5337,10 +5318,13 @@
             }
             const inflight = inlineMetaEmbedContextInflight.get(id);
             if (inflight) return inflight;
+            const readVersion = inlineMetaFieldVersions.get(id);
+            const readFields = forceFresh || !inlineMetaCache.has(id);
             const request = Promise.resolve(getTaskHorizonBridgeCustomProps(id, {
-                forceFresh: !!forceFresh,
+                forceFresh: readFields,
                 includeContext: true,
             })).then((result) => {
+                if (inlineMetaEmbedContextInflight.get(id) !== request) return null;
                 const rawContext = result?.attrContext && typeof result.attrContext === 'object'
                     ? result.attrContext
                     : null;
@@ -5358,8 +5342,13 @@
                         .map((value) => String(value || '').trim())
                         .filter(Boolean))),
                 };
+                // 嵌入只单独缓存来源位置，字段和普通任务共用一份缓存、同一条更新水位。
+                if (readFields && result.props && readVersion === inlineMetaFieldVersions.get(id)) {
+                    const props = applyInlineMetaOptimisticPatch(result.props, [sourceId, primaryHostId], 'embed-context');
+                    setInlineMetaCache(primaryHostId, props);
+                    if (sourceId !== primaryHostId) setInlineMetaCache(sourceId, props);
+                }
                 const next = {
-                    ...result,
                     taskId: sourceId,
                     attrHostId: primaryHostId,
                     sourceDocId,
@@ -5724,10 +5713,11 @@
             const opts = (options && typeof options === 'object') ? options : {};
             const id = String(blockId || '').trim();
             if (!id) return normalizeCustomProps();
+            const readVersion = inlineMetaFieldVersions.get(id);
             const bypassCacheForAttrHostChange = quickbarAttrHostDragActive
                 || hasRecentQuickbarAttrHostDragChange(2500)
                 || hasQuickbarAttrHostDragSnapshots(QUICKBAR_ATTR_HOST_DRAG_RECENT_TTL_MS);
-            if (!forceRefresh && !bypassCacheForAttrHostChange && !opts.includeRemark && !opts.skipAttrFallback && inlineMetaCache.has(id)) {
+            if (!forceRefresh && !opts.forceFresh && !bypassCacheForAttrHostChange && !opts.includeRemark && !opts.skipAttrFallback && inlineMetaCache.has(id)) {
                 return inlineMetaCache.get(id);
             }
             const blockEl = opts.blockEl instanceof Element ? opts.blockEl : getBlockElById(id);
@@ -5793,24 +5783,13 @@
                     }
                 }
             }
-            if (props && opts.skipAttrFallback !== true && !mergedAttrHostAttrs
+            if (props && opts.skipAttrFallback !== true && opts.includeSpent !== false && !mergedAttrHostAttrs
                 && (forceRefresh || opts.forceFresh === true) && !String(props['custom-focus-spent-display'] || '').trim()) {
                 try {
                     const attrs = await getMergedTaskCustomAttrs(id, { blockEl, binding: preferredBinding });
+                    // 只补耗时来源，不能用旧块属性覆盖任务投影中的状态、日期或自定义字段。
                     if (hasQuickbarFocusSpentSourceAttr(attrs)) {
-                        props = normalizeCustomProps({ ...props, ...attrs });
-                        if (attrs?.__tmQuickbarPreferredTaskAttrs === true) {
-                            props.__tmQuickbarPreferredTaskAttrs = true;
-                        }
-                        if (attrs?.__tmQuickbarHasAttrHostStatus === true) {
-                            props.__tmQuickbarHasAttrHostStatus = true;
-                        }
-                        if (attrs?.__tmQuickbarHasManagedAttrHostAttrs === true) {
-                            props.__tmQuickbarHasManagedAttrHostAttrs = true;
-                        }
-                        if (attrs?.__tmQuickbarSkipStatusSnapshot === true) {
-                            props.__tmQuickbarSkipStatusSnapshot = true;
-                        }
+                        props = normalizeCustomProps({ ...props, ...getQuickbarFocusSpentSourceAttrs(attrs) });
                     }
                 } catch (e) {}
             }
@@ -5862,9 +5841,10 @@
                     const binding = resolveStatusBindingForSnapshot();
                     statusSnapshotId = String(binding?.attrHostId || binding?.taskId || id).trim() || id;
                 } catch (e) {}
-                const statusSnapshot = await getManagedTaskStatusSnapshot(statusSnapshotId);
-                if (props.__tmQuickbarSkipStatusSnapshot !== true
-                    && statusSnapshot && typeof statusSnapshot === 'object') {
+                // 桥接结果已按任务管理器的规则解析状态，不能再被本窗口的旧快照覆盖。
+                const statusSnapshot = bridgeProps || props.__tmQuickbarSkipStatusSnapshot === true
+                    ? null : await getManagedTaskStatusSnapshot(statusSnapshotId);
+                if (statusSnapshot && typeof statusSnapshot === 'object') {
                     const statusValue = String(statusSnapshot.value || '').trim();
                     if (statusValue) {
                         const statusOptions = getStatusOptionsSnapshot();
@@ -5876,7 +5856,10 @@
                         if (!propsOption || !snapshotOption || propsOption.marker !== snapshotOption.marker) {
                             props['custom-status'] = statusValue;
                         }
-                        props.done = isQuickbarDoneStatusValue(statusValue, statusOptions);
+                        const marker = getQuickbarStatusMarker(statusValue, statusOptions);
+                        props.done = globalThis.__tmTaskStatusRules.isDone(marker);
+                        if (!globalThis.__tmTaskStatusRules.isClosed(marker)) props.taskCompleteAt = '';
+                        mirrorQuickbarTaskMetaStableProps(props);
                     }
                 }
             } catch (e) {}
@@ -5887,6 +5870,10 @@
                 props = applyInlineMetaOptimisticPatch(props, optimisticIds, 'getTaskCustomProps');
             } catch (e) {
                 props = applyInlineMetaOptimisticPatch(props, [id], 'getTaskCustomProps');
+            }
+            if (readVersion !== inlineMetaFieldVersions.get(id)) {
+                // 有完整缓存就复用已更新的值；首次加载被打断时只等待这个任务的新读取。
+                return inlineMetaCache.get(id) || ensureTaskPropsReady(id, true, opts);
             }
             setInlineMetaCache(id, props);
             return props;
@@ -5900,13 +5887,6 @@
             pruneInlineMetaRuntimeCaches(false);
         }
 
-        function deleteInlineMetaCache(taskId) {
-            const id = String(taskId || '').trim();
-            if (!id) return;
-            inlineMetaCache.delete(id);
-            inlineMetaCacheTs.delete(id);
-        }
-
         function setInlineMetaOptimisticPatch(ids, patch, ttlMs = QUICKBAR_INLINE_OPTIMISTIC_PATCH_TTL_MS) {
             const nextPatch = (patch && typeof patch === 'object') ? patch : {};
             const keys = Object.keys(nextPatch).filter((key) => String(key || '').trim());
@@ -5915,10 +5895,11 @@
                 .map((id) => String(id || '').trim())
                 .filter(Boolean)));
             if (!idList.length) return false;
-            const expiresAt = Date.now() + Math.max(500, Number(ttlMs) || QUICKBAR_INLINE_OPTIMISTIC_PATCH_TTL_MS);
+            const now = Date.now();
+            const expiresAt = now + Math.max(500, Number(ttlMs) || QUICKBAR_INLINE_OPTIMISTIC_PATCH_TTL_MS);
             idList.forEach((id) => {
                 const prev = inlineMetaOptimisticPatches.get(id);
-                const prevPatch = (prev?.patch && typeof prev.patch === 'object') ? prev.patch : {};
+                const prevPatch = prev?.expiresAt > now ? prev.patch : {};
                 inlineMetaOptimisticPatches.set(id, {
                     patch: { ...prevPatch, ...nextPatch },
                     expiresAt,
@@ -5991,57 +5972,88 @@
                 } catch (e) {}
             });
 
-            return Array.from(ids);
+            return ids;
         }
 
-        function syncInlineMetaCacheFromAttrUpdate(detail = {}) {
-            const attrKey = normalizeTaskHorizonAttrKeyForDisplay(detail?.attrKey);
-            if (!attrKey) return false;
-            const shouldApplyInlineMetaOptimisticPatch = attrKey === 'custom-status' || attrKey === 'taskCompleteAt';
-            if (isQuickbarTomatoSpentAttrKey(detail?.attrKey) || isQuickbarTomatoSpentAttrKey(attrKey)) {
-                const ids = collectInlineMetaAttrUpdateIds(detail);
-                if (!ids.length) return false;
-                ids.forEach((id) => {
-                    try { inlineMetaPropsInflight.delete(id); } catch (e) {}
-                    try { inlineMetaLayoutCache.delete(id); } catch (e) {}
-                    deleteInlineMetaCache(id);
-                    refreshInlineMetaByTaskId(id, true);
+        function getInlineMetaAttrPatch(attrKey, rawValue) {
+            if (!quickbarInlineFieldAllowSet.has(attrKey) && attrKey !== 'custom-duration' && attrKey !== 'bookmark'
+                && !isQuickbarTomatoSpentAttrKey(attrKey) && !getQuickbarCustomFieldConfigByAttrKey(attrKey)) return null;
+            const value = String(rawValue ?? '');
+            const patch = { [attrKey]: value };
+            if (attrKey === 'custom-status') {
+                const marker = getQuickbarStatusMarker(value);
+                patch.done = globalThis.__tmTaskStatusRules.isDone(marker);
+                if (!globalThis.__tmTaskStatusRules.isClosed(marker)) patch.taskCompleteAt = '';
+            }
+            return mirrorQuickbarTaskMetaStableProps(patch);
+        }
+
+        function syncInlineMetaCacheFromAttrUpdate(ids, patch, isCurrent) {
+            // 普通块按任务 ID 定位，查询嵌入按实例定位；只重绘命中的块。
+            const targets = new Set();
+            ids.forEach(id => {
+                const block = inlineMetaObservedTaskBlocks.get(id);
+                if (block?.isConnected) targets.add(block);
+            });
+            if (inlineMetaEmbedContextCache.size || inlineMetaEmbedContextInflight.size) {
+                inlineMetaObservedTaskBlocks.forEach((block, key) => {
+                    if (!isInlineMetaEmbedRenderKey(key) || !block?.isConnected) return;
+                    const id = block.dataset.nodeId;
+                    const host = inlineMetaEmbedContextCache.get(id)?.attrContext?.primaryHostId;
+                    if (!ids.has(id) && !ids.has(host)) return;
+                    targets.add(block);
+                    ids.add(id);
+                    if (host) ids.add(host);
                 });
-                return true;
             }
-            const config = getInlineFieldConfig(attrKey);
-            if (!config && !quickbarInlineFieldAllowSet.has(attrKey)) return false;
-            const cacheKey = String(config?.attrKey || attrKey).trim();
-            if (!cacheKey) return false;
-            const value = detail?.value == null ? '' : String(detail.value);
-            const ids = collectInlineMetaAttrUpdateIds(detail);
-            if (!ids.length) return false;
-            if (shouldApplyInlineMetaOptimisticPatch) {
-                setInlineMetaOptimisticPatch(ids, { [cacheKey]: value });
+            const keys = [...ids];
+            if (!isCurrent && !targets.size && !keys.some(id => inlineMetaCache.has(id)
+                || inlineMetaEmbedContextInflight.has(id) || inlineMetaPropsInflight.has(id) || inlineMetaPropsInflight.has(id + ':fresh'))) return;
+            setInlineMetaOptimisticPatch(keys, patch);
+            for (const id of keys) {
+                inlineMetaFieldVersions.set(id, patch);
+                inlineMetaPropsInflight.delete(id);
+                inlineMetaPropsInflight.delete(id + ':fresh');
+                if (inlineMetaCache.has(id)) patchInlineMetaCache(id, patch);
             }
-            ids.forEach((id) => {
-                const hadCache = inlineMetaCache.has(id);
-                try { inlineMetaPropsInflight.delete(id); } catch (e) {}
-                try { inlineMetaLayoutCache.delete(id); } catch (e) {}
-                if (hadCache) patchInlineMetaCache(id, { [cacheKey]: value });
-                else deleteInlineMetaCache(id);
-                refreshInlineMetaByTaskId(id, !hadCache);
-            });
-            return true;
+            targets.forEach(block => queueInlineMetaRenderBlock(block, false, 420));
         }
 
-        function patchCurrentFloatbarPropsFromAttrUpdate(detail = {}, normalizedAttrKey = '') {
-            const attrKey = String(normalizedAttrKey || normalizeTaskHorizonAttrKeyForDisplay(detail?.attrKey) || '').trim();
-            if (!attrKey) return false;
-            const config = getInlineFieldConfig(attrKey);
-            if (!config && !quickbarInlineFieldAllowSet.has(attrKey)) return false;
-            const cacheKey = String(config?.attrKey || attrKey).trim();
-            if (!cacheKey) return false;
-            currentProps = normalizeCustomProps({
-                ...currentProps,
-                [cacheKey]: detail?.value == null ? '' : String(detail.value),
-            });
-            return true;
+        let inlineAttrChannel = null;
+        function onInlineTaskAttrUpdated(event) {
+            syncQuickbarAttrUpdate(event.detail, false);
+        }
+
+        function syncQuickbarAttrUpdate(detail, remote) {
+            if (!detail || quickbarDisposed) return;
+            const attrKey = normalizeTaskHorizonAttrKeyForDisplay(detail.attrKey);
+            const patch = getInlineMetaAttrPatch(attrKey, detail.value);
+            // 只转发本窗口已提交的字段。接收端不触发任务写入，也不回传事件。
+            if (remote && attrKey === 'custom-priority') {
+                try { getTaskHorizonSharedApi()?.quickbarBridge?.mirrorNativeDocTaskPriorityAttr?.(detail); } catch (e) {}
+            }
+            if (!remote && patch && inlineAttrChannel && (!detail.phase || detail.phase === 'commit')
+                && !(detail.__relaySource === 'quickbar' && detail.localMutation)) {
+                const { taskId, requestedTaskId, resolvedTaskId, attrHostId, value } = detail;
+                try { inlineAttrChannel.postMessage({ taskId, requestedTaskId, resolvedTaskId, attrHostId, attrKey: detail.attrKey, value: String(value ?? '') }); } catch (e) {}
+            }
+            if (!inlineMetaStarted && !quickbarStarted) return;
+            if (!patch && !isReminderRelatedAttrKey(attrKey)) return;
+            const ids = collectInlineMetaAttrUpdateIds(detail);
+            if (!ids.size) return;
+            const isCurrent = ids.has(currentBlockId) || ids.has(currentTaskId) || ids.has(resolveCurrentTaskId());
+            if (patch) syncInlineMetaCacheFromAttrUpdate(ids, patch, isCurrent);
+            if (!isCurrent || !quickbarStarted || floatBar.style.display === 'none') return;
+            if (patch) {
+                currentProps = normalizeCustomProps({ ...currentProps, ...patch });
+                renderFloatBar();
+                updatePosition();
+            }
+            // 提醒有独立的数据源，刷新它不应再回读、覆盖整条任务。
+            if (isReminderRelatedAttrKey(attrKey) && getQuickbarVisibleSettings().items.includes('action-reminder')) {
+                const blockId = currentBlockId, taskId = currentTaskId, token = currentFloatBarLoadToken;
+                refreshCurrentReminderSnapshot(true).then(() => rerenderFloatBarIfCurrent(blockId, taskId, token));
+            }
         }
 
         function refreshInlineMetaByTaskId(taskId, forceRefresh = false) {
@@ -6068,6 +6080,10 @@
                 if (blockEl) queueInlineMetaRenderBlock(blockEl, !!forceRefresh, 420);
             }
             requestInlineMetaRender(!!forceRefresh);
+        }
+
+        function onInlineSubtaskSummaryUpdated(event) {
+            syncInlineSubtaskSummaryFromEvent(event.detail);
         }
 
         function syncInlineSubtaskSummaryFromEvent(detail = {}) {
@@ -6157,6 +6173,7 @@
                 // prefetching from their copied DOM would reintroduce a local
                 // (and potentially wrong) host binding.
                 if (getInlineMetaQueryEmbedEl(blockEl)) continue;
+                if (inlineMetaScopeDocIds && !isInlineMetaScopeAllowedForBlockCached(blockEl)) continue;
                 const blockId = String(resolveTaskAttrNodeIdForDetail(blockEl) || blockEl?.dataset?.nodeId || '').trim();
                 if (!blockId) continue;
                 if (inlineMetaCache.has(blockId) || inlineMetaPropsInflight.has(blockId) || inlineMetaPrefetchQueuedIds.has(blockId)) continue;
@@ -6185,18 +6202,6 @@
                     return renderInlineMetaField(config, config ? sourceProps[config.attrKey] : sourceProps[attrKey], blockEl, sourceProps);
                 })
                 .filter(Boolean).join('');
-        }
-
-        // 获取或更新当前块的所有自定义属性
-        async function refreshBlockAttrs(blockId = currentBlockId, forceRefresh = true) {
-            const id = String(blockId || currentBlockId || '').trim();
-            if (!id) {
-                currentProps = normalizeCustomProps();
-                return currentProps;
-            }
-            const props = await getTaskCustomProps(id, !!forceRefresh);
-            if (String(currentBlockId || '').trim() === id) currentProps = props;
-            return props;
         }
 
         function shouldSplitRemarkIntoOwnRow(visibleSet) {
@@ -6829,34 +6834,8 @@
                     allowMountedInactive: true,
                     wait: true,
                     refresh: false,
-                    broadcast: false,
                     isAnchorInteraction: (ev) => __tmQBResolveInlineMetaPointerTarget(ev)?.chip === anchorEl,
-                    onChange: async (payload = {}) => {
-                        const patch = (payload?.patch && typeof payload.patch === 'object') ? payload.patch : {};
-                        const nextProps = {};
-                        const addChangedDateProp = (key, value) => {
-                            const nextValue = String(value || '').trim();
-                            const prevValue = String(currentProps?.[key] || '').trim();
-                            if (nextValue !== prevValue) nextProps[key] = nextValue;
-                        };
-                        if (Object.prototype.hasOwnProperty.call(patch, 'startDate')) addChangedDateProp('custom-start-date', patch.startDate);
-                        if (Object.prototype.hasOwnProperty.call(patch, 'completionTime')) addChangedDateProp('custom-completion-time', patch.completionTime);
-                        if (!Object.keys(nextProps).length) return;
-                        if (String(currentBlockId || '').trim() === blockIdAtOpen) {
-                            currentProps = { ...currentProps, ...nextProps };
-                            renderFloatBar();
-                        }
-                        patchInlineMetaCache(blockIdAtOpen, nextProps);
-                        refreshInlineMetaByTaskId(blockIdAtOpen, false);
-                        const dispatchTaskId = String(payload?.taskId || blockIdAtOpen).trim() || blockIdAtOpen;
-                        const requestedTaskId = String(payload?.requestedTaskId || blockIdAtOpen).trim() || blockIdAtOpen;
-                        Object.entries(nextProps).forEach(([key, value]) => {
-                            dispatchTaskAttrUpdated(blockIdAtOpen, key, value, {
-                                taskId: dispatchTaskId,
-                                requestedTaskId,
-                            });
-                        });
-                    },
+                    // 日期和汇总模式均由共享命令发出提交事件，不再从面板回调重复通知。
                 })).catch((err) => {
                     showMessage(String(err?.message || err || __tmT("quickbar.failedToOpenTimeSettings")), true, 1800);
                 });
@@ -7097,12 +7076,12 @@
                 'custom-duration': String(patch?.duration || '').trim(),
                 'custom-tomato-estimate-count': normalizeTomatoCountValue(patch?.tomatoEstimateCount || ''),
             };
-            currentProps = normalizeCustomProps({ ...currentProps, ...nextProps });
-            renderFloatBar();
-            patchInlineMetaCache(id, {
-                ...nextProps,
-                'custom-focus-summary': formatFocusSummaryDisplay(currentProps),
-            });
+            mirrorQuickbarTaskMetaStableProps(nextProps);
+            if (currentBlockId === id) {
+                currentProps = normalizeCustomProps({ ...currentProps, ...nextProps });
+                renderFloatBar();
+            }
+            patchInlineMetaCache(id, nextProps);
             refreshInlineMetaByTaskId(id, false);
             const dispatchTaskId = String(result?.taskId || result?.id || id).trim() || id;
             const requestedTaskId = String(result?.requestedTaskId || id).trim() || id;
@@ -7718,7 +7697,6 @@
             const docIdAtOpen = resolveDocIdFromTaskBlock(blockEl);
             const loadToken = ++currentFloatBarLoadToken;
 
-            currentProps = getInlineCachedProps(blockIdAtOpen);
             currentQuickbarApplicableCustomFieldIds = new Set();
             currentReminderSnapshot = null;
             currentReminderRefreshToken += 1;
@@ -7730,7 +7708,7 @@
                 || String(currentBlockId || '').trim() !== blockIdAtOpen
                 || String(resolveCurrentTaskId() || '').trim() !== taskIdAtOpen) return;
             currentQuickbarApplicableCustomFieldIds = applicableCustomFieldIds;
-
+            currentProps = applyInlineMetaOptimisticPatch(getInlineCachedProps(blockIdAtOpen), [blockIdAtOpen, taskIdAtOpen]);
             renderFloatBar();
 
             floatBar.style.display = 'flex';
@@ -7741,10 +7719,10 @@
             if (!blockIdAtOpen) return;
 
             const hasCachedPropsAtOpen = inlineMetaCache.has(blockIdAtOpen);
-            Promise.resolve(refreshBlockAttrs(blockIdAtOpen, !hasCachedPropsAtOpen))
+            ensureTaskPropsReady(blockIdAtOpen, !hasCachedPropsAtOpen)
                 .then((props) => {
-                    if (!props || !isCurrentFloatBarContext(blockIdAtOpen, taskIdAtOpen, loadToken)) return;
-                    currentProps = normalizeCustomProps(props);
+                    if (inlineMetaCache.get(blockIdAtOpen) !== props || !isCurrentFloatBarContext(blockIdAtOpen, taskIdAtOpen, loadToken)) return;
+                    currentProps = props;
                     rerenderFloatBarIfCurrent(blockIdAtOpen, taskIdAtOpen, loadToken);
                 })
                 .catch(() => null);
@@ -7771,11 +7749,11 @@
             return true;
         }
 
-        function invalidateQuickbarCustomFieldScope() {
+        function invalidateQuickbarCustomFieldScope(scopeOnly = false) {
             clearQuickbarCustomFieldScopeCache();
             invalidateQuickbarInlineSettingsCache();
             Promise.resolve(refreshVisibleQuickbarCustomFieldScope()).catch(() => null);
-            try { refreshInlineMetaMode(true); } catch (e) {}
+            try { refreshInlineMetaMode(true, scopeOnly); } catch (e) {}
         }
 
         // 隐藏悬浮条
@@ -8078,9 +8056,12 @@
                 window.tmEditTaskCompleteAt(resolveCurrentTaskId() || blockId, chip, { allowMountedInactive: true });
                 return;
             }
-            currentProps = await getTaskCustomProps(currentBlockId, false, { blockEl: blockRef, binding: hostBinding });
+            const targetId = currentBlockId;
+            const props = await getTaskCustomProps(targetId, false, { blockEl: blockRef, binding: hostBinding });
+            if (targetId !== currentBlockId) return;
+            currentProps = props;
             activePropConfig = config;
-            const currentValue = String(chip.dataset.inlineValue || currentProps[attrKey] || '').trim();
+            const currentValue = String(currentProps[attrKey] ?? chip.dataset.inlineValue ?? '').trim();
             if (config.type === 'select' || config.type === 'multi-select') showSelectMenu(chip, config, currentValue);
             else if (config.type === 'date') showDateEditor(chip, config, currentValue);
             else if (config.type === 'focus-summary') showFocusSummaryEditor(chip, config);
@@ -8139,7 +8120,7 @@
                         }
                     });
                 } catch (e) {}
-                try { layoutParent.classList.add('sy-custom-props-inline-parent'); } catch (e) {}
+                try { layoutParent.classList.toggle('sy-custom-props-inline-parent', true); } catch (e) {}
                 try {
                     host = nativeMount.parent.querySelector(`:scope > .sy-custom-props-inline-host[data-inline-placement="in-block"][data-inline-render-key="${CSS.escape(renderKey)}"]`);
                     if (!host) {
@@ -8161,7 +8142,7 @@
                     host.setAttribute('data-block-id', blockId);
                     invalidateInlineMetaActiveTargetsCache();
                 }
-                host.dataset.inlineRenderKey = renderKey;
+                if (host.dataset.inlineRenderKey !== renderKey) host.dataset.inlineRenderKey = renderKey;
                 bindInlineHostPointerHandler(host, blockEl);
                 touchInlineMetaHost(host);
                 host.__tmQuickbarInlineLayoutParent = layoutParent;
@@ -8188,7 +8169,7 @@
                 invalidateInlineMetaActiveTargetsCache();
                 layer.appendChild(host);
             }
-            host.dataset.inlineRenderKey = renderKey;
+            if (host.dataset.inlineRenderKey !== renderKey) host.dataset.inlineRenderKey = renderKey;
             bindInlineHostPointerHandler(host, blockEl);
             touchInlineMetaHost(host);
             return host;
@@ -8594,11 +8575,15 @@
             pruneInlineMetaPropsCache(now, retainIds);
             pruneInlineMetaLayoutRuntimeCache(now, retainIds);
             pruneInlineMetaOptimisticPatches(now, retainIds);
+            inlineMetaFieldVersions.forEach((_, id) => {
+                if (!inlineMetaCache.has(id) && !inlineMetaOptimisticPatches.has(id)) inlineMetaFieldVersions.delete(id);
+            });
             pruneInlineMetaNativeHostSuppression(now, retainIds);
             pruneInlineMetaTimestampMap(inlineMetaMissingHostSeenAt, now, QUICKBAR_INLINE_MISC_CACHE_TTL_MS, QUICKBAR_INLINE_MISC_CACHE_SOFT_LIMIT, retainIds);
         }
 
         function clearInlineMetaRuntimeCaches() {
+            inlineMetaFieldVersions.clear();
             try { inlineMetaCache.clear(); } catch (e) {}
             try { inlineMetaCacheTs.clear(); } catch (e) {}
             try { inlineMetaOptimisticPatches.clear(); } catch (e) {}
@@ -8616,6 +8601,7 @@
             inlineMetaScopeDocIds = null;
             inlineMetaScopeDocIdsTs = 0;
             inlineMetaScopeDocIdsPromise = null;
+            inlineMetaFieldRefreshPending = false;
             clearQuickbarCustomFieldScopeCache();
             inlineMetaActiveTargetsCacheTs = 0;
             inlineMetaActiveTargetsCacheValue = false;
@@ -8777,7 +8763,7 @@
                     if (!owner || keepIds.has(owner)) return;
                     const protyleEl = host.closest?.('.protyle');
                     const activeProtyleHost = !!(protyleEl && activeProtyles.has(protyleEl));
-                    const touchedAt = Number(host?.dataset?.inlineTouchedAt || 0);
+                    const touchedAt = Number(host?.__tmQuickbarTouchedAt || host?.dataset?.inlineTouchedAt || 0);
                     const hostAgeMs = touchedAt ? (now - touchedAt) : Number.POSITIVE_INFINITY;
                     if (!activeProtyleHost) {
                         if (!shouldPruneInactiveHosts) return;
@@ -8804,7 +8790,7 @@
                             if (String(host?.dataset?.inlinePlacement || '').trim() === 'in-block' && blockEl && isInlineMetaEditingBlock(blockEl)) return false;
                             return true;
                         })
-                        .sort((a, b) => (Number(a?.dataset?.inlineTouchedAt || 0) || 0) - (Number(b?.dataset?.inlineTouchedAt || 0) || 0));
+                        .sort((a, b) => (Number(a?.__tmQuickbarTouchedAt || a?.dataset?.inlineTouchedAt || 0) || 0) - (Number(b?.__tmQuickbarTouchedAt || b?.dataset?.inlineTouchedAt || 0) || 0));
                     for (let i = 0; liveHostCount > QUICKBAR_INLINE_DOM_HOST_SOFT_LIMIT && i < candidates.length; i += 1) {
                         const beforeRemoved = removed;
                         removeHost(candidates[i]);
@@ -9015,10 +9001,8 @@
                 if (!inlineMetaStarted || !isInlineMetaEnabled()) return;
                 if (nextClearLayout) inlineMetaLayoutCache.clear();
                 inlineMetaNeedSyncBlocks = true;
-                try { requestInlineMetaRender(nextForceRefresh); } catch (e) {}
-                if (nextBootstrap) {
-                    try { scheduleInlineMetaBootstrapRenders(nextForceRefresh); } catch (e) {}
-                }
+                if (nextBootstrap) scheduleInlineMetaBootstrapRenders(nextForceRefresh);
+                else requestInlineMetaRender(nextForceRefresh);
             }, delayMs);
         }
 
@@ -9073,7 +9057,7 @@
             // asynchronously after `loaded-protyle-static` fires) still get
             // chips even if their first paint lands past the original window.
             const plan = [0, 48, 160, 360, 760, 1400, 2400];
-            plan.forEach((delay, index) => {
+            plan.forEach((delay) => {
                 if (delay === 0) {
                     try { scheduleInlineMetaRender(!!forceRefresh, true); } catch (e) {}
                     return;
@@ -9085,8 +9069,9 @@
                         || inlineMetaObservedTaskBlocks.size === 0
                         || !hasInlineMetaReadyHosts()
                         || hasInlineMetaPendingHosts();
-                    if (!forceRefresh && !needRetry) return;
-                    try { requestInlineMetaRender(forceRefresh || index >= plan.length - 2); } catch (e) {}
+                    // Only the initial pass is a data refresh. Delayed probes
+                    // are for late editors, embeds and not-yet-measurable hosts.
+                    if (needRetry) requestInlineMetaRender(false);
                 }, delay);
                 inlineMetaBootstrapTimers.push(timer);
             });
@@ -9891,11 +9876,13 @@
                     clearLayout: true,
                 });
             };
-            inlineMetaFocusHandler = () => {
+            inlineMetaFocusHandler = (event) => {
+                // Capturing focus also sees every input in the manager tab.
+                if (event.target !== window) return;
                 scheduleInlineMetaWake(true, {
                     delayMs: 48,
-                    includeBootstrap: true,
-                    clearLayout: true,
+                    includeBootstrap: false,
+                    clearLayout: false,
                 });
             };
             inlineMetaPageShowHandler = () => {
@@ -9926,7 +9913,7 @@
                     host.style.left = prevLayout.left || '0px';
                     host.style.top = prevLayout.top || '0px';
                     host.style.maxWidth = prevLayout.maxWidth || '';
-                    host.classList.add('is-ready');
+                    host.classList.toggle('is-ready', true);
                     return true;
                 }
                 const parent = (host.__tmQuickbarInlineLayoutParent instanceof Element && host.__tmQuickbarInlineLayoutParent.isConnected)
@@ -9971,11 +9958,11 @@
                         maxWidth = `${Math.max(72, Math.min(Math.max(remaining, hostWidth), 420))}px`;
                     }
                 }
-                if (wrapMode) host.classList.add('is-wrap'); else host.classList.remove('is-wrap');
+                host.classList.toggle('is-wrap', wrapMode);
                 host.style.left = `${left}px`;
                 host.style.top = `${top}px`;
                 host.style.maxWidth = maxWidth;
-                host.classList.add('is-ready');
+                host.classList.toggle('is-ready', true);
                 inlineMetaLayoutCache.set(renderKey, {
                     ts: Date.now(),
                     textSig,
@@ -10020,7 +10007,7 @@
                 host.style.left = prevLayout.left;
                 host.style.top = prevLayout.top;
                 host.style.maxWidth = prevLayout.maxWidth;
-                host.classList.add('is-ready');
+                host.classList.toggle('is-ready', true);
                 inlineMetaOccupiedRects.push({
                     left: Number.parseInt(prevLayout.left, 10) || 0,
                     top: Number.parseInt(prevLayout.top, 10) || 0,
@@ -10078,7 +10065,7 @@
                 host.style.left = prevLayout.left;
                 host.style.top = prevLayout.top;
                 host.style.maxWidth = prevLayout.maxWidth;
-                host.classList.add('is-ready');
+                host.classList.toggle('is-ready', true);
                 inlineMetaOccupiedRects.push({
                     left: Number.parseInt(prevLayout.left, 10) || 0,
                     top: Number.parseInt(prevLayout.top, 10) || 0,
@@ -10133,11 +10120,11 @@
                     const leftPx = `${finalLeft}px`;
                     const topPx = `${finalTop}px`;
                     const maxWidthPx = `${finalMaxWidth}px`;
-                    if (wrapMode) host.classList.add('is-wrap'); else host.classList.remove('is-wrap');
+                    host.classList.toggle('is-wrap', wrapMode);
                     host.style.left = leftPx;
                     host.style.top = topPx;
                     host.style.maxWidth = maxWidthPx;
-                    host.classList.add('is-ready');
+                    host.classList.toggle('is-ready', true);
                     inlineMetaLayoutCache.set(renderKey, { ts: Date.now(), textSig, widthSig, viewportSig, html: layoutHtml, layoutRevision, left: leftPx, top: topPx, maxWidth: maxWidthPx, wrapMode, hostWidth: estHostWidth, hostHeight: estHostHeight });
                     return true;
                 }
@@ -10155,11 +10142,11 @@
             const leftPx = `${finalLeft}px`;
             const topPx = `${finalTop}px`;
             const maxWidthPx = `${finalMaxWidth}px`;
-            if (wrapMode) host.classList.add('is-wrap'); else host.classList.remove('is-wrap');
+            host.classList.toggle('is-wrap', wrapMode);
             host.style.left = leftPx;
             host.style.top = topPx;
             host.style.maxWidth = maxWidthPx;
-            host.classList.add('is-ready');
+            host.classList.toggle('is-ready', true);
             inlineMetaLayoutCache.set(renderKey, { ts: Date.now(), textSig, widthSig, viewportSig, html: layoutHtml, layoutRevision, left: leftPx, top: topPx, maxWidth: maxWidthPx, wrapMode, hostWidth: estHostWidth, hostHeight: estHostHeight });
             inlineMetaOccupiedRects.push(candidateRect);
             return true;
@@ -10249,7 +10236,7 @@
                     e.host.style.left = prevLayout.left;
                     e.host.style.top = prevLayout.top;
                     e.host.style.maxWidth = prevLayout.maxWidth;
-                    e.host.classList.add('is-ready');
+                    e.host.classList.toggle('is-ready', true);
                     restored += 1;
                 }
             }
@@ -10269,6 +10256,7 @@
             let embedContext = null;
             if (isEmbedded) {
                 embedContext = await ensureInlineMetaEmbedContext(sourceTaskId, !!forceRefresh);
+                if (!inlineMetaStarted || !blockEl.isConnected) return;
                 const pendingRenderKey = getInlineMetaRenderKey(blockEl, sourceTaskId);
                 if (!embedContext?.attrContext?.primaryHostId || !embedContext?.sourceDocId) {
                     if (pendingRenderKey) {
@@ -10302,6 +10290,8 @@
                 return;
             }
             const docId = isEmbedded ? String(embedContext?.sourceDocId || '').trim() : resolveDocIdFromTaskBlock(blockEl);
+            // On cold start, do not briefly paint labels for every document.
+            if (docId && !inlineMetaScopeDocIds && inlineMetaScopeDocIdsPromise) return;
             const isInScope = isEmbedded
                 ? isInlineMetaScopeAllowedForDocCached(docId)
                 : isInlineMetaScopeAllowedForBlockCached(blockEl);
@@ -10311,7 +10301,8 @@
                 inlineMetaLayoutCache.delete(renderKey);
                 return;
             }
-            const applicableCustomFieldIds = await ensureQuickbarCustomFieldIdsForDoc(docId);
+            const applicableCustomFieldIds = cfg.fields.some(key => key.startsWith('customField:'))
+                ? await ensureQuickbarCustomFieldIdsForDoc(docId) : null;
             if (isQuickbarNativeEditorSurface(blockEl)) return;
             const useOverlayHost = isInlineMetaNativeHostSuppressed(renderKey)
                 || !QUICKBAR_INLINE_USE_NATIVE_HOST;
@@ -10323,25 +10314,6 @@
             const attrHostIdForRender = String(binding?.attrHostId || taskId).trim() || taskId;
             const hasRecentAttrHostChange = hasRecentQuickbarAttrHostStructuralChange(5000);
             const hasRecentAttrHostDrag = hasRecentQuickbarAttrHostDragChange(2500);
-            const hadEmbedPropsCache = isEmbedded && inlineMetaCache.has(taskId);
-            if (isEmbedded && embedContext?.props && typeof embedContext.props === 'object') {
-                let contextProps = hadEmbedPropsCache && !forceRefresh
-                    ? getInlineCachedProps(taskId)
-                    : normalizeCustomProps(embedContext.props);
-                if (!hadEmbedPropsCache || forceRefresh) {
-                    try {
-                        const authoritativeAttrs = await getMergedTaskCustomAttrs(taskId, { blockEl, binding });
-                        contextProps = normalizeCustomProps({ ...contextProps, ...authoritativeAttrs });
-                    } catch (e) {}
-                }
-                contextProps = applyInlineMetaOptimisticPatch(
-                    contextProps,
-                    [taskId, sourceTaskId, binding?.attrHostId],
-                    'embed-context'
-                );
-                setInlineMetaCache(taskId, contextProps);
-                if (sourceTaskId && sourceTaskId !== taskId) setInlineMetaCache(sourceTaskId, contextProps);
-            }
             let runtimeProps = isEmbedded ? null : getRuntimeTaskCustomProps(taskId, blockEl);
             if (runtimeProps?.props && !shouldUseQuickbarRuntimePropsForBinding(runtimeProps, binding)) {
 
@@ -10385,9 +10357,7 @@
             // fresh props arrived. For an already-rendered chip this
             // produced a visible blink on every render where the cache
             // had been wiped or the runtime task wasn't registered yet.
-            // The applyFreshProps callback below updates innerHTML when
-            // fresh data actually differs, so the strip wasn't load-
-            // bearing — it was just a flicker source.)
+            // The targeted read below requeues only changed content.)
             if (runtimeProps?.props) {
                 const cachedSpentDisplay = String(inlineMetaCache.get(taskId)?.['custom-focus-spent-display'] || '').trim();
                 const runtimeSpentDisplay = String(runtimeProps.props['custom-focus-spent-display'] || '').trim();
@@ -10406,25 +10376,37 @@
                 if (runtimeProps.attrHostId && runtimeProps.attrHostId !== taskId) setInlineMetaCache(runtimeProps.attrHostId, runtimePropsForCache);
             }
             const hasCacheForRender = inlineMetaCache.has(taskId) && !runtimeProps?.props;
-            const hasCached = hasCacheForRender && !forceRefresh;
+            // 强制刷新嵌入时，上面的来源读取已同时取回字段。
+            const refreshFields = forceRefresh && !isEmbedded;
+            const hasCached = hasCacheForRender && !refreshFields;
             const revalidateCached = hasCached && isInlineMetaCacheStale(taskId, hasRemarkInlineField ? 30000 : 12000);
-            const includeRemarkForFreshRead = false;
+            const includeSpent = cfg.fields.includes('custom-focus-summary');
             const useEmptyPropsForRender = !runtimeProps?.props && !hasCacheForRender;
-            const cachedPropsForRender = useEmptyPropsForRender
-                ? normalizeCustomProps()
-                : getInlineCachedProps(taskId);
-            const html = renderInlineMetaHtml(cfg, cachedPropsForRender, blockEl, applicableCustomFieldIds);
+            // Never paint a made-up default status before the first read.
+            // A warm refresh keeps its existing content until real data arrives.
+            const cachedPropsForRender = inlineMetaCache.get(taskId);
+            const html = useEmptyPropsForRender ? '' : renderInlineMetaHtml(cfg, cachedPropsForRender, blockEl, applicableCustomFieldIds);
+            // A warm window no longer relies on repeated bootstrap passes to
+            // pick up async field reads. Never apply stale HTML from a promise.
+            const refreshProps = () => {
+                ensureTaskPropsReady(taskId, isEmbedded || refreshFields || revalidateCached, {
+                    skipAttrFallback: false, blockEl, binding, includeSpent,
+                }).then(props => {
+                    if (!inlineMetaStarted || !blockEl.isConnected || inlineMetaCache.get(taskId) !== props) return;
+                    if (renderInlineMetaHtml(cfg, props, blockEl, applicableCustomFieldIds) === html) return;
+                    queueInlineMetaRenderBlock(blockEl, false, visibilityBuffer || 420);
+                }).catch(() => null);
+            };
             if (!html) {
                 if (inlineMetaScrolling) return;
                 if (runtimeProps?.props || hasCacheForRender) {
+                    if (!runtimeProps?.props && (refreshFields || revalidateCached)) refreshProps();
                     if (isEmbedded) removeInlineMetaHostByRenderKey(renderKey);
                     else removeInlineMetaHostByTaskId(taskId);
                     inlineMetaLayoutCache.delete(renderKey);
                     return;
                 }
-                if (!inlineMetaScrolling && (!hasCacheForRender || revalidateCached || forceRefresh)) {
-                    Promise.resolve(ensureTaskPropsReady(taskId, forceRefresh || revalidateCached, { skipAttrFallback: false, blockEl, binding, includeRemark: includeRemarkForFreshRead })).catch(() => null);
-                }
+                refreshProps();
                 return;
             }
             const sourceTaskIdForRender = String(binding?.taskId || taskId).trim() || taskId;
@@ -10441,13 +10423,11 @@
             }
             const host = ensureInlineHost(blockEl, { preferOverlay: useOverlayHost, blockId: taskId, renderKey });
             if (!host) return;
-            host.dataset.blockId = taskId;
-            host.dataset.taskId = String(binding?.taskId || taskId).trim() || taskId;
-            host.dataset.attrHostId = attrHostIdForRender;
-            host.dataset.inlineRenderKey = renderKey;
+            if (host.dataset.blockId !== taskId) host.dataset.blockId = taskId;
+            if (host.dataset.taskId !== sourceTaskIdForRender) host.dataset.taskId = sourceTaskIdForRender;
+            if (host.dataset.attrHostId !== attrHostIdForRender) host.dataset.attrHostId = attrHostIdForRender;
             host.__tmQuickbarInlineBinding = isEmbedded ? binding : null;
-            // Same comparison fix as applyFreshProps: track the last
-            // source string we wrote, not the browser-serialized
+            // Track the last source string we wrote, not the browser-serialized
             // host.innerHTML. Comparing against innerHTML caused a
             // rewrite every render-during-scroll for stable content,
             // which is the visible chip flicker.
@@ -10472,7 +10452,7 @@
                                 if (now - Number(seenAt || 0) > 30000) inlineMetaRuntimeDateRevalidateSeenAt.delete(key);
                             });
                         }
-                        Promise.resolve(ensureTaskPropsReady(taskId, true, { skipAttrFallback: false, blockEl, binding, includeRemark: includeRemarkForFreshRead }))
+                        Promise.resolve(ensureTaskPropsReady(taskId, true, { skipAttrFallback: false, blockEl, binding, includeSpent }))
                             .then(() => {
                                 try { queueInlineMetaRenderBlock(blockEl, false, visibilityBuffer || 420); } catch (e) {}
                             })
@@ -10483,12 +10463,13 @@
             }
             if (inlineMetaScrolling && !hasRecentAttrHostDrag) return;
             if (hasRecentAttrHostChange && !hasRecentAttrHostDrag && hasCacheForRender) return;
-            Promise.resolve(ensureTaskPropsReady(taskId, forceRefresh || revalidateCached, { skipAttrFallback: false, blockEl, binding, includeRemark: includeRemarkForFreshRead })).catch(() => null);
+            refreshProps();
         }
 
         function scheduleInlineMetaRender(forceRefresh = false, immediate = false) {
             const run = () => {
                 inlineMetaRenderTimer = null;
+                if (!inlineMetaScopeDocIds && inlineMetaScopeDocIdsPromise) return;
                 if (!isInlineMetaEnabled()) {
                     removeInlineMetaNodes();
                     return;
@@ -10618,6 +10599,7 @@
         function startInlineMeta() {
             if (inlineMetaStarted) return;
             inlineMetaStarted = true;
+            window.addEventListener('tm-task-subtask-summary-updated', onInlineSubtaskSummaryUpdated);
             removeInlineMetaNodes();
             inlineMetaNeedSyncBlocks = true;
             inlineMetaLastScrollRenderTs = 0;
@@ -10706,7 +10688,8 @@
                     };
                 }
                 if (!inlineMetaEditingRestoreHandler) {
-                    inlineMetaEditingRestoreHandler = () => {
+                    inlineMetaEditingRestoreHandler = (event) => {
+                        if (!event.target?.closest?.('.protyle-wysiwyg')) return;
                         setTimeout(() => {
                             try { requestInlineMetaRender(false); } catch (e2) {}
                         }, 120);
@@ -10778,11 +10761,12 @@
                     if (cfg?.fields?.includes('remainingTime')) requestInlineMetaRender(false);
                 } catch (e) {}
             }, 60000);
-            requestInlineMetaRender(true);
+            // refreshInlineMetaMode schedules the first pass once scope is ready.
         }
 
         function stopInlineMeta() {
             inlineMetaStarted = false;
+            window.removeEventListener('tm-task-subtask-summary-updated', onInlineSubtaskSummaryUpdated);
             clearInlineMetaBootstrapTimers();
             clearInlineMetaWakeTimer();
             if (inlineMetaRemainingTimer) clearInterval(inlineMetaRemainingTimer);
@@ -10844,16 +10828,35 @@
             removeInlineMetaNodes();
         }
 
-        function refreshInlineMetaMode(forceRefresh = true) {
+        function refreshInlineMetaMode(forceRefresh = true, scopeOnly = false) {
             invalidateQuickbarInlineSettingsCache();
-            if (forceRefresh) clearInlineMetaScopeDocCache();
             invalidateInlineMetaActiveTargetsCache();
-            if (isInlineMetaEnabled()) {
-                startInlineMeta();
-                scheduleInlineMetaBootstrapRenders(!!forceRefresh);
-            } else {
+            if (!isInlineMetaEnabled()) {
                 stopInlineMeta();
+                return;
             }
+            const mounted = inlineMetaStarted && inlineMetaObservedRoots.length > 0 && inlineMetaObservedTaskBlocks.size > 0;
+            const previousScope = inlineMetaScopeDocIds;
+            // A group sync can supersede a field-settings read in flight, but
+            // it must not discard the pending request to paint those fields.
+            if (forceRefresh && !scopeOnly) inlineMetaFieldRefreshPending = true;
+            if (forceRefresh) invalidateInlineMetaScopeDocCache();
+            startInlineMeta();
+            const scopeReady = ensureInlineMetaScopeDocIds(false);
+            scopeReady.then(scope => {
+                if (!inlineMetaStarted || quickbarDisposed || inlineMetaScopeDocIdsPromise || scope !== inlineMetaScopeDocIds) return;
+                // A settings sync is not a protyle mount. Coalesce warm refreshes
+                // instead of restarting the complete 2.4 s bootstrap sequence.
+                const refreshFields = inlineMetaFieldRefreshPending;
+                inlineMetaFieldRefreshPending = false;
+                if (!mounted) return scheduleInlineMetaBootstrapRenders(refreshFields);
+                if (!refreshFields && scopeOnly && previousScope && scope && previousScope.size === scope.size
+                    && !getQuickbarInlineSettings().fields.some(key => key.startsWith('customField:'))
+                    && Array.from(scope).every(id => previousScope.has(id))) {
+                    return;
+                }
+                requestInlineMetaRender(refreshFields);
+            }).catch(() => null);
         }
 
         // 触发器处理
@@ -10962,8 +10965,6 @@
         let quickbarStarted = false;
         let storageHandler = null;
         let closePopupsHandler = null;
-        let taskAttrUpdatedHandler = null;
-        let taskSubtaskSummaryUpdatedHandler = null;
         let selectionChangeHandler = null;  // 新增：文字选择变化监听器
         let mouseUpHandler = null;
         let mouseUpSelectionTimer = null;
@@ -11071,8 +11072,6 @@
             if (quickbarStarted) return;
             quickbarStarted = true;
 
-            initStatusOptionsListener();
-
             // ========== 新增：检测文字选择并隐藏悬浮条 ==========
             const checkAndHideForTextSelection = () => {
                 if (floatBar.style.display === 'none') return;
@@ -11141,46 +11140,6 @@
                 hideAllPopups();
             };
             document.addEventListener('pointerdown', closePopupsHandler, true);
-
-            taskAttrUpdatedHandler = async (e) => {
-                try { syncInlineMetaCacheFromAttrUpdate(e?.detail || {}); } catch (err) {}
-                const normalizedAttrKey = normalizeTaskHorizonAttrKeyForDisplay(e?.detail?.attrKey);
-                if (!e?.detail) return;
-                if (!floatBar || floatBar.style.display === 'none') return;
-                const incomingTaskId = String(e.detail.taskId || '').trim();
-                const incomingResolvedTaskId = String(e.detail.resolvedTaskId || '').trim();
-                const incomingAttrHostId = String(e.detail.attrHostId || '').trim();
-                const currentIds = new Set([
-                    String(currentBlockId || '').trim(),
-                    String(currentTaskId || '').trim(),
-                    String(resolveCurrentTaskId() || '').trim(),
-                ].filter(Boolean));
-                if (!currentIds.has(incomingTaskId) && !currentIds.has(incomingResolvedTaskId) && !currentIds.has(incomingAttrHostId)) return;
-                const currentPropsPatched = patchCurrentFloatbarPropsFromAttrUpdate(e.detail, normalizedAttrKey);
-                if (!isReminderRelatedAttrKey(normalizedAttrKey)) {
-                    if (currentPropsPatched) {
-                        renderFloatBar();
-                        updatePosition();
-                    }
-                    return;
-                }
-                if (normalizedAttrKey === 'bookmark') {
-                    currentProps = normalizeCustomProps({ ...currentProps, bookmark: String(e.detail.value || '') });
-                } else if (currentBlockId) {
-                    try {
-                        currentProps = await getTaskCustomProps(currentBlockId, true);
-                    } catch (err) {}
-                }
-                await refreshCurrentReminderSnapshot(true);
-                if (!floatBar || floatBar.style.display === 'none') return;
-                renderFloatBar();
-                updatePosition();
-            };
-            window.addEventListener('tm-task-attr-updated', taskAttrUpdatedHandler);
-            taskSubtaskSummaryUpdatedHandler = (e) => {
-                try { syncInlineSubtaskSummaryFromEvent(e?.detail || {}); } catch (err) {}
-            };
-            window.addEventListener('tm-task-subtask-summary-updated', taskSubtaskSummaryUpdatedHandler);
         }
 
         function stopQuickbar() {
@@ -11194,10 +11153,6 @@
             stopQuickbarSubtaskInheritanceObserver();
             try { if (closePopupsHandler) document.removeEventListener('pointerdown', closePopupsHandler, true); } catch (e) {}
             closePopupsHandler = null;
-            try { if (taskAttrUpdatedHandler) window.removeEventListener('tm-task-attr-updated', taskAttrUpdatedHandler); } catch (e) {}
-            taskAttrUpdatedHandler = null;
-            try { if (taskSubtaskSummaryUpdatedHandler) window.removeEventListener('tm-task-subtask-summary-updated', taskSubtaskSummaryUpdatedHandler); } catch (e) {}
-            taskSubtaskSummaryUpdatedHandler = null;
 
             // ========== 新增：移除文字选择变化监听 ==========
             try { if (selectionChangeHandler) document.removeEventListener('selectionchange', selectionChangeHandler); } catch (e) {}
@@ -11217,9 +11172,6 @@
                 inlineMetaSelectionActive = false;
             }
             // ========== 新增结束 ==========
-
-            try { if (storageHandler) window.removeEventListener('storage', storageHandler); } catch (e) {}
-            storageHandler = null;
 
             hideFloatBar();
         }
@@ -11262,6 +11214,11 @@
 
         globalThis.__taskHorizonQuickbarCleanup = () => {
             quickbarDisposed = true;
+            window.removeEventListener('tm-task-attr-updated', onInlineTaskAttrUpdated);
+            window.removeEventListener('storage', storageHandler);
+            storageHandler = null;
+            inlineAttrChannel?.close();
+            inlineAttrChannel = null;
             try { stopQuickbar(); } catch (e) {}
             try { stopInlineMeta(); } catch (e) {}
             floatBar.remove();
@@ -11300,6 +11257,13 @@
             try { delete globalThis.__taskHorizonQuickbarLoaded; } catch (e) {}
         };
 
+        // Inline labels and the floating toolbar have independent switches.
+        initStatusOptionsListener();
+        window.addEventListener('tm-task-attr-updated', onInlineTaskAttrUpdated);
+        try {
+            inlineAttrChannel = new window.BroadcastChannel('siyuan-plugin-task-horizon:inline-attrs:v1');
+            inlineAttrChannel.onmessage = ({ data }) => syncQuickbarAttrUpdate(data, true);
+        } catch (e) {}
         if (isQuickbarEnabled()) startQuickbar();
         else stopQuickbar();
         startQuickbarSubtaskInheritanceObserver();

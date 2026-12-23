@@ -2873,6 +2873,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
     }
 
     function __tmQueueCreateSubtask(parentTaskId, content, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const rawPid = String(parentTaskId || '').trim();
         const parentInfo = __tmResolveOptimisticTaskForLocalUse(rawPid);
         const pid = String(parentInfo.id || parentInfo.resolvedId || rawPid).trim();
@@ -3140,6 +3142,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
     }
 
     function __tmQueueCreateTaskInDoc(options = {}, queueOptions = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const opts0 = (options && typeof options === 'object') ? options : {};
         const {
             wait: optsWait,
@@ -3215,6 +3219,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
     }
 
     function __tmQueueCreateSiblingTask(taskId, content, options = {}) {
+        const rejected = globalThis.__tmRejectBoardSnapshotWrite?.();
+        if (rejected) return rejected;
         const sourceInfo = __tmResolveOptimisticTaskForLocalUse(taskId);
         const tid = sourceInfo.id;
         const text = String(content || '').trim();

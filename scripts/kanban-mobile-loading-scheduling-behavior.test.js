@@ -109,6 +109,18 @@ assert.equal(waitHarness.loads(), 1, 'a recent user scroll may append near the t
 waitHarness.context.__tmCancelProgressiveViewRender();
 assert.equal(waitHarness.timers.size, 0, 'cancelling must clear both the loading and layout timers');
 
+// A neighbouring column can be prefetched before the two layout callbacks finish.
+const pending = createHarness();
+pending.column.getBoundingClientRect = () => ({ left: 400, right: 790, width: 390, height: 800 });
+pending.job.columns[0].loaded = false;
+pending.context.__tmScheduleKanbanProgressiveViewportCheck(pending.job, 0);
+pending.flushNext();
+assert.equal(pending.loads(), 1, 'a neighbour within the prefetch margin loads its initial batch');
+assert.equal(pending.job.columns[0].loaded, true);
+pending.flushNext();
+assert.equal(pending.loads(), 2, 'continuation work keeps loading in bounded batches');
+pending.context.__tmCancelProgressiveViewRender();
+
 const motionHarness = createHarness({ waitMs: 500 });
 let motionLayoutReads = 0;
 const originalQueryAll = motionHarness.body.querySelectorAll;

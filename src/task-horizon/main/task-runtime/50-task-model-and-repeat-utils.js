@@ -978,6 +978,9 @@
         // Completion checks call this for every task; most have no repeat rule,
         // which normalizes to a disabled rule anyway.
         if (!rawRule || (typeof rawRule === 'string' && !rawRule.trim())) return false;
+        // Loaded tasks also carry a normalized, disabled rule. Its dates and
+        // interval cannot turn it into a check-in.
+        if (rawRule.enabled === false) return false;
         const rule = __tmNormalizeTaskRepeatRule(rawRule, {
             startDate: task?.startDate,
             completionTime: task?.completionTime,
@@ -1043,6 +1046,10 @@
         const rawState = task?.repeatState || task?.repeat_state || '';
         // Without stored repeat state there is no pending native reset to hold.
         if (!rawState || (typeof rawState === 'string' && !rawState.trim())) return false;
+        // Avoid rebuilding the whole history for the default state. Serialized
+        // states still need parsing, and either spelling can request a reset.
+        if (typeof rawState === 'object' && rawState.pendingNativeDoneReset !== true
+            && rawState.pending_native_done_reset !== true) return false;
         const repeatState = __tmNormalizeTaskRepeatState(rawState);
         if (repeatState.pendingNativeDoneReset !== true) return false;
         const marker = typeof __tmResolveTaskMarker === 'function' ? __tmResolveTaskMarker(task) : (task.taskMarker ?? task.task_marker);

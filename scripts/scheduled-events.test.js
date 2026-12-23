@@ -791,7 +791,7 @@ async function run() {
     {
         const calls = [];
         core.context.SettingsStore = { data: { selectedDocIds: ['20260715000000-legacy'] } };
-        core.context.__tmSummaryBuildGroupScope = async () => ({ allDocIds: ['20260715000001-group'] });
+        core.context.__tmSummaryBuildGroupScope = async () => ({ allDocIds: ['20260715000000-legacy', '20260715000001-group'] });
         core.context.__tmSummaryLoadTasksByDocs = async (docIds, options) => {
             calls.push({ docIds: Array.from(docIds), options: { ...options } });
             return [

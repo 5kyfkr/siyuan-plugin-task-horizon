@@ -123,7 +123,7 @@ assert.doesNotMatch(impactResolver, /await API\.getTaskById\(blockId\)/, 'impact
 assert.doesNotMatch(impactResolver, /__tmResolveTaskIdFromAnyBlockId\(blockId\)/, 'impact detection must not walk ancestors with per-level requests');
 assert.match(impactResolver, /if \(!resolved\?\.hasTaskImpact\)/, 'ordinary document updates must stop before a task refresh');
 
-const apiResolver = segment(services, 'async resolveTaskChangeImpacts(ids)', 'async getOtherBlocksByIds(ids)');
+const apiResolver = segment(services, 'async resolveTaskChangeImpacts(ids)', 'async getOtherBlocksByIds(');
 assert.match(apiResolver, /WITH RECURSIVE task_ancestors/);
 assert.match(apiResolver, /a\.depth < 16/);
 assert.match(apiResolver, /\.slice\(0, 256\)/);

@@ -302,7 +302,7 @@
         if (activeDocChanged) {
             try {
                 const applied = await __tmApplyCurrentContextViewProfile();
-                if (applied?.customFieldReloadNeeded) {
+                if (applied?.customFieldReloadNeeded || applied?.headingContextReloadNeeded) {
                     await loadSelectedDocuments({
                         skipRender: true,
                         showInlineLoading: false,
@@ -949,7 +949,8 @@
         try { __tmInvalidateTaskIndexStoreCache(); } catch (e) {}
         try { __tmInvalidateDocScopeCache(); } catch (e) {}
         try { __tmInvalidateCustomFieldDefsRuntimeCache(); } catch (e) {}
-        try { __tmInvalidateAllSqlCaches(); } catch (e) {}
+        if (typeof __tmInvalidateTaskSources === 'function') __tmInvalidateTaskSources();
+        else __tmInvalidateAllSqlCaches();
 
         if (suppressStorageWrites) {
             await runWithStorageWritesSuppressed(() => SettingsStore.load({
@@ -1074,7 +1075,9 @@
         const deferIfDetailBusy = commitView && !authoritativeDocumentOrder && opt.deferIfDetailBusy !== false;
         const preserveExistingSiblingOrder = !authoritativeDocumentOrder
             && opt.preserveExistingSiblingOrder === true;
-        if (state.isRefreshing) {
+        // Foreground snapshot refresh owns the visible scope until it commits.
+        if (state.__tmSyncRetryGeneration && state.__tmSyncRetryGeneration === state.__tmDocumentLoadGeneration) return false;
+        if (state.isRefreshing || ((state.__tmBoardSnapshotPreview || __tmIsBoardScopePending()) && state.modal?.isConnected)) {
             return false;
         }
         const boardJob = state.__tmProgressiveViewRender?.viewportBound
@@ -1299,6 +1302,9 @@
     };
 
     window.tmRefresh = async function() {
+        if (state.__tmSyncRetryGeneration && state.__tmSyncRetryGeneration === state.__tmDocumentLoadGeneration) return false;
+        if (__tmIsBoardScopePending()) return false;
+        if (state.__tmBoardSnapshotPreview) return await state.__tmBoardSnapshotPreview.refresh();
         return await __tmRefreshCore({
             silent: false,
             reason: 'manual',

@@ -132,7 +132,7 @@ Object.assign(context, {
 });
 vm.runInContext([
     '__tmBuildTaskSnapshotViewSignature', '__tmBuildTaskSnapshotViewState',
-    '__tmGetTaskSnapshotViewStateCandidates', '__tmRestoreTaskSnapshotViewState',
+    '__tmGetTaskSnapshotViewStateCandidates', '__tmPreferLiveBoardFilter', '__tmRestoreTaskSnapshotViewState',
 ].map(storeFunction).join('\n'), context);
 state.activeDocId = 'all';
 data.hideInboxFromAllTab = false;
