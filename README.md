@@ -12,6 +12,7 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 - Added **Show heading groups without tasks** right below **Always show heading groups that contain tasks**. When enabled while grouping by document, original headings with no tasks at the current task heading level are shown too. On the heading Kanban they appear as empty columns where tasks can be created or dropped. The two switches are independent.
 - Fixed the single-document heading Kanban creating columns for headings that have no tasks when grouping by document. It now shows only headings with tasks, or empty headings kept by the setting above.
+- Fixed heading Kanban column order becoming inconsistent with the document after switching the task heading level or while the raw heading cache was not ready. Columns now follow the order of headings in the document, matching the checklist and table views.
 
 **Board sets**
 

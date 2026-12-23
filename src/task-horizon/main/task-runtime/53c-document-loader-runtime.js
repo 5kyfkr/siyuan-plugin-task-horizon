@@ -2181,8 +2181,10 @@
                                 try { await __tmCleanupPlaceholderTasks(deferredDocIds); } catch (e) {}
                             }
                             try { await __tmWarmKanbanDocHeadings(deferredDocIds); } catch (e) {}
-                            if (isTokenCurrent() && typeof __tmShouldShowTasklessDocHeadingGroups === 'function'
-                                && __tmShouldShowTasklessDocHeadingGroups()) {
+                            const refreshAfterHeadingWarm = kanbanHeadingGroupingActive
+                                || (typeof __tmShouldShowTasklessDocHeadingGroups === 'function'
+                                    && __tmShouldShowTasklessDocHeadingGroups());
+                            if (isTokenCurrent() && refreshAfterHeadingWarm) {
                                 try { __tmScheduleRender({ withFilters: false, reason: 'taskless-doc-headings-loaded' }); } catch (e) {}
                             }
                         }).catch(() => null);

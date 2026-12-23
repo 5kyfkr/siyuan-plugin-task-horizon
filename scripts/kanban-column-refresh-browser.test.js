@@ -219,6 +219,7 @@ async function setup(page) {
         'completed grouping stays independent of main grouping and preserves document headings',
         'last task leaving a dynamic column or group removes its shell without manual refresh',
         'single-document heading kanban drops taskless headings and honors persistent task headings',
+        'single-document heading kanban keeps document heading order when raw heading cache is stale',
         'horizontal scroll loads a deferred column after a field write commits',
     ]);
     async function run(name, check, mobile = false) {
@@ -1112,6 +1113,33 @@ async function setup(page) {
             assert.deepEqual(result.withBothSettings, ['heading:doc:h-active', 'heading:doc:h-empty', 'heading:doc:h-hidden'],
                 'both settings compose by heading document order');
             assert.deepEqual(result.cards, ['active']);
+        });
+        await run('single-document heading kanban keeps document heading order when raw heading cache is stale', async (page) => {
+            const result = await page.evaluate(() => {
+                boardMode = 'heading';
+                state.activeDocId = 'doc';
+                state.groupByDocName = true;
+                state.groupByTime = false;
+                state.groupByTaskName = false;
+                state.quadrantEnabled = false;
+                SettingsStore.data.docH2SubgroupEnabled = true;
+                SettingsStore.data.alwaysShowTaskDocHeadingGroups = false;
+                SettingsStore.data.showTasklessDocHeadingGroups = false;
+                SettingsStore.data.kanbanShowDoneColumn = false;
+                // Simulate the old heading level's cache while tasks already use the new level.
+                state.kanbanDocHeadingsByDocId = {
+                    doc: [{ id: 'stale-h2', content: '旧层级标题', rank: 0 }],
+                };
+                setModel([
+                    { id: 'chapter-3', h2Id: 'h-a', h2: '第三章', h2Rank: 2 },
+                    { id: 'chapter-1', h2Id: 'h-z', h2: '第一章', h2Rank: 0 },
+                    { id: 'chapter-2', h2Id: 'h-m', h2: '第二章', h2Rank: 1 },
+                ]);
+                mount();
+                return Array.from(state.modal.querySelectorAll('.tm-kanban-col'), (el) => el.dataset.colKey);
+            });
+            assert.deepEqual(result, ['heading:doc:h-z', 'heading:doc:h-m', 'heading:doc:h-a'],
+                'single-document heading kanban must keep task heading rank order when the raw heading cache misses');
         });
         for (const initialDone of [false, true]) {
             await run(`column refresh uses pending completion instead of the stale flat mirror (${initialDone})`, async (page) => {

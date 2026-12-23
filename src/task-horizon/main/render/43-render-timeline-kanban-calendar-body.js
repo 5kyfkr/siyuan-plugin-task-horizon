@@ -1332,18 +1332,6 @@
                 // 文档里没有任何任务的原始标题不生成空列。
                 const alwaysVisibleDocHeadingTasks = __tmGetAlwaysVisibleTaskDocHeadingTasks(docId);
 
-                // 原始标题列表只用于给有任务的标题列排序，不再直接生成空列。
-                const headings = Array.isArray(state.kanbanDocHeadingsByDocId?.[docId]) ? state.kanbanDocHeadingsByDocId[docId] : [];
-
-                // 构建原始标题的顺序映射（用于稳定性，避免跳变）
-                const headingOrderMap = new Map();
-                headings.forEach((h, idx) => {
-                    const hid = String(h?.id || '').trim();
-                    if (hid) headingOrderMap.set(`id:${hid}`, idx);
-                    const rank = Number(h?.rank);
-                    if (Number.isFinite(rank)) headingOrderMap.set(`rank:${Math.trunc(rank)}`, idx);
-                });
-
                 // 构建 grouped：按标题分组任务
                 const grouped = new Map();
                 docTasks.forEach((task) => {
@@ -1366,7 +1354,7 @@
                 const usedKeys = new Set();
 
                 // 第一批：有任务（或按设置保留）的标题（按动态 buckets 顺序）
-                buckets.forEach(b => {
+                buckets.forEach((b, bucketIndex) => {
                     const group = grouped.get(b.key);
                     if (group) {
                         const bucketKey = String(b?.key || '').trim() || `label:${String(b?.label || '').trim() || noHeadingLabel}`;
@@ -1378,13 +1366,14 @@
                             kind: 'heading',
                             docId,
                             hasItems: group.items.length > 0,
-                            orderIdx: headingOrderMap.has(bucketKey) ? headingOrderMap.get(bucketKey) : (bucketKey === `label:${noHeadingLabel}` ? -1 : 9999),
+                            orderIdx: bucketKey === `label:${noHeadingLabel}` ? -1 : bucketIndex,
                         });
                         usedKeys.add(b.key);
                     }
                 });
 
                 // 第二批：有任务但不在动态 buckets 中的（添加额外分组）
+                let extraOrderIndex = 0;
                 Array.from(grouped.keys()).forEach(key => {
                     if (!usedKeys.has(key) && (grouped.get(key)?.items?.length > 0)) {
                         cols0.push({
@@ -1395,21 +1384,21 @@
                             kind: 'heading',
                             docId,
                             hasItems: true,
-                            orderIdx: headingOrderMap.has(key) ? headingOrderMap.get(key) : (key === `label:${noHeadingLabel}` ? -1 : 9999),
+                            orderIdx: key === `label:${noHeadingLabel}` ? -1 : buckets.length + extraOrderIndex,
                         });
                     }
+                    extraOrderIndex += 1;
                 });
 
-                // 按文档中的标题顺序排序，被“始终显示”设置保留的标题列也按原始位置摆放。
+                // buckets 已按任务标题级别中的原始顺序排序（与清单/表格一致）；
+                // 不依赖异步缓存的原始标题列表，避免切换标题级别或缓存未就绪时顺序错乱。
                 cols0.sort((a, b) => {
                     const aIsNone = String(a?.name || '').trim() === noHeadingLabel;
                     const bIsNone = String(b?.name || '').trim() === noHeadingLabel;
                     if (aIsNone !== bIsNone) return aIsNone ? -1 : 1;
                     const ai = Number(a?.orderIdx);
                     const bi = Number(b?.orderIdx);
-                    if (Number.isFinite(ai) && Number.isFinite(bi) && ai !== bi) return ai - bi;
-                    if (Number.isFinite(ai) !== Number.isFinite(bi)) return Number.isFinite(ai) ? -1 : 1;
-                    return String(a?.bucketKey || '').localeCompare(String(b?.bucketKey || ''));
+                    return (Number.isFinite(ai) ? ai : 0) - (Number.isFinite(bi) ? bi : 0);
                 });
 
                 // 只有存在未归属标题的任务时才显示"无标题"列
