@@ -54,6 +54,7 @@ vm.runInNewContext([
     extract('        const protoSafeDate =', '        const protoTimeMinutes ='),
     extract('        const protoEventSource =', '        const protoEventTime ='),
     extract('        const protoCompareMonthEvents =', '        const protoLunarText ='),
+    extract('        const protoRangeEventBounds =', '        const protoRangeEvents ='),
     extract('        const protoRangeEvents =', '        const protoSpanMarkup ='),
     extract('            const protoMonthSpanLayout =', '        const protoBuildMonthCompactedLayout ='),
     'globalThis.spanLayout = protoMonthSpanLayout;',
@@ -109,6 +110,23 @@ for (const spanLayout of [undefined, context.spanLayout]) {
     assert.equal(regularCount(mixed), 0);
     assert.ok(mixed.includes('+3 项'), 'cross-day and regular overflow must share a single accurate +N count');
 }
+
+// All columns, the collapsed count and the timed layout share one date lookup per event.
+const weekDays = Array.from({ length: 7 }, (_, index) => new Date(2026, 8, 9 + index));
+const moving = makeEvents(1)[0];
+const endReads = new Map();
+const renderWeek = () => render(5, [moving], {
+    days: weekDays, allDayCollapsed: true,
+    eventEnd(event) {
+        endReads.set(event, (endReads.get(event) || 0) + 1);
+        return event.end;
+    },
+});
+assert.equal((renderWeek().match(/tm-proto-allday-collapsed-count/g) || []).length, 1);
+assert.deepEqual([endReads.get(moving), endReads.get(timedEvent)], [1, 1]);
+moving.end = weekDays[3];
+assert.equal((renderWeek().match(/tm-proto-allday-collapsed-count/g) || []).length, 3);
+assert.deepEqual([endReads.get(moving), endReads.get(timedEvent)], [2, 2], 'A new render must see in-place date edits');
 
 const collapsed = render(15, [...makeEvents(16), ...makeEvents(2, true)], { allDayCollapsed: true });
 assert.equal(regularCount(collapsed) + spanCount(collapsed), 0);

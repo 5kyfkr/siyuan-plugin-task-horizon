@@ -1110,6 +1110,7 @@
             markScopeVerified();
             state.__tmCustomBoardScopedOrder = activeBoardPreview.docTabOrder || null;
             state.__tmBoardSnapshotPreview = null;
+            globalThis.__tmScheduleDateRollupReconcile?.();
             if (getCurrentViewMode() === 'comboBoard') __tmRememberCurrentCustomBoardProjectionCache();
         };
         state.__tmGlobalWhiteboardAuthoritativeScope = {

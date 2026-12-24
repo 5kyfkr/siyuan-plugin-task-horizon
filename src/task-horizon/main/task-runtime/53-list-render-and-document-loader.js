@@ -72,12 +72,33 @@
         const hasRemainingTimeCol = colSet.has('remainingTime');
         const hasStatusCol = colSet.has('status');
         const treeGuidesCache = new Map();
-        const getTreeGuidesHtml = (depth) => {
+        const getTreeGuidesHtml = (depth, { ancestorContinuations = [], isLastSibling = true, hasExpandedChildren = false } = {}) => {
             const depthLevel = Math.max(0, Number(depth) || 0);
-            if (depthLevel <= 0) return '';
-            if (treeGuidesCache.has(depthLevel)) return treeGuidesCache.get(depthLevel);
-            const html = `<span class="tm-tree-guides" aria-hidden="true">${Array.from({ length: depthLevel }, (_, i) => `<span class="tm-tree-guide-line" style="left:${18 + i * 16}px"></span>`).join('')}</span>`;
-            treeGuidesCache.set(depthLevel, html);
+            if (titleSurface !== 'table') {
+                if (depthLevel <= 0) return '';
+                const cacheKey = `plain:${depthLevel}`;
+                if (!treeGuidesCache.has(cacheKey)) {
+                    treeGuidesCache.set(cacheKey, `<span class="tm-tree-guides" aria-hidden="true">${Array.from({ length: depthLevel }, (_, level) => `<span class="tm-tree-guide-line" style="left:${18 + level * 16}px"></span>`).join('')}</span>`);
+                }
+                return treeGuidesCache.get(cacheKey);
+            }
+            if (depthLevel <= 0 && !hasExpandedChildren) return '';
+            const cacheKey = `${depthLevel}:${ancestorContinuations.map((value) => value ? '1' : '0').join('')}:${isLastSibling ? 1 : 0}:${hasExpandedChildren ? 1 : 0}`;
+            if (treeGuidesCache.has(cacheKey)) return treeGuidesCache.get(cacheKey);
+            const guides = [];
+            for (let level = 0; level < depthLevel - 1; level += 1) {
+                if (ancestorContinuations[level]) {
+                    guides.push(`<span class="tm-tree-guide-line" style="left:${18 + level * 16}px"></span>`);
+                }
+            }
+            if (depthLevel > 0) {
+                guides.push(`<span class="tm-tree-guide-line tm-tree-guide-line--branch${isLastSibling ? ' tm-tree-guide-line--last' : ''}" style="left:${18 + (depthLevel - 1) * 16}px"></span>`);
+            }
+            if (hasExpandedChildren) {
+                guides.push(`<span class="tm-tree-guide-line tm-tree-guide-line--start" style="left:${18 + depthLevel * 16}px"></span>`);
+            }
+            const html = `<span class="tm-tree-guides" aria-hidden="true">${guides.join('')}</span>`;
+            treeGuidesCache.set(cacheKey, html);
             return html;
         };
         const __tmGetTimeGroupLabelColor = (groupInfo) => {
@@ -272,7 +293,10 @@
             const taskTextSearchRemarkClass = remarkSearchSnippetHtml ? ' tm-task-text--with-search-remark' : '';
 
             const contentIndent = 12 + depth * 16;
-            const treeGuides = getTreeGuidesHtml(depth);
+            const treeGuides = getTreeGuidesHtml(depth, {
+                ...opts.treeContext,
+                hasExpandedChildren: hasChildren && !collapsed,
+            });
             const leadingClass = [
                 'tm-task-leading',
                 hasChildren && depth === 0 ? 'tm-task-leading--toplevel' : '',
@@ -439,9 +463,11 @@
         };
 
         // 递归渲染任务树，子任务按照全局 filteredTasks 顺序排列
-        const renderTaskTree = (task, depth, inheritedHideCompleted = false, inCompletedRootGroup = false) => {
+        const renderTaskTree = (task, depth, inheritedHideCompleted = false, inCompletedRootGroup = false, treeContext = {}) => {
             const rows = [];
             const hideCompletedDescendants = __tmResolveHideCompletedDescendantsFlag(task, inheritedHideCompleted);
+            const isLastSibling = treeContext.isLastSibling !== false;
+            const ancestorContinuations = Array.isArray(treeContext.ancestorContinuations) ? treeContext.ancestorContinuations : [];
 
             // 获取该任务在 filtered 中的子任务
             const childTasks = (task.children || []).filter((c) => filteredIdSet.has(c.id) && __tmShouldKeepChildTaskVisible(task, c, inheritedHideCompleted));
@@ -451,15 +477,20 @@
             const hasChildren = childTasks.length > 0;
             const collapsed = state.collapsedTaskIds.has(String(task.id));
             const showChildren = hasChildren;
-
-            const firstRow = emitRow(task, depth, showChildren, collapsed, { inCompletedRootGroup });
+            const firstRow = emitRow(task, depth, showChildren, collapsed, {
+                inCompletedRootGroup,
+                treeContext: { isLastSibling, ancestorContinuations },
+            });
             if (firstRow === null) return rows;
             if (firstRow) rows.push(firstRow);
 
             if (showChildren && !collapsed) {
-                childTasks.forEach(child => {
+                childTasks.forEach((child, childIndex) => {
                     if (!hasTaskRowBudget()) return;
-                    rows.push(...renderTaskTree(child, depth + 1, hideCompletedDescendants, inCompletedRootGroup));
+                    rows.push(...renderTaskTree(child, depth + 1, hideCompletedDescendants, inCompletedRootGroup, {
+                        isLastSibling: childIndex === childTasks.length - 1,
+                        ancestorContinuations: depth > 0 ? [...ancestorContinuations, !isLastSibling] : [],
+                    }));
                 });
             }
 

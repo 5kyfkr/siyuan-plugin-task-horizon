@@ -447,7 +447,11 @@
             ...collectDeletedTaskIds(mutation),
         ].map(normalizeId).filter(Boolean));
         const structuralCommit = TASK_STORE_STRUCTURAL_COMMIT_TYPES.has(normalizeId(mutation.type));
-        const committedPatch = overlay?.patch || mutation.patch || {};
+        // The checkbox intent completes the old round. The committed patch
+        // describes the source task after advancement, restore or replay.
+        const committedPatch = committed && mutation.type === 'setDone' && mutation.data?.completion?.recurring
+            ? mutation.patch
+            : (overlay?.patch || mutation.patch || {});
         const priorityScoreDirty = taskStorePatchAffectsPriorityScore(committedPatch);
         const pruneDeletedReferences = (items) => {
             if (!Array.isArray(items) || deletedTaskIds.size === 0) return false;

@@ -1143,6 +1143,18 @@
         };
     }
 
+    function __tmGetWhiteboardBackgroundScopeKey(scope = __tmResolveWhiteboardScope({ resolveDocIds: false })) {
+        const id = scope.kind === 'document'
+            ? (scope.docId || String(state.activeDocId || '').trim())
+            : (scope.kind === 'tabGroup' ? scope.tabGroupId : scope.docGroupId);
+        return id ? `${scope.kind}:${id}` : '';
+    }
+
+    function __tmGetWhiteboardBackground(scope) {
+        const key = __tmGetWhiteboardBackgroundScopeKey(scope);
+        return __tmNormalizeWhiteboardBackground(SettingsStore.data.whiteboardBackgroundByScope?.[key]);
+    }
+
     function __tmGetWhiteboardActiveBoardKey() {
         return __tmResolveWhiteboardScope({ resolveDocIds: false }).boardKey || __tmGetWhiteboardGlobalBoardGroupId();
     }
@@ -1197,9 +1209,15 @@
             SettingsStore.data[settingsKey] = map;
             if (WhiteboardStore.loaded) WhiteboardStore.data[storeKey] = { ...map };
         });
+        const backgrounds = { ...(SettingsStore.data.whiteboardBackgroundByScope || {}) };
+        keys.forEach((key) => {
+            const tabGroupId = __tmParseDocTabCustomGroupActiveId(key);
+            delete backgrounds[tabGroupId ? `tabGroup:${tabGroupId}` : `docGroup:${key}`];
+        });
+        SettingsStore.data.whiteboardBackgroundByScope = backgrounds;
         try { globalThis.__tmGlobalWhiteboardTaskSource?.forgetGroups?.(keys); } catch (e) {}
         if (WhiteboardStore.loaded) WhiteboardStore.scheduleSave();
-        try { SettingsStore.syncLocalFields?.(fields.map(([key]) => key)); } catch (e) {}
+        try { SettingsStore.syncLocalFields?.([...fields.map(([key]) => key), 'whiteboardBackgroundByScope']); } catch (e) {}
     }
 
     function __tmGetWhiteboardAllTabsDocOrderByGroupMap() {
@@ -12076,7 +12094,7 @@ return false;
         const pinnedRoots = keepPinnedInGroups ? [] : activeRoots.filter(t => t.pinned);
         const normalRoots = keepPinnedInGroups ? activeRoots.slice() : activeRoots.filter(t => !t.pinned);
 
-        const emitTask = (task, depth, hasChildren, collapsed, inCompletedRootGroup = false) => {
+        const emitTask = (task, depth, hasChildren, collapsed, inCompletedRootGroup = false, treeContext = {}) => {
             if (!hasTaskBudget()) return false;
             rows.push({
                 type: 'task',
@@ -12085,6 +12103,7 @@ return false;
                 hasChildren: !!hasChildren,
                 collapsed: !!collapsed,
                 inCompletedRootGroup: inCompletedRootGroup === true,
+                ...(state.viewMode === 'timeline' ? { treeContext } : {}),
             });
             builtTaskRows += 1;
             return true;
@@ -12116,17 +12135,20 @@ return false;
             });
         };
 
-        const walkTaskList = (tasks, depth, inheritedHideCompleted = false, inCompletedRootGroup = false) => {
+        const walkTaskList = (tasks, depth, inheritedHideCompleted = false, inCompletedRootGroup = false, ancestorContinuations = []) => {
             const list = Array.isArray(tasks) ? tasks : [];
             for (let index = 0; index < list.length && hasTaskBudget(); index += 1) {
                 const task = list[index];
                 emitSiblingDropGap(task, depth, 'before');
-                walkTaskTree(task, depth, inheritedHideCompleted, inCompletedRootGroup);
+                walkTaskTree(task, depth, inheritedHideCompleted, inCompletedRootGroup, {
+                    isLastSibling: index === list.length - 1,
+                    ancestorContinuations,
+                });
                 if (index === list.length - 1) emitSiblingDropGap(task, depth, 'after');
             }
         };
 
-        const walkTaskTree = (task, depth, inheritedHideCompleted = false, inCompletedRootGroup = false) => {
+        const walkTaskTree = (task, depth, inheritedHideCompleted = false, inCompletedRootGroup = false, treeContext = {}) => {
             const hideCompletedDescendants = __tmResolveHideCompletedDescendantsFlag(task, inheritedHideCompleted);
             const childTasks = __tmGetProjectedOrderedTaskChildren(task)
                 .filter((c) => hasFilteredTaskId(c?.id) && __tmShouldKeepChildTaskVisible(task, c, inheritedHideCompleted));
@@ -12134,10 +12156,13 @@ return false;
             const hasChildren = childTasks.length > 0;
             const collapsed = state.collapsedTaskIds.has(String(task.id));
             const showChildren = hasChildren;
-            if (!emitTask(task, depth, showChildren, collapsed, inCompletedRootGroup)) return;
+            if (!emitTask(task, depth, showChildren, collapsed, inCompletedRootGroup, treeContext)) return;
             if (showChildren && !collapsed && hasTaskBudget()) {
                 emitChildDropGap(task, depth + 1);
-                walkTaskList(childTasks, depth + 1, hideCompletedDescendants, inCompletedRootGroup);
+                const ancestorContinuations = depth > 0
+                    ? [...(treeContext.ancestorContinuations || []), treeContext.isLastSibling === false]
+                    : [];
+                walkTaskList(childTasks, depth + 1, hideCompletedDescendants, inCompletedRootGroup, ancestorContinuations);
             }
         };
 

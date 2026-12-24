@@ -6746,6 +6746,30 @@
         return !!(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0);
     }
 
+    const __tmWhiteboardBackgroundPresets = Object.freeze([
+        { id: 'gray', labelKey: 'task.whiteboardBackgroundGray' },
+        { id: 'mist-blue', labelKey: 'task.whiteboardBackgroundMistBlue' },
+        { id: 'sand', labelKey: 'task.whiteboardBackgroundSand' },
+        { id: 'sage', labelKey: 'task.whiteboardBackgroundSage' },
+        { id: 'lavender', labelKey: 'task.whiteboardBackgroundLavender' },
+    ]);
+
+    function __tmNormalizeWhiteboardBackground(value) {
+        const id = String(value || '').trim();
+        return __tmWhiteboardBackgroundPresets.some(preset => preset.id === id) ? id : 'gray';
+    }
+
+    function __tmNormalizeWhiteboardBackgroundByScope(input) {
+        const raw = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+        const out = {};
+        Object.entries(raw).forEach(([key, value]) => {
+            const scopeKey = String(key || '').trim();
+            if (!/^(document|docGroup|tabGroup):\S.*$/.test(scopeKey)) return;
+            out[scopeKey] = __tmNormalizeWhiteboardBackground(value);
+        });
+        return out;
+    }
+
     function __tmBuildWhiteboardSettingsState(data) {
         const src = (data && typeof data === 'object') ? data : {};
         return {
@@ -10691,6 +10715,7 @@
             whiteboardSidebarWidth: 300,
             whiteboardShowDone: false,
             whiteboardNavigatorHidden: false,
+            whiteboardBackgroundByScope: {},
             whiteboardCardFields: ['priority', 'status', 'date', 'scheduleTime'],
             whiteboardView: { x: 64, y: 40, zoom: 1 },
             whiteboardNodePos: {},
@@ -11465,6 +11490,7 @@
                                 if (typeof cloudData.whiteboardSidebarCollapsed === 'boolean') this.data.whiteboardSidebarCollapsed = cloudData.whiteboardSidebarCollapsed;
                                 if (typeof cloudData.whiteboardSidebarWidth === 'number') this.data.whiteboardSidebarWidth = cloudData.whiteboardSidebarWidth;
                                 if (typeof cloudData.whiteboardShowDone === 'boolean') this.data.whiteboardShowDone = cloudData.whiteboardShowDone;
+                                this.data.whiteboardBackgroundByScope = __tmNormalizeWhiteboardBackgroundByScope(cloudData.whiteboardBackgroundByScope);
                                 if (Array.isArray(cloudData.whiteboardCardFields)) this.data.whiteboardCardFields = cloudData.whiteboardCardFields;
                                 if (cloudData.whiteboardView && typeof cloudData.whiteboardView === 'object') this.data.whiteboardView = cloudData.whiteboardView;
                                 if (typeof cloudData.whiteboardAutoLayout === 'boolean') this.data.whiteboardAutoLayout = cloudData.whiteboardAutoLayout;
@@ -12080,6 +12106,7 @@
             this.data.whiteboardSidebarWidth = Storage.get('tm_whiteboard_sidebar_width', this.data.whiteboardSidebarWidth);
             this.data.whiteboardShowDone = Storage.get('tm_whiteboard_show_done', this.data.whiteboardShowDone);
             this.data.whiteboardNavigatorHidden = !!Storage.get('tm_whiteboard_navigator_hidden', this.data.whiteboardNavigatorHidden);
+            this.data.whiteboardBackgroundByScope = __tmNormalizeWhiteboardBackgroundByScope(Storage.get('tm_whiteboard_background_by_scope', this.data.whiteboardBackgroundByScope));
             this.data.whiteboardCardFields = Storage.get('tm_whiteboard_card_fields', this.data.whiteboardCardFields) || this.data.whiteboardCardFields;
             this.data.whiteboardView = Storage.get('tm_whiteboard_view', this.data.whiteboardView) || this.data.whiteboardView;
             this.data.collapseAllIncludesGroups = !!Storage.get('tm_collapse_all_includes_groups', this.data.collapseAllIncludesGroups);
@@ -12277,6 +12304,7 @@
                 whiteboardDetachedChildren: () => Storage.set('tm_whiteboard_detached_children', this.data.whiteboardDetachedChildren || {}),
                 whiteboardDrawingConfig: () => Storage.set('tm_whiteboard_drawing_config', __tmNormalizeWhiteboardDrawingConfig(this.data.whiteboardDrawingConfig)),
                 whiteboardNavigatorHidden: () => Storage.set('tm_whiteboard_navigator_hidden', !!this.data.whiteboardNavigatorHidden),
+                whiteboardBackgroundByScope: () => Storage.set('tm_whiteboard_background_by_scope', __tmNormalizeWhiteboardBackgroundByScope(this.data.whiteboardBackgroundByScope)),
                 whiteboardAllTabsDocOrderByGroup: () => Storage.set('tm_whiteboard_all_tabs_doc_order_by_group', this.data.whiteboardAllTabsDocOrderByGroup || {}),
                 whiteboardGlobalBoardsByGroup: () => Storage.set('tm_whiteboard_global_boards_by_group', this.data.whiteboardGlobalBoardsByGroup || {}),
                 shortcutNavigationSessions: () => Storage.set(
@@ -12706,6 +12734,7 @@
             Storage.set('tm_whiteboard_sidebar_width', Number(this.data.whiteboardSidebarWidth) || 300);
             Storage.set('tm_whiteboard_show_done', !!this.data.whiteboardShowDone);
             Storage.set('tm_whiteboard_navigator_hidden', !!this.data.whiteboardNavigatorHidden);
+            Storage.set('tm_whiteboard_background_by_scope', __tmNormalizeWhiteboardBackgroundByScope(this.data.whiteboardBackgroundByScope));
             Storage.set('tm_whiteboard_card_fields', this.data.whiteboardCardFields || []);
             Storage.set('tm_whiteboard_view', this.data.whiteboardView || { x: 64, y: 40, zoom: 1 });
             Storage.set('tm_collapse_all_includes_groups', !!this.data.collapseAllIncludesGroups);
@@ -13107,6 +13136,7 @@
             this.data.whiteboardSidebarWidth = Number.isFinite(wbSidebarWidth) ? Math.max(220, Math.min(520, Math.round(wbSidebarWidth))) : 300;
             this.data.whiteboardShowDone = !!this.data.whiteboardShowDone;
             this.data.whiteboardNavigatorHidden = !!this.data.whiteboardNavigatorHidden;
+            this.data.whiteboardBackgroundByScope = __tmNormalizeWhiteboardBackgroundByScope(this.data.whiteboardBackgroundByScope);
             this.data.whiteboardCardFields = __tmNormalizeTaskCardFieldList(this.data.whiteboardCardFields, ['priority', 'status', 'date']);
             const wv0 = (this.data.whiteboardView && typeof this.data.whiteboardView === 'object') ? this.data.whiteboardView : {};
             const x0 = Number(wv0.x);

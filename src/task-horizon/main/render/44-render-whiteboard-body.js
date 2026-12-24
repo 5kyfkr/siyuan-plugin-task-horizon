@@ -242,6 +242,7 @@
             };
 
             const whiteboardScope = __tmResolveWhiteboardScope();
+            const whiteboardBackground = __tmGetWhiteboardBackground(whiteboardScope);
             if (state.whiteboardTraversal && state.whiteboardTraversal.scopeKey !== __tmGetWhiteboardTraversalScopeKey()) {
                 state.whiteboardTraversal = null;
             }
@@ -675,7 +676,7 @@
                 });
                 const streamColsHtml = cols.map((col) => `<div class="tm-whiteboard-stream-col">${col.items.join('') || ''}</div>`).join('');
                 return `
-                    <div class="tm-body tm-body--whiteboard tm-body--whiteboard-stream${bodyAnimClass}" id="tmWhiteboardBody">
+                    <div class="tm-body tm-body--whiteboard tm-body--whiteboard-stream${bodyAnimClass}" id="tmWhiteboardBody" data-tm-whiteboard-background="${whiteboardBackground}">
                         ${streamCards.length
                             ? `<div class="tm-whiteboard-stream" style="--tm-whiteboard-stream-gap:${streamGap}px;">${streamColsHtml}</div>`
                             : `<div class="tm-whiteboard-stream-empty">${__tmT("task.noTasksAvailableForTheCardStream")}</div>`}
@@ -2231,6 +2232,14 @@
                 : '';
             const whiteboardPluginFullscreen = !!state.whiteboardPluginFullscreen;
             const whiteboardBottomMoreOpen = !!state.whiteboardBottomMoreOpen;
+            const renderWhiteboardBackgroundPicker = () => `<div class="tm-whiteboard-background-picker" role="group" aria-label="${esc(__tmT('task.whiteboardBackground'))}" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation()" ondblclick="event.stopPropagation()">
+                <div class="tm-whiteboard-background-picker__title">${esc(__tmT('task.whiteboardBackground'))}</div>
+                <div class="tm-whiteboard-background-picker__options">${__tmWhiteboardBackgroundPresets.map(preset => {
+                    const label = __tmT(preset.labelKey);
+                    const title = preset.id === 'gray' ? __tmT('task.whiteboardBackgroundDefault', { name: label }) : label;
+                    return `<button type="button" class="tm-whiteboard-background-option" data-tm-whiteboard-background="${preset.id}" data-tm-whiteboard-background-option="${preset.id}" aria-pressed="${whiteboardBackground === preset.id ? 'true' : 'false'}" aria-label="${esc(title)}" title="${esc(title)}" onclick="tmWhiteboardSetBackground('${preset.id}', event)"><span class="tm-whiteboard-background-option__swatch" aria-hidden="true"></span><span>${esc(label)}</span></button>`;
+                }).join('')}</div>
+            </div>`;
             const renderWhiteboardToolbarButton = ({ label, icon, onclick, active = false, pressed = null, extraClass = '', createTool = '' }) => {
                 const cls = `tm-btn tm-btn-info bc-btn bc-btn--sm tm-whiteboard-toolbar-btn${active ? ' tm-whiteboard-toolbar-btn--active' : ''}${extraClass ? ` ${extraClass}` : ''}`;
                 const ariaPressed = pressed == null ? '' : ` aria-pressed="${pressed ? 'true' : 'false'}"`;
@@ -2311,7 +2320,7 @@
                 </div>
             ` : '';
             return `
-                <div class="tm-body tm-body--whiteboard${bodyAnimClass}" id="tmWhiteboardBody">
+                <div class="tm-body tm-body--whiteboard${bodyAnimClass}" id="tmWhiteboardBody" data-tm-whiteboard-background="${whiteboardBackground}">
                     <div class="tm-whiteboard-layout${layoutClass}" style="--tm-wb-sidebar-width:${sidebarWidth}px;">
                         <aside class="tm-whiteboard-sidebar">
                             <div class="tm-whiteboard-sidebar-scroll" onscroll="tmWhiteboardSidebarScroll(event)">
@@ -2367,6 +2376,7 @@
                                     </div>
                                 </div>
                                 ${whiteboardBottomMoreOpen ? `<div class="tm-whiteboard-bottom-more-panel">
+                                    ${renderWhiteboardBackgroundPicker()}
                                     ${renderWhiteboardBottomMoreItem({ label: state.whiteboardPngExportPending ? __tmT("task.exporting") : __tmT("task.exportPng"), icon: 'export', onclick: 'tmWhiteboardExportPng(event)', disabled: !!state.whiteboardPngExportPending })}
                                     ${compactWhiteboardToolbar ? `${renderWhiteboardBottomMoreItem({ label: __tmT("task.zoomOut2"), icon: 'minus', onclick: 'tmWhiteboardZoomOut()' })}${renderWhiteboardBottomMoreItem({ label: __tmT("task.zoomIn2"), icon: 'plus', onclick: 'tmWhiteboardZoomIn()' })}${renderWhiteboardBottomMoreItem({ label: whiteboardPluginFullscreen ? __tmT("task.exitFullscreen") : __tmT("task.fullscreen"), icon: whiteboardPluginFullscreen ? 'corners-in' : 'corners-out', onclick: 'tmWhiteboardTogglePluginFullscreen(event)' })}` : ''}
                                     ${whiteboardDrawingToolsEnabled ? renderWhiteboardBottomMoreItem({ label: drawingConfig.hidden ? __tmT("task.showHandwriting") : __tmT("task.hideHandwriting"), icon: drawingConfig.hidden ? 'eye' : 'eye-slash', onclick: 'tmWhiteboardToggleDrawingLayer(event)' }) : ''}

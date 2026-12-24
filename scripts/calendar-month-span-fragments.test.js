@@ -38,6 +38,7 @@ vm.runInNewContext([
     extract('        const protoSafeDate =', '        const protoTimeMinutes ='),
     extract('        const protoEventSource =', '        const protoEventTime ='),
     extract('        const protoCompareMonthEvents =', '        const protoLunarText ='),
+    extract('        const protoRangeEventBounds =', '        const protoRangeEvents ='),
     extract('        const protoRangeEvents =', '        const protoSpanMarkup ='),
     extract('        const protoSpanMarkup =', '        const protoEventMarkup ='),
     extract('            const protoMonthSpanLayout =', '        const protoRenderMonthSection ='),

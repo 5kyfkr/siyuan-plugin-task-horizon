@@ -48,6 +48,22 @@
             || null;
     }
 
+    // A calendar query may already contain the completion of the round still
+    // projected by the task store. Only prefer the row with that evidence.
+    function __tmCalendarHasNewerOccurrence(row, live) {
+        return !!(live && row?.repeatState?.occurrenceId
+            && row.repeatState.occurrenceId !== live.repeatState?.occurrenceId
+            && row.repeatHistory?.length
+            && __tmFindTaskRepeatHistoryEntryByOccurrence(row.repeatHistory, __tmGetTaskOccurrenceId(live)));
+    }
+
+    window.__tmGetCalendarLinkedTaskOccurrenceId = function(id) {
+        const live = __tmGetCalendarFlatTaskByIdSync(id);
+        const row = globalThis.__tmCalendarGetCachedTask?.(id);
+        const task = !live || __tmCalendarHasNewerOccurrence(row, live) ? row : live;
+        return task?.repeatState?.occurrenceId || '';
+    };
+
     function __tmIsCalendarTaskDoneSync(task) {
         if (!(task && typeof task === 'object')) return false;
         try {
@@ -165,6 +181,7 @@
             } catch (e) {}
             const raw = (historyItem && typeof historyItem === 'object') ? historyItem : {};
             return {
+                id: String(raw.id || '').trim(),
                 completedAt: String(raw.completedAt || '').trim(),
                 sourceStart: __tmNormalizeDateOnly(raw.sourceStart || ''),
                 sourceDue: __tmNormalizeDateOnly(raw.sourceDue || ''),
@@ -195,6 +212,7 @@
             sourceTaskId: taskId,
             recurringSourceTaskId: taskId,
             recurringCompletedAt: completedAt,
+            recurringCompletionId: history.id || completedAt,
             isRecurringInstance: true,
             isRecurringInstanceReadOnly: true,
             done: true,
@@ -1390,7 +1408,7 @@
                 let done = __tmIsCalendarTaskDoneSync(t);
                 try {
                     const liveTask = __tmGetCalendarFlatTaskByIdSync(id);
-                    if (liveTask) done = __tmIsCalendarTaskDoneSync(liveTask);
+                    if (liveTask && !__tmCalendarHasNewerOccurrence(t, liveTask)) done = __tmIsCalendarTaskDoneSync(liveTask);
                 } catch (e) {}
                 if (opts.excludeCompleted === true && (done || __tmIsTaskCanceled(t))) continue;
                 const s0 = __tmNormalizeDateOnly(t?.startDate);
@@ -1425,6 +1443,9 @@
                 const allDayBottom = allDayBottomRaw === true
                     || allDayBottomRaw === 1
                     || ['1', 'true'].includes(String(allDayBottomRaw || '').trim().toLowerCase());
+                const repeatRule = t.repeatRule || t.repeat_rule;
+                const recurring = !t.isRecurringInstance && (repeatRule?.enabled
+                    || (typeof repeatRule === 'string' && repeatRule && __tmGetTaskRepeatRule(t).enabled));
                 out.push({
                     id,
                     title,
@@ -1444,6 +1465,10 @@
                     sourceTaskId: String(t?.sourceTaskId || '').trim(),
                     recurringSourceTaskId: String(t?.recurringSourceTaskId || '').trim(),
                     recurringCompletedAt: String(t?.recurringCompletedAt || '').trim(),
+                    recurringCompletionId: String(t?.recurringCompletionId || '').trim(),
+                    // Capture the round from the same row as the visible dates.
+                    // The task store may still describe the previous occurrence.
+                    occurrenceId: recurring ? (t.repeatState?.occurrenceId || __tmGetTaskOccurrenceId(t)) : '',
                     isRecurringInstance: t?.isRecurringInstance === true,
                     isRecurringInstanceReadOnly: t?.isRecurringInstanceReadOnly === true,
                     allDayBottom,
@@ -1893,6 +1918,8 @@
             } catch (e) {}
         }
         if (task) {
+            if (options?.occurrenceId && !__tmIsSameTaskOccurrenceRound(options.occurrenceId,
+                task.repeatState?.occurrenceId || __tmGetTaskOccurrenceId(task))) return options.unknownValue;
             return options?.scheduledDate
                 ? __tmIsTaskCheckinChecked(task, options.scheduledDate)
                 : __tmIsCalendarTaskDoneSync(task);

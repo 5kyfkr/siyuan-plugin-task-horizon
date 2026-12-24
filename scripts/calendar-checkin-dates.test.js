@@ -249,6 +249,7 @@ test('month layout keeps Monday, Wednesday and Friday in their own cells with a 
         segment('        const protoEventSource =', '        const protoEventTime ='),
         extract(calendar, 'compareSharedPrototypeEvents'),
         segment('        const protoCompareMonthEvents =', '        const protoLunarText ='),
+        segment('        const protoRangeEventBounds =', '        const protoRangeEvents ='),
         segment('        const protoRangeEvents =', '        const protoSpanMarkup ='),
         segment('            const protoMonthSpanLayout =', '        const protoRenderMonthSection ='),
         'this.buildMonthLayout = protoBuildMonthCompactedLayout;',

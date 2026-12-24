@@ -27,7 +27,7 @@ assert.match(sharedMarkup, /const recurringIcon = \(mode === 'allday' \|\| mode 
 assert.match(sharedMarkup, /\$\{recurringIcon\}/, 'shared event markup should render the recurring icon');
 assert.match(
     source,
-    /protoEventMarkup\(eventApi, 'chip', eventApi\?\.allDay !== true, eventApi\?\.allDay === true \? 'tm-proto-month-event' : '', 'dayGridMonth'\)/,
+    /protoEventMarkup\(eventApi, 'chip', eventApi\?\.allDay !== true, eventApi\?\.allDay === true \? 'tm-proto-month-event' : '', 'dayGridMonth', settings\)/,
     'month cells should route both all-day cards and timed events through the month-aware markup',
 );
 

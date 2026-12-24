@@ -1853,6 +1853,7 @@
                         min-width: 0 !important;
                         flex-basis: 0 !important;
                         opacity: 0;
+                        transform: translateX(100%);
                         pointer-events: none;
                         overflow: hidden;
                     }
@@ -1862,7 +1863,11 @@
                         overflow: hidden;
                         display: flex;
                         flex-direction: column;
-                        transition: width 160ms ease-out, min-width 160ms ease-out, flex-basis 160ms ease-out, opacity 120ms ease-out;
+                        transform: translateX(0);
+                        transform-origin: right center;
+                        border-radius: 14px 0 0 14px;
+                        box-shadow: -8px 0 24px color-mix(in srgb, var(--tm-text-color) 12%, transparent);
+                        transition: width 180ms ease-out, min-width 180ms ease-out, flex-basis 180ms ease-out, transform 220ms cubic-bezier(.16, 1, .3, 1), opacity 140ms ease-out;
                     }
                     .tm-ai-side-dock {
                         border-left: 1px solid var(--tm-border-color);
@@ -1900,7 +1905,7 @@
                         flex: 0 0 9px;
                         margin-inline: -4px;
                         z-index: 3;
-                        transition: width 160ms ease-out, flex-basis 160ms ease-out, opacity 120ms ease-out;
+                        transition: width 180ms ease-out, flex-basis 180ms ease-out, opacity 140ms ease-out;
                     }
                     .tm-calendar-side-dock-resizer::after {
                         content: '';

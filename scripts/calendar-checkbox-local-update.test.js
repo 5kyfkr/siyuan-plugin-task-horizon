@@ -87,6 +87,11 @@ context.syncTaskDoneInPlace('child-without-own-event', true, { flushTaskPanel: f
 assert.equal(counters.main, 3, 'a child completion must update its parent list card even without its own event');
 Object.assign(context, {
     prototypeSurface: new context.HTMLElement(),
+    isMobileDevice: false,
+    setPrototypeMonthVirtualEvents(events, options) {
+        context.publishedEvents = events;
+        context.preservedRevision = options?.preserveRowRevision === true;
+    },
     prototypePendingPartialRefresh: null,
     prototypeLastRenderKey: '', prototypeLastEventSnapshot: null,
     patchedEvents: [],
@@ -100,6 +105,7 @@ const nextSnapshots = new Map([...previousSnapshots].map(([id, snapshot]) => [id
 assert.equal(context.tryPartial({ view: calendar.view, viewType: 'dayGridMonth', previousSnapshots, nextSnapshots, renderKey: 'done' }), true,
     'a later source refresh must patch mixed timed/all-day completion without rebuilding the month');
 assert.equal(context.patchedEvents.length, 2);
+assert.equal(context.preservedRevision, true, 'completion patches must retain the existing row revision');
 // Completing a task can hide its all-day span and check a timed peer in one
 // batch. The month renderer must only rebuild the week containing that task.
 const scroller = new context.HTMLElement();
@@ -110,21 +116,22 @@ targetRow.replaceWith = () => replacedRows++;
 unrelatedRow.replaceWith = () => { throw new Error('Unrelated week rebuilt'); };
 context.prototypeSurface.querySelector = () => scroller;
 Object.assign(context, {
-    isMobileDevice: false, prototypeShowDayPanel: false, prototypePanelDate: null,
+    prototypeShowDayPanel: false, prototypePanelDate: null,
     prototypeMonthVirtualRows: new Map([[1, targetRow], [2, unrelatedRow]]),
     forEachPrototypeSnapshotDay: (snapshot, fn) => { if (snapshot) fn(new Date(2026, 8, 19)); },
-    protoDateKey: () => '2026-09-19', getPrototypeMonthCanvasGeometry: () => ({ rowHeight: 100 }),
-    getPrototypeMonthWeekIndex: () => 1, buildPrototypeMonthWeekRowMarkup: () => '<div></div>',
-    syncPrototypeMonthVirtualWindow: () => {},
-    document: { createElement: () => {
-        const row = new context.HTMLElement(); row.style = {};
-        return { firstElementChild: row };
-    } },
+    protoDateKey: () => '2026-09-19',
+    syncPrototypeMonthVirtualWindow(target, options) {
+        assert.equal(target, scroller);
+        assert.equal(context.preservedRevision, false);
+        assert.equal(context.publishedEvents[0], schedule);
+        context.syncReason = options.reason;
+    },
 });
 assert.equal(context.tryPartial({ view: calendar.view, viewType: 'dayGridMonth', previousSnapshots,
-    nextSnapshots: new Map([['timed-a', nextSnapshots.get('timed-a')]]), renderKey: 'hidden', events: [] }), true,
+    nextSnapshots: new Map([['timed-a', nextSnapshots.get('timed-a')]]), renderKey: 'hidden', events: [schedule] }), true,
     'mixed timed/all-day visibility changes must preserve unaffected month weeks');
-assert.equal(replacedRows, 1);
+assert.equal(context.syncReason, 'partial-refresh-month');
+assert.equal(replacedRows, 0, 'week replacements must wait for the bounded background frame');
 assert.equal(context.prototypeMonthVirtualRows.get(2), unrelatedRow);
 Object.assign(context, {
     esc: (value) => String(value),

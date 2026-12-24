@@ -22,17 +22,30 @@
     let __tmDateRollupRefreshRunning = false;
     function __tmScheduleDateRollupReconcile(docIds = []) {
         docIds.forEach(id => { if (id) __tmDateRollupDirtyDocuments.add(String(id)); });
-        if (__tmDateRollupRefreshRunning || !__tmDateRollupDirtyDocuments.size) return;
+        if (__tmDateRollupRefreshRunning || !__tmDateRollupDirtyDocuments.size
+            || globalThis.__tmGetBoardSnapshotWriteError?.()) return;
         __tmDateRollupRefreshRunning = true;
         Promise.resolve().then(async () => {
             while (__tmDateRollupDirtyDocuments.size) {
+                // Keep pending documents until the authoritative view is writable.
+                if (globalThis.__tmGetBoardSnapshotWriteError?.()) return;
                 const documentIDs = Array.from(__tmDateRollupDirtyDocuments);
                 __tmDateRollupDirtyDocuments.clear();
-                await __tmExecuteTaskCommandGateway({ action: 'reconcileDates', documentIDs }, __tmT("task.parentTaskDateRollUp"));
+                try {
+                    await __tmExecuteTaskCommandGateway({ action: 'reconcileDates', documentIDs }, __tmT("task.parentTaskDateRollUp"));
+                } catch (error) {
+                    if (error?.code !== 'BOARD_SNAPSHOT_READ_ONLY') throw error;
+                    documentIDs.forEach(id => __tmDateRollupDirtyDocuments.add(id));
+                    return;
+                }
             }
         }).catch(error => {
             console.warn('[task-horizon] date-rollup-refresh-failed', error);
-        }).finally(() => { __tmDateRollupRefreshRunning = false; });
+        }).finally(() => {
+            __tmDateRollupRefreshRunning = false;
+            // An unlock can occur before a rejected gateway call has settled.
+            __tmScheduleDateRollupReconcile();
+        });
     }
     globalThis.__tmScheduleDateRollupReconcile = __tmScheduleDateRollupReconcile;
 

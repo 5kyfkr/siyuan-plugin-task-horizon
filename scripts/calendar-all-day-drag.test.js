@@ -105,7 +105,7 @@ function verifyUnchangedDrop(side, sourceType, allDay, staleTimedPreview, dayDel
         callCalendarAdapter: (...args) => { calls.dispatch.push(args); return true; },
         beginSidePrototypeCommittedDrag: () => null,
     };
-    const handler = vm.runInNewContext(`(${readPointerHandler('pointerup', side)})`, context);
+    const handler = vm.runInNewContext(`${readFunction('clearPrototypeTimedResizeFeedback')}\n(${readPointerHandler('pointerup', side)})`, context);
     handler({ pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 40, preventDefault() {}, stopPropagation() {} });
     if (dayDelta) {
         assert.equal(calls.dispatch.length, 1, 'moving to another all-day date must still commit');

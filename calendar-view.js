@@ -7078,6 +7078,7 @@
             showCheck = shouldShowCalendarEventCheckbox(ext, {
                 viewType: String(options?.viewType || '').trim(),
                 compactMonth: options?.compactMonth === true,
+                settings,
             });
         } catch (e) {}
         if (ext.__tmEventDragPreview === true) showCheck = false;
@@ -7446,8 +7447,8 @@
         if (!surface || surface.__tmTomatoRailHover) return;
         surface.__tmTomatoRailHover = true;
         const relations = surface.__tmTomatoRelations = {
-            hovered: null, selectedDay: '',
-            refresh: () => refreshCalendarTomatoRelations(surface, getCalendar()),
+            hovered: null, hoveredNode: null, selectedDay: '',
+            refresh: (scope) => refreshCalendarTomatoRelations(surface, getCalendar(), scope),
         };
         const readTarget = node => node && calendarTomatoRelationTarget(
             getCalendarEventById(getCalendar(), node.getAttribute('data-tm-proto-event')), node);
@@ -7458,12 +7459,14 @@
             const node = event.target.closest?.('[data-tm-proto-event]');
             if (!node || node.contains(event.relatedTarget) || event.pointerType === 'touch') return;
             relations.hovered = readTarget(node);
+            relations.hoveredNode = node;
             relations.refresh();
         });
         surface.addEventListener('pointerout', event => {
             const node = event.target.closest?.('[data-tm-proto-event]');
             if (!node || node.contains(event.relatedTarget)) return;
             relations.hovered = null;
+            relations.hoveredNode = null;
             relations.refresh();
         });
         surface.addEventListener('focusin', relations.refresh);
@@ -7518,15 +7521,35 @@
         return { eventId: String(eventApi.id || ''), taskId, dayKey, source: ext.__tmSource, mode: ext.mode };
     }
 
-    function refreshCalendarTomatoRelations(surface, calendar) {
+    function refreshCalendarTomatoRelations(surface, calendar, scope = surface) {
         const relations = surface.__tmTomatoRelations;
-        const entries = Array.from(surface.querySelectorAll('[data-tm-proto-event]'), node => ({ node,
+        const root = scope instanceof Element ? scope : surface;
+        const entries = Array.from(root.querySelectorAll('[data-tm-proto-event]'), node => ({ node,
             target: calendarTomatoRelationTarget(getCalendarEventById(calendar, node.getAttribute('data-tm-proto-event')), node),
         }));
-        if (relations?.hovered && !entries.some(entry => entry.target?.eventId === relations.hovered.eventId && entry.target.dayKey === relations.hovered.dayKey)) relations.hovered = null;
+        if (relations?.hovered) {
+            const hoveredEntry = entries.find(entry => entry.target?.eventId === relations.hovered.eventId
+                && entry.target.dayKey === relations.hovered.dayKey);
+            if (root === surface) {
+                relations.hoveredNode = hoveredEntry?.node || null;
+                if (hoveredEntry) relations.hovered = hoveredEntry.target;
+                if (!hoveredEntry) relations.hovered = null;
+            } else {
+                if (hoveredEntry) relations.hovered = hoveredEntry.target;
+                if (relations.hoveredNode && !relations.hoveredNode.isConnected) {
+                    if (hoveredEntry) relations.hoveredNode = hoveredEntry.node;
+                    else {
+                        // A replaced row may remove the hovered event. A full
+                        // refresh clears stale relation classes on retained rows.
+                        refreshCalendarTomatoRelations(surface, calendar);
+                        return;
+                    }
+                }
+            }
+        }
         const popover = state.__tmPrototypeEventPopover;
         const current = popover?.surfaceEl === surface && popover.el?.isConnected ? popover.tomatoRelation : null;
-        const selected = surface.querySelectorAll('.tm-proto-event--resize-selected[data-tm-proto-event]');
+        const selected = root.querySelectorAll('.tm-proto-event--resize-selected[data-tm-proto-event]');
         const focused = surface.contains(document.activeElement) ? document.activeElement.closest?.('[data-tm-proto-event]') : null;
         const targets = relations?.hovered ? [relations.hovered] : current ? [current] : focused
             ? [calendarTomatoRelationTarget(getCalendarEventById(calendar, focused.getAttribute('data-tm-proto-event')), focused)]
@@ -7819,15 +7842,26 @@
         let events = (Array.isArray(options.events) ? options.events : []).filter(isCalendarForegroundEvent);
         const live = typeof getCalendarLiveTomatoEvent === 'function' ? getCalendarLiveTomatoEvent(settings) : null;
         if (live && !events.some(event => event.extendedProps?.__tmRecordKey?.recordId === live.extendedProps.__tmLiveRecordId)) events = events.concat(live);
-        const eventEnd = typeof options.eventEnd === 'function' ? options.eventEnd : resolveSharedPrototypeEventEnd;
+        const resolveEnd = typeof options.eventEnd === 'function' ? options.eventEnd : resolveSharedPrototypeEventEnd;
+        // A reminder merge can replace an event. Share dates by object only for this render.
+        const ranges = new Map();
+        const eventRange = (eventApi) => {
+            let range = ranges.get(eventApi);
+            if (!range) {
+                range = { start: safeDate(eventApi?.start), end: resolveEnd(eventApi) };
+                ranges.set(eventApi, range);
+            }
+            return range;
+        };
+        const eventEnd = (eventApi) => eventRange(eventApi).end;
         const rangeEvents = (from, to) => {
-            const start = safeDate(from);
-            const end = safeDate(to);
-            if (!start || !end) return [];
+            const start = safeDate(from)?.getTime();
+            const end = safeDate(to)?.getTime();
+            if (start == null || end == null) return [];
             return events.filter((eventApi) => {
-                const eventStart = safeDate(eventApi?.start);
-                const finish = eventEnd(eventApi) || (eventStart ? new Date(eventStart.getTime() + 30 * 60000) : null);
-                return eventStart && finish && eventStart < end && finish > start;
+                const range = eventRange(eventApi);
+                const eventStart = range.start?.getTime();
+                return eventStart < end && (range.end?.getTime() ?? eventStart + 30 * 60000) > start;
             });
         };
         const isSpanEvent = typeof options.isSpanEvent === 'function' ? options.isSpanEvent : (eventApi) => {
@@ -8038,11 +8072,10 @@
             const timed = rangeEvents(from, to).filter((eventApi) => eventApi?.allDay !== true);
             const railMode = settings.tomatoDisplayMode !== 'card';
             const railEvents = railMode ? timed.filter(eventApi => eventApi.extendedProps?.__tmSource === 'tomato') : [];
-            const items = timed.filter(eventApi => !railMode || eventApi.extendedProps?.__tmSource !== 'tomato').map((eventApi) => ({
-                eventApi,
-                start: safeDate(eventApi?.start) || from,
-                end: eventEnd(eventApi) || new Date((safeDate(eventApi?.start) || from).getTime() + 30 * 60000),
-            })).map((item) => {
+            const items = timed.filter(eventApi => !railMode || eventApi.extendedProps?.__tmSource !== 'tomato').map((eventApi) => {
+                const { start, end } = eventRange(eventApi);
+                return { eventApi, start, end: end || new Date(start.getTime() + 30 * 60000) };
+            }).map((item) => {
                 const start = Math.max(0, Math.min(1440, (item.start.getTime() - date.getTime()) / 60000));
                 const end = Math.max(start + 1, Math.min(1440, (item.end.getTime() - date.getTime()) / 60000));
                 const visibleSegments = getPrototypeTimelineVisibleEventSegments(start, end, timeMetrics);
@@ -8117,7 +8150,7 @@
                     .replace('style="--tm-proto-event-color:', `data-tm-proto-minute="${segment.start}" data-tm-proto-end-minute="${segment.end}" style="top:${top}%;height:${Math.max(0.01, bottom - top)}%;${geometry}--tm-proto-event-color:`);
             })).join('');
             const railMarkup = railEvents.flatMap(eventApi => {
-                const start = safeDate(eventApi.start), end = eventEnd(eventApi);
+                const { start, end } = eventRange(eventApi);
                 if (!start || !end) return [];
                 const startMinute = Math.max(0, (start - date) / 60000);
                 const endMinute = Math.min(1440, (end - date) / 60000);
@@ -16793,7 +16826,7 @@
             }
             return { changed: false, item, reason: 'desktop-realtime-mode' };
         }
-        
+
         if (!item || typeof item !== 'object') return { changed: false, item };
         const scheduleId = String(item.id || '').trim();
         if (!scheduleId) return { changed: false, item };
@@ -16883,7 +16916,7 @@
             sr.mobileSyncPending = true;
             return false;
         }
-        
+
         const useDeviceNotifications = shouldPreferDeviceNotificationBackend();
         if (!useDeviceNotifications) {
             try { await reconcileScheduleNotificationRecordLedger(); } catch (e) {}
@@ -16897,7 +16930,7 @@
             } catch (e) {}
             return false;
         }
-        
+
         sr.mobileSyncRunning = true;
         try {
             try { await reconcileScheduleNotificationRecordLedger(); } catch (e) {}
@@ -17570,7 +17603,7 @@
             }, Math.min(delayMs, 2147483000));
             active.set(timerKey, t);
         });
-        
+
         sr.timers = active;
         if (sr.periodicTimer) {
             clearTimeout(sr.periodicTimer);
@@ -19663,7 +19696,7 @@
             // presentation until a live task supplies an explicit boolean.
             taskDone = ext?.__tmTaskDone === true;
             try {
-                const liveDone = window.tmIsTaskDone(tid, { unknownValue: null });
+                const liveDone = window.tmIsTaskDone(tid, { unknownValue: null, occurrenceId: ext.__tmTaskOccurrenceId });
                 if (typeof liveDone === 'boolean') {
                     taskDone = liveDone;
                     ext.__tmTaskDone = liveDone;
@@ -19956,7 +19989,14 @@
             const scheduleId = source === 'schedule'
                 ? String(ext?.__tmScheduleId || '').trim()
                 : '';
-            const result = await window.tmSetDone(tid, nextDone, null, { source: 'calendar', scheduleId, wait: true, returnReceipt: true, fsrsRating: 3, occurrenceId: ext?.__tmTaskOccurrenceId,
+            // Pending linked schedules follow the open task. Completing a date
+            // card refreshes task dates but can leave the schedule mounted.
+            const occurrenceId = nextDone && recurringTaskSchedule && !ext.__tmCompletionId
+                ? window.__tmGetCalendarLinkedTaskOccurrenceId?.(tid) || ext.__tmTaskOccurrenceId
+                : ext?.__tmTaskOccurrenceId;
+            const result = await window.tmSetDone(tid, nextDone, null, {
+                source: 'calendar', scheduleId, wait: true, returnReceipt: true, fsrsRating: 3, occurrenceId,
+                force: nextDone && !!occurrenceId,
                 origin: scheduleId ? { scheduleId, occurrenceStartMs: ext.__tmOccurrenceStartMs } : null });
             if (result === false) throw new Error(__tmT("calendar.taskCompletionStatusWasNotSaved"));
             applied = true;
@@ -20083,11 +20123,13 @@
         if (isIndependentScheduleEventExt(ext)) return true;
         if (isRecurringScheduleEventExt(ext) || isDetachedTaskOccurrenceEventExt(ext) || isDetachedScheduleOccurrenceEventExt(ext)) return true;
         if (typeof isTaskLinkedScheduleEventExt === 'function' && isTaskLinkedScheduleEventExt(ext)) return true;
-        if (ext?.__tmStandaloneSingleSchedule === true) return getSettings().showStandaloneScheduleCheckbox === true;
+        if (ext?.__tmStandaloneSingleSchedule === true) {
+            return (optionSource.settings?.showStandaloneScheduleCheckbox ?? getSettings().showStandaloneScheduleCheckbox) === true;
+        }
         if (isCalendarBuiltinScheduleEvent(ext)) return false;
         if (ext?.__tmTaskDateReadOnly === true) return resolveCalendarEventDoneState(ext) === true;
         if (!isOtherBlockCalendarEvent(ext)) return true;
-        return getSettings().showOtherBlockCheckbox === true;
+        return (optionSource.settings?.showOtherBlockCheckbox ?? getSettings().showOtherBlockCheckbox) === true;
     }
 
     function isRecurringTaskDateReadOnlyOccurrence(ext) {
@@ -20735,6 +20777,7 @@
         }
         state.sideDay.rootEl = null;
         state.sideDay.resolveTask = null;
+        state.sideDay.onDateChange = null;
         state.sideDay.allowInactiveFullLoad = false;
         state.sideDay.autoCenterSuppressed = false;
     }
@@ -21645,6 +21688,7 @@
         // a non-calendar view, where the main calendar never registers it.
         try { ensurePrototypePopoverFactory(); } catch (e) {}
         state.sideDay.resolveTask = (typeof inOpts.resolveTask === 'function') ? inOpts.resolveTask : null;
+        state.sideDay.onDateChange = inOpts.onDateChange;
         state.sideDay.allowInactiveFullLoad = inOpts.allowInactiveFullLoad === true || inOpts.allowInactiveView === true;
         // The side dock is mounted outside the main calendar wrapper, so it
         // cannot inherit the wrapper's bottom inset automatically. Mirror
@@ -21719,6 +21763,7 @@
         applyCalendarEventFontSize(settings.eventFontSize);
         const slotLayout = getTimeGridSlotLayoutOptions(settings);
         const initialDate = String(inOpts.date || '').trim() || undefined;
+        if (initialDate) state.sideDay.dateKey = initialDate;
         const initialScrollSeed = getMainCalendarCurrentTimeScrollSeed(rootEl, settings, {
             viewType: 'timeGridDay',
             targetDate: initialDate ? (parseDateOnly(initialDate) || new Date()) : new Date(),
@@ -22075,11 +22120,9 @@
                             } else if (sideAction === 'close') {
                                 try { window.tmToggleCalendarSideDock?.(false); } catch (e2) {}
                             }
-                            if (sideAction !== 'close') {
-                                try {
-                                    const current = getSideDayDate();
-                                    if (current) state.sideDay.dateKey = current;
-                                } catch (e2) {}
+                            if (sideAction === 'prev' || sideAction === 'next' || sideAction === 'today') {
+                                // The host reuses its saved date when rebinding the dock after a view switch.
+                                state.sideDay.onDateChange?.(getSideDayDate());
                             }
                         } catch (e) {}
                         try { queueSidePrototypeRender(); } catch (e) {}
@@ -23397,32 +23440,32 @@
             });
         } catch (e) {}
 
-        // 修复：使用 ResizeObserver 监听侧边栏日历容器尺寸变化
         if (rootEl && typeof ResizeObserver === 'function') {
             const sideDayResizeObserver = new ResizeObserver((entries) => {
+                if (state.sideDay.calendar !== cal || state.sideDay.rootEl !== rootEl) return;
                 const entry = Array.isArray(entries) && entries.length ? entries[0] : null;
                 const nextBox = {
-                    width: Math.round(Number(entry?.contentRect?.width || rootEl.clientWidth || 0)),
-                    height: Math.round(Number(entry?.contentRect?.height || rootEl.clientHeight || 0)),
+                    width: Math.round(entry?.contentRect?.width ?? rootEl.clientWidth),
+                    height: Math.round(entry?.contentRect?.height ?? rootEl.clientHeight),
                 };
                 const prevBox = state.sideDay?.resizeBox || null;
                 if (prevBox && prevBox.width === nextBox.width && prevBox.height === nextBox.height) return;
                 state.sideDay.resizeBox = nextBox;
-                try {
+                const heightChanged = !prevBox || prevBox.height !== nextBox.height;
+                // Lanes scale with CSS width. Only the time scale depends on height.
+                if (heightChanged) {
                     syncWrapBottomInset(rootEl, rootEl, {
                         isMobileDevice: state.isMobileDevice === true,
                         isDockHost: state.isDockHost === true,
                     });
-                } catch (e) {}
-                queueSidePrototypeRender();
-                try {
-                    requestAnimationFrame(() => {
-                        if (state.sideDay.calendar !== cal || state.sideDay.rootEl !== rootEl || !rootEl.isConnected) return;
-                        scheduleSidePrototypeInitialAutoCenter(rootEl, cal, 'side-day-resize-settle');
-                    });
-                } catch (e) {}
+                    queueSidePrototypeRender();
+                }
                 requestAnimationFrame(() => {
-                    try { clampSideDayPopover(rootEl); } catch (e2) {}
+                    if (state.sideDay.calendar !== cal || state.sideDay.rootEl !== rootEl || !rootEl.isConnected) return;
+                    if (heightChanged) scheduleSidePrototypeInitialAutoCenter(rootEl, cal, 'side-day-resize-settle');
+                    clampSideDayPopover(rootEl);
+                    const popover = state.__tmPrototypeEventPopover;
+                    if (popover?.surfaceEl === sidePrototypeSurface) popover.onViewportChange?.();
                 });
             });
             sideDayResizeObserver.observe(rootEl);
@@ -24233,6 +24276,8 @@
             '__tmScheduleId',
             '__tmScheduleTitle',
             '__tmTaskId',
+            '__tmTaskOccurrenceId',
+            '__tmCompletionId',
             '__tmBlockId',
             '__tmVirtualTaskSchedule',
             '__tmTaskDateReadOnly',
@@ -24688,6 +24733,8 @@
                         : String(nextEvent?.className || nextEvent?.classNames || '');
                     const patchKeys = [
                         '__tmTaskId',
+                        '__tmTaskOccurrenceId',
+                        '__tmCompletionId',
                         '__tmTaskTitleMarkdown',
                         '__tmTaskDateStartKey',
                         '__tmTaskDateEndExclusiveKey',
@@ -24998,6 +25045,7 @@
                 extendedProps: {
                     __tmSource: 'taskdate',
                     __tmTaskId: actionTaskId,
+                    __tmTaskOccurrenceId: String(it?.occurrenceId || '').trim(),
                     __tmTaskTitleMarkdown: titleMarkdown,
                     __tmTaskHeadingId: String(it?.h2Id || ''),
                     __tmTaskDateEventTaskId: linkedTaskId || taskId,
@@ -25361,6 +25409,8 @@
         [
             '__tmSource',
             '__tmTaskId',
+            '__tmTaskOccurrenceId',
+            '__tmCompletionId',
             '__tmTaskTitleMarkdown',
             '__tmTaskDateEventTaskId',
             '__tmSourceTaskId',
@@ -31429,7 +31479,12 @@
             } catch (e) {}
         };
         restorePrototypeListState();
-        let prototypeMonthScrollRaf = 0;
+        let prototypeMonthFrame = null;
+        const cancelPrototypeMonthFrame = () => {
+            if (!prototypeMonthFrame) return;
+            try { cancelAnimationFrame(prototypeMonthFrame.id); } catch (e) {}
+            prototypeMonthFrame = null;
+        };
         let prototypeMonthScrollEndTimer = 0;
         let prototypeMonthScrollAnchorDate = null;
         let prototypeMonthProgrammaticScrollTop = null;
@@ -31475,6 +31530,15 @@
         let prototypeMonthVirtualCanvas = null;
         let prototypeMonthVirtualGeometryKey = '';
         let prototypeMonthVirtualEvents = [];
+        let prototypeMonthVirtualWeekEventIndex = null;
+        let prototypeMonthVirtualWeekEventIndexSource = null;
+        let prototypeMonthVirtualWeekEventIndexGeometryKey = '';
+        // Retained rows keep their own revision, including rows just outside
+        // the current window. Scrolling can detect stale rows in O(1) without
+        // serializing their events until the background rebuild runs.
+        let prototypeMonthVirtualRenderRevision = 0;
+        let prototypeMonthVirtualRenderContextKey = '';
+        const prototypeMonthVirtualRowRevisions = new WeakMap();
         let prototypeMonthDataRequestAt = 0;
         let prototypeMonthDataRequestKey = '';
         let prototypeMonthEngineSyncTimer = 0;
@@ -31719,23 +31783,25 @@
             }
             return changed;
         };
-        const applyPrototypeSelectedEventState = () => {
+        const applyPrototypeSelectedEventState = (scope = prototypeSurface) => {
             if (!(prototypeSurface instanceof HTMLElement)) return;
-            const selectedId = String(prototypeSelectedEventId || '').trim();
+            const selectionScope = scope instanceof Element ? scope : prototypeSurface;            const selectedId = String(prototypeSelectedEventId || '').trim();
             try {
-                prototypeSurface.querySelectorAll('.tm-proto-event--resize-selected').forEach((node) => {
+                selectionScope.querySelectorAll('.tm-proto-event--resize-selected').forEach((node) => {
                     node.classList.remove('tm-proto-event--resize-selected');
                 });
             } catch (e) {}
-            if (!selectedId) { prototypeSurface.__tmTomatoRelations?.refresh(); return; }
-            try {
-                prototypeSurface.querySelectorAll('[data-tm-proto-event]').forEach((node) => {
-                    if (String(node.getAttribute('data-tm-proto-event') || '').trim() === selectedId) {
-                        node.classList.add('tm-proto-event--resize-selected');
-                    }
-                });
-            } catch (e) {}
-            prototypeSurface.__tmTomatoRelations?.refresh();
+            if (selectedId) {
+                try {
+                    selectionScope.querySelectorAll('[data-tm-proto-event]').forEach((node) => {
+                        if (String(node.getAttribute('data-tm-proto-event') || '').trim() === selectedId) {
+                            node.classList.add('tm-proto-event--resize-selected');
+                        }
+                    });
+                } catch (e) {}
+            }            prototypeSurface.__tmTomatoRelations?.refresh(selectionScope);
+
+
         };
         let renderPrototypeSurface = () => {};
         let syncPrototypeDragElement = () => {};
@@ -31755,12 +31821,17 @@
             }
             if (state.mainCalendarSuspended) return;
             try { scheduleMainNowIndicatorRefresh(); } catch (e) {}
-            if (prototypeRenderRaf) return;
+            if (prototypeRenderRaf) {
+
+                return;
+            }
+
             const run = () => {
                 prototypeRenderRaf = 0;
+
                 const scrollRestore = prototypeListState.listScrollRestore;
-                prototypeListState.listScrollRestore = null;
-                try { renderPrototypeSurface(); } catch (e) { console.warn('[task-horizon] prototype calendar render failed', e); }
+                prototypeListState.listScrollRestore = null;                try { renderPrototypeSurface(); } catch (e) { console.warn('[task-horizon] prototype calendar render failed', e); }
+                finally {  }
                 if (scrollRestore && typeof scrollRestore === 'object') {
                     const restore = () => {
                         const list = prototypeSurface.querySelector?.('.tm-proto-list');
@@ -32048,10 +32119,11 @@
             })).sort(protoCompareMonthEvents);
             const pop = document.createElement('div');
             pop.className = 'tm-proto-more-popover';
-            const header = __tmT("date.monthDayWeekdayStatus", { value1: date.getMonth() + 1, value2: date.getDate(), value3: protoWeekLabels[date.getDay()], value4: protoLunarText(dayKey, getSettings()) ? ` · ${protoLunarText(dayKey, getSettings())}` : '' });
+            const lunar = protoLunarText(dayKey, settings);
+            const header = __tmT("date.monthDayWeekdayStatus", { value1: date.getMonth() + 1, value2: date.getDate(), value3: protoWeekLabels[date.getDay()], value4: lunar ? ` · ${lunar}` : '' });
             pop.innerHTML = `<div class="tm-proto-more-popover-head">${esc(header)}</div>`
                 + (events.length
-                    ? events.map((eventApi) => `<div class="tm-proto-more-popover-event" data-tm-proto-event="${esc(String(eventApi.id || ''))}" style="--tm-proto-event-color:${protoEventColor(eventApi)}">${protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, '', 'timeGridDay')}</div>`).join('')
+                    ? events.map((eventApi) => `<div class="tm-proto-more-popover-event" data-tm-proto-event="${esc(String(eventApi.id || ''))}" style="--tm-proto-event-color:${protoEventColor(eventApi)}">${protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, '', 'timeGridDay', settings)}</div>`).join('')
                     : `<div class="tm-proto-more-popover-empty">${__tmT("calendar.noPlansForThisDay")}</div>`);
             try {
                 const computed = getComputedStyle(anchorEl);
@@ -32103,12 +32175,12 @@
         // but its collapsed +N control must open this same day-events popover.
         state.__tmShowPrototypeMorePopover = showPrototypeMorePopover;
         const getPrototypeMonthScrollRowHeight = () => {
-            try { return getPrototypeMonthCanvasGeometry().rowHeight; } catch (e) { return PROTO_MONTH_ROW_HEIGHT; }
+            try { return getPrototypeMonthRowHeight(); } catch (e) { return PROTO_MONTH_ROW_HEIGHT; }
         };
         const PROTOTYPE_MONTH_WHEEL_TARGET_KEY = '__tmPrototypeMonthWheelTargetTop';
         const stepPrototypeMonthScroll = (target, direction, options = {}) => {
             if (!(target instanceof HTMLElement) || !direction) return false;
-            const rowHeight = getPrototypeMonthScrollRowHeight();
+            const rowHeight = options.rowHeight || getPrototypeMonthScrollRowHeight();
             const maxTop = Math.max(0, Number(target.scrollHeight || 0) - Number(target.clientHeight || 0));
             const currentTop = Number(target.scrollTop || 0);
             // Normalize any fractional/native-restored position to the row
@@ -32118,7 +32190,7 @@
             const queuedTop = Number(target[PROTOTYPE_MONTH_WHEEL_TARGET_KEY]);
             const baseTop = smooth && Number.isFinite(queuedTop) ? queuedTop : currentTop;
             const alignedTop = Math.round(baseTop / rowHeight) * rowHeight;
-            const nextTop = Math.min(maxTop, Math.max(0, alignedTop + direction * rowHeight));
+            const nextTop = Math.min(maxTop, Math.max(0, alignedTop + direction * (options.steps || 1) * rowHeight));
             if (smooth) {
                 // Mark this as an intentional wheel step so the cue sync does
                 // not sample an intermediate animation frame as a new month.
@@ -32172,7 +32244,7 @@
                     // row-sized step. Prevent the browser's native pixel
                     // momentum/snap from introducing a second scroll model.
                     try { if (event.cancelable) event.preventDefault(); } catch (e) {}
-                    const rowHeight = getPrototypeMonthScrollRowHeight(target);
+                    const rowHeight = getPrototypeMonthScrollRowHeight();
                     const delta = Number(event?.deltaY || 0);
                     const scale = Number(event?.deltaMode) === 1
                         ? rowHeight / 3
@@ -32186,9 +32258,9 @@
                         const sign = remainder < 0 ? -1 : 1;
                         remainder -= sign * stepCount * threshold;
                         target[remainderKey] = remainder;
-                        for (let index = 0; index < stepCount; index += 1) {
-                            stepPrototypeMonthScroll(target, sign, { smooth: true });
-                        }
+                        // Only the final destination of this wheel event can
+                        // paint. Avoid restarting smooth scrolling for each step.
+                        stepPrototypeMonthScroll(target, sign, { smooth: true, steps: stepCount, rowHeight });
                     } else {
                         target[remainderKey] = remainder;
                         try { if (target[resetKey]) clearTimeout(target[resetKey]); } catch (e) {}
@@ -32618,6 +32690,7 @@
                 const target = event?.target instanceof HTMLElement ? event.target : null;
                 if (!(target instanceof HTMLElement) || !target.matches?.('[data-tm-proto-month-scroll]')) return;
                 if (String(getCalendarView(calendar)?.type || '').trim() !== 'dayGridMonth') return;
+
                 const currentTop = Number(target.scrollTop || 0);
                 const previousTop = Number(target.__tmPrototypeMonthScrollTop);
                 if (Number.isFinite(previousTop)) {
@@ -32725,10 +32798,7 @@
                 try { window.removeEventListener('pointercancel', prototypeMonthUserPointerEndListener, true); } catch (e) {}
                 try { window.removeEventListener('touchend', prototypeMonthUserTouchEndListener, true); } catch (e) {}
                 try { window.removeEventListener('touchcancel', prototypeMonthUserTouchEndListener, true); } catch (e) {}
-                if (prototypeMonthScrollRaf) {
-                    try { cancelAnimationFrame(prototypeMonthScrollRaf); } catch (e) {}
-                    prototypeMonthScrollRaf = 0;
-                }
+                cancelPrototypeMonthFrame();
                 if (prototypeMonthPendingScrollRestoreRaf) {
                     try { cancelAnimationFrame(prototypeMonthPendingScrollRestoreRaf); } catch (e) {}
                     prototypeMonthPendingScrollRestoreRaf = 0;
@@ -32754,6 +32824,9 @@
                 prototypeMonthVirtualRows = new Map();
                 prototypeMonthVirtualCanvas = null;
                 prototypeMonthVirtualGeometryKey = '';
+                prototypeMonthVirtualWeekEventIndex = null;
+                prototypeMonthVirtualWeekEventIndexSource = null;
+                prototypeMonthVirtualWeekEventIndexGeometryKey = '';
                 prototypeMonthPendingScrollRestore = null;
                 prototypeMonthDataRequestAt = 0;
                 prototypeMonthDataRequestKey = '';
@@ -32802,6 +32875,21 @@
             };
             prototypeSurface.addEventListener('change', (event) => {
                 const target = event.target instanceof Element ? event.target : null;
+                // The list reuses kanban checkboxes. Only the main checkbox
+                // represents this calendar occurrence, never its subtasks.
+                if (target instanceof HTMLInputElement && target.matches('.tm-kanban-card-main .tm-task-checkbox')) {
+                    const card = target.closest('.tm-proto-list-task-card');
+                    const eventApi = card && getCalendarEventById(state.calendar || calendar, getCalendarEventIdFromElement(card));
+                    const ext = eventApi?.extendedProps;
+                    if (ext && (ext.__tmCompletionId || (ext.__tmSource === 'taskdate' && ext.__tmTaskOccurrenceId)
+                        || isRecurringTaskLinkedScheduleEventExt(ext))) {
+                        event.stopPropagation(); // Skip the generic inline tmSetDone handler.
+                        void handleCalendarEventCheckboxToggle(target, card, null, ext, ext.__tmTaskId || ext.__tmBlockId, {
+                            jsEvent: event, allDay: eventApi.allDay === true, viewType: 'listMonth', eventApi,
+                        }).catch(() => {});
+                        return;
+                    }
+                }
                 const select = target?.closest?.('[data-tm-proto-view-select]');
                 if (!(select instanceof HTMLSelectElement)) return;
                 const viewType = String(select.value || '').trim();
@@ -32821,15 +32909,7 @@
                 if (listAction === 'select-date' && prototypeMobileMonthSuppressClickUntil > Date.now()) return true;
                 const activeCalendar = state.calendar || calendar;
                 const currentFocus = protoListFocusDate(getCalendarView(activeCalendar) || {});
-                const captureListScroll = () => {
-                    const list = prototypeSurface.querySelector?.('.tm-proto-list');
-                    if (!(list instanceof HTMLElement)) return;
-                    prototypeListState.listScrollRestore = {
-                        top: Number(list.scrollTop) || 0,
-                        left: Number(list.scrollLeft) || 0,
-                    };
-                };
-                 if (listAction === 'toggle-calendar') {
+                if (listAction === 'toggle-calendar') {
                      prototypeListState.calendarExpanded = !prototypeListState.calendarExpanded;
                      persistPrototypeListState();
                      const transition = prototypeListState.calendarExpanded ? 'expand' : 'collapse';
@@ -32837,14 +32917,18 @@
                      setTimeout(() => {
                          if (prototypeListState.calendarTransition === transition) prototypeListState.calendarTransition = '';
                      }, 360);
-                 } else if (listAction === 'toggle-group') {
-                    captureListScroll();
+                } else if (listAction === 'toggle-group') {
                     const groupKey = String(listActionEl.getAttribute('data-tm-proto-list-group') || '').trim();
-                    if (groupKey) {
-                        if (prototypeListState.collapsedGroups.has(groupKey)) prototypeListState.collapsedGroups.delete(groupKey);
-                        else prototypeListState.collapsedGroups.add(groupKey);
-                        persistPrototypeListState();
-                    }
+                    const group = listActionEl.closest('.tm-proto-list-group');
+                    if (!groupKey || !group) return true;
+                    // Keep the rows mounted for the existing animation and preserve the scroller.
+                    const collapsed = !prototypeListState.collapsedGroups.has(groupKey);
+                    if (collapsed) prototypeListState.collapsedGroups.add(groupKey);
+                    else prototypeListState.collapsedGroups.delete(groupKey);
+                    group.classList.toggle('is-collapsed', collapsed);
+                    listActionEl.setAttribute('aria-expanded', String(!collapsed));
+                    persistPrototypeListState();
+                    return true;
                 } else if (listAction === 'toggle-subtasks') {
                     const taskId = String(listActionEl.getAttribute('data-tm-proto-list-task-id') || '').trim();
                     if (!taskId) return true;
@@ -33488,7 +33572,8 @@
                 // The virtual month strip keeps week rows directly inside the
                 // scroller canvas (no .tm-proto-month-grid section), so the
                 // drop-target container must match both layouts.
-                const monthGrid = eventEl?.closest?.('.tm-proto-month-grid, [data-tm-proto-month-scroll], .tm-proto-week-grid')
+                // A preview folded into +N can leave the drag pointing at a detached grid.
+                const monthGrid = (eventEl?.isConnected && eventEl.closest('.tm-proto-month-grid, [data-tm-proto-month-scroll], .tm-proto-week-grid'))
                     || (drag?.isMonthCell
                         ? (prototypeSurface.querySelector('.tm-proto-month-grid') || prototypeSurface.querySelector('[data-tm-proto-month-scroll]') || prototypeSurface.querySelector('.tm-proto-week-grid'))
                         : null);
@@ -34540,6 +34625,18 @@
         const protoHolidayInfo = (key, settings) => {
             return getCalendarDateHeaderInfo(key, settings, state.cnHolidayMap);
         };
+        const protoRangeEventBounds = (eventApi) => {
+            // Keep the same local-date normalization used by protoRangeEvents
+            // so the week index cannot change which cells an event belongs to.
+            const eventStart = eventApi?.allDay === true
+                ? protoDayStart(eventApi?.start)
+                : protoSafeDate(eventApi?.start);
+            const eventEnd = protoEventEnd(eventApi)
+                || (eventStart ? new Date(eventStart.getTime() + 30 * 60000) : null);
+            return eventStart && eventEnd && eventEnd > eventStart
+                ? { start: eventStart, end: eventEnd }
+                : null;
+        };
         const protoRangeEvents = (events, start, end, ranges = null) => {
             const from = protoSafeDate(start);
             const to = protoSafeDate(end);
@@ -34551,17 +34648,9 @@
                 // local time after midnight (UTC parsing). Treat all-day
                 // events as local date intervals so an event ending on the
                 // 29th does not also match the 29th cell.
-                const eventStart = eventApi?.allDay === true
-                    ? protoDayStart(eventApi?.start)
-                    : protoSafeDate(eventApi?.start);
-                // CalendarEngine parses date-only ISO strings as UTC. For an
-                // all-day task that makes an exclusive end such as 2026-07-29
-                // land at 08:00 locally, which incorrectly leaks into the
-                // following day. protoEventEnd applies the stored local date
-                // boundary before the overlap test.
-                const eventEnd = protoEventEnd(eventApi) || (eventStart ? new Date(eventStart.getTime() + 30 * 60000) : null);
-                if (ranges && eventStart && eventEnd) ranges.set(eventApi, { start: eventStart.getTime(), end: eventEnd.getTime() });
-                return eventStart && eventEnd && eventStart < to && eventEnd > from;
+                const bounds = protoRangeEventBounds(eventApi);
+                if (ranges && bounds) ranges.set(eventApi, { start: bounds.start.getTime(), end: bounds.end.getTime() });
+                return bounds && bounds.start < to && bounds.end > from;
             });
         };
         const protoEventEnd = (eventApi) => {
@@ -34598,13 +34687,13 @@
             if (!startDay || !endDay) return false;
             return Math.round((endDay.getTime() - startDay.getTime()) / 86400000) > 1;
         };
-        const protoSpanMarkup = (eventApi, date, segment = null, viewType = '') => {
+        const protoSpanMarkup = (eventApi, date, segment = null, viewType = '', settings = getSettings()) => {
             const id = String(eventApi?.id || '').trim();
             if (!id) return '';
             const ext = eventApi?.extendedProps || {};
             const isBuiltinSchedule = isCalendarBuiltinScheduleEvent(ext);
             const isScheduleSplit = ext.__tmTaskDateScheduleSplit === true;
-            const checkboxCircle = getSettings().taskCheckboxCircleStyleEnabled === true;
+            const checkboxCircle = settings.taskCheckboxCircleStyleEnabled === true;
             const start = protoDayStart(eventApi?.start);
             const end = protoEventEnd(eventApi);
             const renderIndex = segment && Number.isFinite(Number(segment.renderIndex))
@@ -34656,6 +34745,7 @@
                 && shouldShowCalendarEventCheckbox(ext, {
                     viewType: activeViewType,
                     compactMonth: isCompactDockLayout(),
+                    settings,
                 });
             const classes = [
                 'tm-proto-span-bar',
@@ -34681,7 +34771,7 @@
                 + `${continuesAfter ? '<span class="tm-proto-span-continuation-marker tm-proto-span-continuation-marker--end" aria-hidden="true">&gt;</span>' : ''}`
                 + `${canResizeRange && isEventEnd ? '<span class="tm-proto-resize-handle tm-proto-resize-handle--calendar-edge tm-proto-resize-handle--end" data-tm-proto-resize="end" aria-hidden="true"></span>' : ''}</div>`;
         };
-        const protoEventMarkup = (eventApi, mode = 'chip', includeTime = false, extraClass = '', viewType = '') => {
+        const protoEventMarkup = (eventApi, mode = 'chip', includeTime = false, extraClass = '', viewType = '', settings = getSettings()) => {
             const activeViewType = String(viewType || getCalendarView(calendar)?.type || state._lastViewType || '').trim();
             const compactMonth = activeViewType === 'dayGridMonth' && isCompactDockLayout();
             return buildSharedPrototypeEventMarkup(
@@ -34689,7 +34779,7 @@
                 mode,
                 compactMonth ? false : includeTime,
                 extraClass,
-                getSettings(),
+                settings,
                 { viewType: activeViewType, compactMonth },
             );
         };
@@ -34938,6 +35028,7 @@
             // Month rows are seven columns wide; the week grid reuses the same
             // compaction with two columns per row.
             const columns = Math.max(1, Math.floor(Number(options.columns) || 7));
+            const ranges = new Map();
             const allSpansByDay = protoMonthSpanLayout(days, events, { limit: 0, columns }).hiddenByDay;
             // Both the compact month grid and virtual week rows use this
             // compactor. Merge before budgeting rows so +N counts real cards.
@@ -34960,7 +35051,7 @@
             };
             days.forEach((date, index) => {
                 const dayKey = protoDateKey(date);
-                const regularEvents = protoRangeEvents(events, date, protoAddDays(date, 1))
+                const regularEvents = protoRangeEvents(events, date, protoAddDays(date, 1), ranges)
                     .filter((eventApi) => !protoIsSpanEvent(eventApi))
                     .filter((eventApi) => {
                         const ext = eventApi?.extendedProps || {};
@@ -35021,7 +35112,7 @@
                 })()
                 : protoVisibleDays(view, 'dayGridMonth');
             const rows = Math.max(1, Math.ceil(days.length / 7));
-            const monthRowHeight = getPrototypeMonthRowHeight();
+            const monthRowHeight = getPrototypeMonthRowHeight(settings);
             const adaptiveRows = prototypeSurface.style.getPropertyValue('--tm-proto-adaptive-rows').trim() === '1';
             const monthRangeKey = getPrototypeMonthRangeKey(view);
             const configuredSpanLanes = Number.parseInt(prototypeSurface.style.getPropertyValue('--tm-proto-span-lanes'), 10);
@@ -35182,14 +35273,14 @@
                         const blockedDays = segment?.eventApi?.extendedProps?.__tmScheduledTaskDayKeys;
                         return !(Array.isArray(blockedDays) && blockedDays.includes(key));
                     })
-                    .map((segment) => protoSpanMarkup(segment.eventApi, date, segment, 'dayGridMonth'))
+                    .map((segment) => protoSpanMarkup(segment.eventApi, date, segment, 'dayGridMonth', settings))
                     .join('');
                 const reserveLanes = Number(spanLayout.reserves.get(index) || 0);
                 const spanReserveHeight = Math.max(22, reserveLanes * 25 - 3);
                 const spanReserve = reserveLanes > 0
                     ? `<span class="tm-proto-month-span-reserve" style="height:${spanReserveHeight}px !important" aria-hidden="true"></span>`
                     : '';
-                const regularStack = `<div class="tm-proto-month-regular-stack">${visibleEvents.map((eventApi) => protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, eventApi?.allDay === true ? 'tm-proto-month-event' : '', 'dayGridMonth')).join('')}${more ? `<button class="tm-proto-more" type="button" data-tm-proto-day="${key}">${__tmT("calendar.items2", { more: more })}</button>` : ''}</div>`;
+                const regularStack = `<div class="tm-proto-month-regular-stack">${visibleEvents.map((eventApi) => protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, eventApi?.allDay === true ? 'tm-proto-month-event' : '', 'dayGridMonth', settings)).join('')}${more ? `<button class="tm-proto-more" type="button" data-tm-proto-day="${key}">${__tmT("calendar.items2", { more: more })}</button>` : ''}</div>`;
                 return `<div class="tm-proto-month-cell ${today ? 'is-today' : ''} ${isOther ? 'is-other' : ''} ${boundaryClasses}" data-tm-proto-day="${key}" data-tm-proto-all-day="1"${monthStartAttr}>`
                     + monthBoundaryLabel
                     + `<div class="tm-proto-month-day-head">${protoDayNumberMarkup(date, holidayInfo)}${holiday ? protoMonthHolidayMarkup(holiday) : `<span class="tm-proto-date-meta">${esc(lunar)}</span>`}</div>`
@@ -35283,6 +35374,7 @@
                     eventApi?.allDay !== true,
                     eventApi?.allDay === true ? 'tm-proto-month-event' : '',
                     'dayGridWeek',
+                    settings,
                 )).join('');
                 const moreMarkup = more ? `<button class="tm-proto-more" type="button" data-tm-proto-day="${key}">${__tmT("calendar.items2", { more: more })}</button>` : '';
                 // The month cell reserves the cross-day band with a spacer so
@@ -35338,7 +35430,7 @@
                         ...segment,
                         columns: WEEK_GRID_COLUMNS,
                         repeatTitle: true,
-                    }, 'dayGridWeek');
+                    }, 'dayGridWeek', settings);
                     return markup.replace('style="', `style="grid-column:${segment.segmentStartIndex - rowStartIndex + 1} / ${segment.segmentEndIndex - rowStartIndex + 1};grid-row:${Number(segment.lane) + 1};`);
                 }).join('');
                 const completion = rowIndex === 3 ? `<div class="tm-proto-month-cell tm-proto-week-grid-cell tm-proto-week-completion-cell">${stats}</div>` : '';
@@ -35365,9 +35457,9 @@
             if (!title) return false;
             try {
                 if (titleEl instanceof HTMLElement) {
-                    titleEl.replaceChildren(document.createTextNode(title));
-                    titleEl.setAttribute('data-tm-calendar-title', title);
-                    titleEl.title = title;
+                    if (titleEl.textContent !== title) titleEl.replaceChildren(document.createTextNode(title));
+                    if (titleEl.getAttribute('data-tm-calendar-title') !== title) titleEl.setAttribute('data-tm-calendar-title', title);
+                    if (titleEl.title !== title) titleEl.title = title;
                 }
                 return true;
             } catch (e) { return false; }
@@ -35403,10 +35495,10 @@
             date.setDate(date.getDate() - distance);
             return date;
         };
-        const getPrototypeMonthRowHeight = () => Math.max(
+        const getPrototypeMonthRowHeight = (settings = getSettings()) => Math.max(
             PROTO_MONTH_ROW_MIN_HEIGHT,
             isMobileDevice
-                ? 33 + normalizeCalendarMonthMinVisibleEvents(getSettings()?.monthMinVisibleEvents) * 10
+                ? 33 + normalizeCalendarMonthMinVisibleEvents(settings?.monthMinVisibleEvents) * 10
                 : (isCompactDockLayout()
                     // Dock and narrow-tab month cells use 20px compact event
                     // chips. Two visible rows plus the header/gap budget fit
@@ -35415,13 +35507,12 @@
                     // to 130px and breaks the compact arrangement.
                     ? 82
                     : PROTO_MONTH_ROW_OVERHEAD
-                        + normalizeCalendarMonthMinVisibleEvents(getSettings()?.monthMinVisibleEvents)
+                        + normalizeCalendarMonthMinVisibleEvents(settings?.monthMinVisibleEvents)
                             * PROTO_MONTH_EVENT_PITCH)
         );
-        const getPrototypeMonthCanvasGeometry = () => {
-            const settings = getSettings();
+        const getPrototypeMonthCanvasGeometry = (settings = getSettings()) => {
             const firstDay = Number(settings?.firstDay) === 0 ? 0 : 1;
-            const rowHeight = getPrototypeMonthRowHeight();
+            const rowHeight = getPrototypeMonthRowHeight(settings);
             // 1970-01-01 was a Thursday; snap the epoch to its week start so
             // week indexes stay stable in both firstDay modes.
             const epochStart = getPrototypeMonthWeekStart(new Date(1970, 0, 1), firstDay);
@@ -35568,18 +35659,15 @@
             return true;
         };
         const getPrototypeMonthWeekDate = (geometry, weekIndex) => protoAddDays(geometry.epochStart, weekIndex * 7);
-        const getPrototypeMonthFixedCapacity = () => {
+        const getPrototypeMonthFixedCapacity = (geometry, settings) => {
             // Event cards, span lanes and the +N summary all share the same
             // rhythm: 22px card + 3px gap = 25px pitch. The configured row
             // count controls the fixed row height, with the same 30px head /
             // padding / border overhead used by the default four-row layout.
-            const rowHeight = getPrototypeMonthRowHeight();
-            const available = rowHeight - 24 - 2 - 6 - 1;
+            const available = geometry.rowHeight - 24 - 2 - 6 - 1;
             const pitch = PROTO_MONTH_EVENT_PITCH;
             const geometryCapacity = Math.max(1, Math.floor((available + 3) / pitch));
-            const configured = normalizeCalendarMonthMinVisibleEvents(
-                getSettings()?.monthMinVisibleEvents
-            );
+            const configured = normalizeCalendarMonthMinVisibleEvents(settings?.monthMinVisibleEvents);
             return Math.max(1, Math.min(geometryCapacity, configured));
         };
         const monthIndexKey = (value) => {
@@ -35660,11 +35748,10 @@
             schedulePrototypeMonthScrollSync(scroller);
             return true;
         };
-        const applyPrototypeMonthCanvasGeometry = (scroller) => {
+        const applyPrototypeMonthCanvasGeometry = (scroller, geometry, settings) => {
             if (!(scroller instanceof HTMLElement)) return false;
             const canvas = scroller.querySelector('.tm-proto-month-canvas');
             if (!(canvas instanceof HTMLElement)) return false;
-            const geometry = getPrototypeMonthCanvasGeometry();
             const previousGeometryKey = String(prototypeMonthVirtualGeometryKey || '').trim();
             const geometryChanged = canvas !== prototypeMonthVirtualCanvas || geometry.geometryKey !== previousGeometryKey;
             if (!geometryChanged) return false;
@@ -35674,11 +35761,12 @@
             })();
             prototypeMonthVirtualRows.forEach((row) => { try { row.remove(); } catch (e) {} });
             prototypeMonthVirtualRows = new Map();
+            if (prototypeMonthFrame?.scroller !== scroller) cancelPrototypeMonthFrame();
             prototypeMonthVirtualCanvas = canvas;
             prototypeMonthVirtualGeometryKey = geometry.geometryKey;
             canvas.style.height = `${geometry.totalWeeks * geometry.rowHeight}px`;
             canvas.style.setProperty('--tm-proto-month-min-row-height', `${geometry.rowHeight}px`);
-            const capacity = getPrototypeMonthFixedCapacity();
+            const capacity = getPrototypeMonthFixedCapacity(geometry, settings);
             prototypeSurface.style.setProperty('--tm-proto-visible-events', String(capacity));
             prototypeSurface.style.setProperty('--tm-proto-span-lanes', String(capacity));
             prototypeMonthDataRequestKey = '';
@@ -35742,23 +35830,70 @@
             try { state.__tmMonthScrollRowHeight = Number(geometry.rowHeight); } catch (e) {}
             return true;
         };
-        const buildPrototypeMonthWeekRowMarkup = (geometry, weekIndex) => {
+        const setPrototypeMonthVirtualEvents = (events, options = {}) => {
+            const nextEvents = Array.isArray(events) ? events : [];
+            prototypeMonthVirtualEvents = nextEvents;
+            // EventApi objects can mutate in place, so validating every event
+            // to preserve an old index costs another full pass. Measurements
+            // showed that this check almost never reused the index. Invalidate
+            // cheaply and rebuild once when a row next needs the buckets.
+            prototypeMonthVirtualWeekEventIndex = null;
+            prototypeMonthVirtualWeekEventIndexSource = null;
+            prototypeMonthVirtualWeekEventIndexGeometryKey = '';
+
+            if (options?.preserveRowRevision !== true) prototypeMonthVirtualRenderRevision += 1;
+        };
+        const getPrototypeMonthVirtualWeekEvents = (geometry, weekIndex) => {
+            const events = Array.isArray(prototypeMonthVirtualEvents) ? prototypeMonthVirtualEvents : [];
+            const geometryKey = String(geometry?.geometryKey || '').trim();
+            if (!(prototypeMonthVirtualWeekEventIndex instanceof Map)
+                || prototypeMonthVirtualWeekEventIndexSource !== events
+                || prototypeMonthVirtualWeekEventIndexGeometryKey !== geometryKey) {                const index = new Map();
+                const totalWeeks = Math.max(0, Math.floor(Number(geometry?.totalWeeks) || 0));
+                if (totalWeeks > 0 && geometry?.epochStart instanceof Date) {
+                    events.forEach((eventApi) => {
+                        const bounds = protoRangeEventBounds(eventApi);
+                        if (!bounds) return;
+                        const first = getPrototypeMonthWeekIndex(geometry, bounds.start);
+                        const last = getPrototypeMonthWeekIndex(
+                            geometry,
+                            new Date(bounds.end.getTime() - 1),
+                        );
+                        if (!Number.isFinite(first) || !Number.isFinite(last)
+                            || last < 0 || first >= totalWeeks) return;
+                        const firstIndex = Math.max(0, first);
+                        const lastIndex = Math.min(totalWeeks - 1, last);
+                        for (let indexValue = firstIndex; indexValue <= lastIndex; indexValue += 1) {
+                            const weekEvents = index.get(indexValue) || [];
+                            weekEvents.push(eventApi);
+                            index.set(indexValue, weekEvents);
+                        }
+                    });
+                }
+                prototypeMonthVirtualWeekEventIndex = index;
+                prototypeMonthVirtualWeekEventIndexSource = events;
+                prototypeMonthVirtualWeekEventIndexGeometryKey = geometryKey;
+
+
+            }
+            return prototypeMonthVirtualWeekEventIndex.get(Number(weekIndex)) || [];
+        };
+        const buildPrototypeMonthWeekRowMarkup = (geometry, weekIndex, settings = getSettings()) => {
             const weekStart = getPrototypeMonthWeekDate(geometry, weekIndex);
-            if (!(weekStart instanceof Date)) return '';
-            const weekDays = Array.from({ length: 7 }, (_, index) => protoAddDays(weekStart, index));
+            if (!(weekStart instanceof Date)) return '';            const weekDays = Array.from({ length: 7 }, (_, index) => protoAddDays(weekStart, index));
             const weekEnd = protoAddDays(weekStart, 7);
             const events = Array.isArray(prototypeMonthVirtualEvents) ? prototypeMonthVirtualEvents : [];
-            const weekEvents = protoRangeEvents(events, weekStart, weekEnd);
-            const capacity = getPrototypeMonthFixedCapacity();
+            const weekEvents = typeof getPrototypeMonthVirtualWeekEvents === 'function'
+                ? getPrototypeMonthVirtualWeekEvents(geometry, weekIndex)
+                : protoRangeEvents(events, weekStart, weekEnd);
+            const capacity = getPrototypeMonthFixedCapacity(geometry, settings);
             const compacted = protoBuildMonthCompactedLayout(weekDays, weekEvents, {
                 capacityByDay: new Map(),
                 defaultCapacity: capacity,
                 hiddenRows: new Set(),
                 spanLimit: capacity,
             });
-            const spanLayout = compacted.spanLayout;
-            const settings = getSettings();
-            const todayKey = protoDateKey(new Date());
+            const spanLayout = compacted.spanLayout;            const todayKey = protoDateKey(new Date());
             const turnColumn = weekDays.findIndex((date) => date.getDate() === 1);
             const monthBoundaryDate = turnColumn >= 0 ? weekDays[turnColumn] : null;
             const monthBoundaryLabel = monthBoundaryDate
@@ -35788,26 +35923,51 @@
                 ].filter(Boolean).join(' ');
                 // A weekly segment is one continuous bar. Render it only in
                 // its first cell so its width can span all covered days and
-                // the title is not clipped into one-day fragments.
-                const spanMarkup = daySpanSegments
+                // the title is not clipped into one-day fragments.                const spanMarkup = daySpanSegments
                     .filter((segment) => {
                         if (Number(segment?.renderIndex) !== Number(segment?.segmentStartIndex)) return false;
                         const blockedDays = segment?.eventApi?.extendedProps?.__tmScheduledTaskDayKeys;
                         return !(Array.isArray(blockedDays) && blockedDays.includes(key));
                     })
-                    .map((segment) => protoSpanMarkup(segment.eventApi, date, segment, 'dayGridMonth'))
+                    .map((segment) => protoSpanMarkup(segment.eventApi, date, segment, 'dayGridMonth', settings))
                     .join('');
+
                 const reserveLanes = Number(spanLayout.reserves.get(column) || 0);
                 const spanReserveHeight = Math.max(22, reserveLanes * 25 - 3);
                 const spanReserve = reserveLanes > 0
                     ? `<span class="tm-proto-month-span-reserve" style="height:${spanReserveHeight}px !important" aria-hidden="true"></span>`
-                    : '';
-                const regularStack = `<div class="tm-proto-month-regular-stack">${visibleEvents.map((eventApi) => protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, eventApi?.allDay === true ? 'tm-proto-month-event' : '', 'dayGridMonth')).join('')}${more ? `<button class="tm-proto-more" type="button" data-tm-proto-day="${key}">${__tmT("calendar.items2", { more: more })}</button>` : ''}</div>`;
+                    : '';                const regularStack = `<div class="tm-proto-month-regular-stack">${visibleEvents.map((eventApi) => protoEventMarkup(eventApi, 'chip', eventApi?.allDay !== true, eventApi?.allDay === true ? 'tm-proto-month-event' : '', 'dayGridMonth', settings)).join('')}${more ? `<button class="tm-proto-more" type="button" data-tm-proto-day="${key}">${__tmT("calendar.items2", { more: more })}</button>` : ''}</div>`;                const dayHeadMarkup = `${protoDayNumberMarkup(date, holidayInfo)}${holiday ? protoMonthHolidayMarkup(holiday) : `<span class="tm-proto-date-meta">${esc(lunar)}</span>`}`;
+
                 return `<div class="tm-proto-month-cell ${today ? 'is-today' : ''} ${boundaryClasses}" data-tm-proto-day="${key}" data-tm-proto-all-day="1"${monthStartAttr}>`
-                    + `<div class="tm-proto-month-day-head">${protoDayNumberMarkup(date, holidayInfo)}${holiday ? protoMonthHolidayMarkup(holiday) : `<span class="tm-proto-date-meta">${esc(lunar)}</span>`}</div>`
+                    + `<div class="tm-proto-month-day-head">${dayHeadMarkup}</div>`
                     + `<div class="tm-proto-month-events">${spanMarkup}${spanReserve}${regularStack}</div></div>`;
             });
-            return `<div class="tm-proto-month-week-row" data-tm-proto-week-index="${weekIndex}" style="top:${weekIndex * geometry.rowHeight}px">${cells.join('')}${monthBoundaryLabel}</div>`;
+            const markup = `<div class="tm-proto-month-week-row" data-tm-proto-week-index="${weekIndex}" style="top:${weekIndex * geometry.rowHeight}px">${cells.join('')}${monthBoundaryLabel}</div>`;
+
+
+            return markup;
+        };
+        const getPrototypeMonthVirtualRowRenderContextKey = (geometry, settings) => [
+            String(geometry?.geometryKey || ''),
+            buildPrototypeRenderSettingsKey(settings),
+            String(getPrototypeMonthFixedCapacity(geometry, settings)),
+            protoDateKey(new Date()),
+            String(state.cnHolidaySignature || ''),
+            prototypeSurface?.style?.getPropertyValue?.('--tm-proto-visible-events')?.trim?.() || '',
+            prototypeSurface?.style?.getPropertyValue?.('--tm-proto-span-lanes')?.trim?.() || '',
+        ].join('||');
+        const getPrototypeMonthVirtualRowRenderKey = (geometry, weekIndex, contextKey, settings) => [
+            contextKey,
+            getPrototypeMonthVirtualWeekEvents(geometry, weekIndex)
+                .map((eventApi) => JSON.stringify(snapshotPrototypeEvent(eventApi, settings, 'dayGridMonth')))
+                .join('|'),
+        ].join('||');
+        const markPrototypeMonthVirtualRowRenderKey = (row, renderKey) => {
+            if (!(row instanceof HTMLElement)) return;
+            try {
+                row.setAttribute('data-tm-proto-month-row-render-key', renderKey);
+                prototypeMonthVirtualRowRevisions.set(row, prototypeMonthVirtualRenderRevision);
+            } catch (e) {}
         };
         // One bounded background retry so an uncovered viewport always
         // converges: the rate limiter can drop the final coverage request of
@@ -35832,6 +35992,7 @@
             }, Math.max(120, Number(delayMs) || 400));
         };
         const requestPrototypeMonthDataCoverage = (scroller, needStart, needEndExclusive, options = {}) => {
+
             const view = getCalendarView(calendar) || {};
             // Judge coverage by the committed store range; fall back to the
             // view range only before the first datesSet of this session.
@@ -35848,16 +36009,31 @@
             const cueMonthKey = monthKeyLabel(cueDate);
             const engineMonthKey = monthKeyLabel(engineDate);
             const needsEngineDateMove = !!engineDate && cueMonthKey !== engineMonthKey;
+            if (covered && needsEngineDateMove && options?.deferEngineDate === true) {
+
+                return false;
+            }
             if (covered && !needsEngineDateMove) {
+
                 prototypeMonthDataRequestKey = '';
                 prototypeMonthDataRetryCount = 0;
                 return false;
+            }
+            if (covered && needsEngineDateMove) {
+                prototypeMonthDataRequestAt = Date.now();
+                prototypeMonthDataRequestKey = '';
+                prototypeMonthDataRetryCount = 0;
+                prototypeMonthAutoSyncedMonthKey = cueMonthKey;
+
+                const shifted = callCalendarAdapter(calendar, 'gotoDate', cueDate);
+                return shifted === true;
             }
             if (prototypeMonthDataRequestKey) {
                 const [reqStartKey, reqEndKey] = String(prototypeMonthDataRequestKey).split('|');
                 const reqStart = protoSafeDate(reqStartKey);
                 const reqEnd = protoSafeDate(reqEndKey);
                 if (reqStart && reqEnd && reqStart <= needStart && reqEnd >= needEndExclusive) {
+
                     // A superset request is pending or committed. If its load
                     // went stale it never reaches datesSet, so keep one retry
                     // armed; a successful load clears the key and resets it.
@@ -35868,6 +36044,7 @@
             // A covered cue move is free once the engine skips same-range
             // refetches, so only real expansions honour the rate limiter.
             if (!covered && !options?.force && Date.now() - prototypeMonthDataRequestAt < 350) {
+
                 // Blocked, and the user may have stopped scrolling here. Arm
                 // a retry for the remaining limiter window so the final
                 // position still converges to a covered range.
@@ -35891,6 +36068,8 @@
             const futureMonths = Math.max(1, Math.min(60, maxEndIndex - cueIndex + 1));
             prototypeMonthDataRequestAt = Date.now();
             prototypeMonthDataRequestKey = `${formatDateKey(needStart)}|${formatDateKey(needEndExclusive)}`;
+
+
             callCalendarAdapter(calendar, 'setOption', 'monthScrollPast', pastMonths);
             callCalendarAdapter(calendar, 'setOption', 'monthScrollFuture', futureMonths);
             prototypeMonthAutoSyncedMonthKey = cueMonthKey;
@@ -35902,20 +36081,67 @@
             armPrototypeMonthDataRetry(1200);
             return shifted === true;
         };
+        const shouldDeferPrototypeMonthEngineDateMove = (reason) => {
+            const normalizedReason = String(reason || '').trim();
+            if (normalizedReason === 'scroll-sync') return true;
+            if (normalizedReason !== 'render-in-place'
+                && normalizedReason !== 'render-key-hit'
+                && normalizedReason !== 'partial-refresh-month') return false;
+            const now = Date.now();
+            const recentCueChange = now - Number(prototypeMonthCueChangedAt || 0) < 1500;
+            const recentUserScroll = now - Number(prototypeMonthLastUserScrollAt || 0) < 1500;
+            const recentUserInput = now - Number(prototypeMonthLastUserInputAt || 0) < 1500;
+            return prototypeMonthEngineSyncTimer > 0 || recentCueChange || recentUserScroll || recentUserInput;
+        };
+        // Share one viewport read when a scroll arrives while the previous
+        // frame's buffered row work is pending. Only scrolls update the cue
+        // and request data. Rebuilds retain their one-row background budget.
+        const schedulePrototypeMonthFrame = (scroller, scroll) => {
+            if (!(scroller instanceof HTMLElement) || !scroller.isConnected) return;
+            if (prototypeMonthFrame && prototypeMonthFrame.scroller !== scroller) cancelPrototypeMonthFrame();
+            const frame = prototypeMonthFrame || { scroller, scroll: false, rebuild: false };
+            if (scroll) {
+
+                frame.scroll = true;
+            } else {
+                frame.rebuild = true;
+            }
+            if (prototypeMonthFrame) return;
+            prototypeMonthFrame = frame;
+            const run = () => {
+                if (prototypeMonthFrame !== frame) return;
+                prototypeMonthFrame = null;
+                if (!scroller.isConnected || getCalendarView(calendar)?.type !== 'dayGridMonth') return;
+                if (!frame.scroll) {
+                    syncPrototypeMonthVirtualWindow(scroller, { reason: 'row-rebuild', skipCoverage: true });
+                    return;
+                }
+
+                syncPrototypeMonthScrollAnchor(scroller, frame.rebuild);
+
+            };
+            try { frame.id = requestAnimationFrame(run); } catch (e) { run(); }
+        };
+        const schedulePrototypeMonthScrollSync = (scroller) => schedulePrototypeMonthFrame(scroller, true);
         const syncPrototypeMonthVirtualWindow = (scroller, options = {}) => {
             if (isMobileDevice || !(scroller instanceof HTMLElement)) return false;
-            applyPrototypeMonthCanvasGeometry(scroller);
+            // Use one settings snapshot for geometry, row keys and markup.
+            // The next sync picks up live changes without a cache to invalidate.
+            const rowRenderSettings = options.settings || getSettings();
+            const geometry = getPrototypeMonthCanvasGeometry(rowRenderSettings);
+            applyPrototypeMonthCanvasGeometry(scroller, geometry, rowRenderSettings);
             restorePrototypeMonthPendingScroll(scroller);
+
             let pendingRestore = prototypeMonthPendingScrollRestore;
             const canvas = prototypeMonthVirtualCanvas;
             if (!(canvas instanceof HTMLElement) || !canvas.isConnected) return false;
-            const geometry = getPrototypeMonthCanvasGeometry();
             const rowHeight = geometry.rowHeight;
             const headHeight = Number(scroller.querySelector('.tm-proto-month-scroll-head')?.getBoundingClientRect?.().height || 0) || 31;
             // Until the host exposes a scroll range, use the pending target
             // for virtualization calculations so coverage stays near the
             // saved month instead of briefly requesting the 1970 rows.
-            const actualScrollTop = Math.max(0, Number(scroller.scrollTop || 0));
+            let actualScrollTop = Math.max(0, Number(scroller.scrollTop || 0));
+
             // A narrow-tab layout switch can preserve the real month anchor
             // while the browser resets the reused scroller to zero. In that
             // state the first virtual row is the 1970 epoch, even though the
@@ -35938,9 +36164,8 @@
                     const anchorWeekIndex = getPrototypeMonthWeekIndex(geometry, anchorMonth);
                     const anchorTargetTop = anchorWeekIndex >= 0 ? anchorWeekIndex * rowHeight : 0;
                     if (anchorTargetTop > 1) {
-                        const maxTop = Math.max(0, Number(scroller.scrollHeight || 0) - Number(scroller.clientHeight || 0));
                         setPrototypeMonthPendingScrollRestore(anchorMonth, anchorTargetTop);
-                        restorePrototypeMonthPendingScroll(scroller);
+                        if (restorePrototypeMonthPendingScroll(scroller)) actualScrollTop = Number(scroller.scrollTop || 0);
                         pendingRestore = prototypeMonthPendingScrollRestore;
                     }
                 }
@@ -35955,61 +36180,147 @@
             // Row content tops sit one head-height into the scroll content.
             const bufferBefore = options?.buffer === 0 ? 0 : 4;
             const bufferAfter = options?.buffer === 0 ? 0 : 8;
+            const firstViewportRow = Math.max(0, Math.floor((scrollTop - headHeight) / rowHeight));
+            const lastViewportRow = Math.min(geometry.totalWeeks - 1, Math.ceil((scrollTop + clientHeight - headHeight) / rowHeight));
             const firstVisible = Math.max(0, Math.floor((scrollTop - headHeight) / rowHeight) - bufferBefore);
-            const lastVisible = Math.min(geometry.totalWeeks - 1, Math.ceil((scrollTop + clientHeight - headHeight) / rowHeight) + bufferAfter);
-            const firstVisibleDate = getPrototypeMonthWeekDate(geometry, firstVisible);
-            const lastVisibleDate = getPrototypeMonthWeekDate(geometry, lastVisible);
-            const events = Array.isArray(prototypeMonthVirtualEvents) ? prototypeMonthVirtualEvents : [];
-            for (let weekIndex = firstVisible; weekIndex <= lastVisible; weekIndex += 1) {
+            const lastVisible = Math.min(geometry.totalWeeks - 1, Math.ceil((scrollTop + clientHeight - headHeight) / rowHeight) + bufferAfter);            const rowRenderContextKey = getPrototypeMonthVirtualRowRenderContextKey(geometry, rowRenderSettings);
+            if (rowRenderContextKey !== prototypeMonthVirtualRenderContextKey) {
+                prototypeMonthVirtualRenderContextKey = rowRenderContextKey;
+                prototypeMonthVirtualRenderRevision += 1;
+            }
+
+            const backgroundOnly = String(options?.reason || '').trim() === 'row-rebuild';
+            const canRebuild = backgroundOnly || options.rebuild === true;
+            const rowBuildStartedAt = canRebuild ? (globalThis.performance?.now?.() ?? Date.now()) : 0;
+            let validatedRowCount = 0;
+            let deferredRowCount = 0;
+            let reusedRows = 0;
+            let rebuiltRows = 0;
+            let createdRows = 0;
+            const changedRowRoots = [];
+            const canBuildBackgroundRow = () => canRebuild && !changedRowRoots.length
+                && (!validatedRowCount || (globalThis.performance?.now?.() ?? Date.now()) - rowBuildStartedAt < 6);            for (let weekIndex = firstVisible; weekIndex <= lastVisible; weekIndex += 1) {
                 const existing = prototypeMonthVirtualRows.get(weekIndex);
-                if (existing instanceof HTMLElement) {
-                    if (options?.force !== true) continue;
-                    const holder = document.createElement('div');
-                    holder.innerHTML = buildPrototypeMonthWeekRowMarkup(geometry, weekIndex);
-                    const nextRow = holder.firstElementChild;
-                    if (nextRow instanceof HTMLElement) {
-                        nextRow.style.top = `${weekIndex * rowHeight}px`;
-                        existing.replaceWith(nextRow);
-                        prototypeMonthVirtualRows.set(weekIndex, nextRow);
-                    } else {
-                        existing.remove();
-                        prototypeMonthVirtualRows.delete(weekIndex);
-                    }
+                const hasRow = existing instanceof HTMLElement;
+                if (hasRow && prototypeMonthVirtualRowRevisions.get(existing) === prototypeMonthVirtualRenderRevision) {
+                    reusedRows += 1;
                     continue;
                 }
-                const holder = document.createElement('div');
-                holder.innerHTML = buildPrototypeMonthWeekRowMarkup(geometry, weekIndex);
-                const row = holder.firstElementChild;
-                if (row instanceof HTMLElement) {
-                    canvas.appendChild(row);
-                    prototypeMonthVirtualRows.set(weekIndex, row);
+                const inViewport = weekIndex >= firstViewportRow && weekIndex <= lastViewportRow;
+                // Keep offscreen rows stale until they enter the viewport.
+                // Only missing visible weeks bypass the budget on a fast jump.
+                if (hasRow && !inViewport) continue;
+                const fillVisibleGap = !backgroundOnly && !hasRow && inViewport;
+                if (!fillVisibleGap && !canBuildBackgroundRow()) {
+                    deferredRowCount += 1;
+                    continue;
                 }
-            }
-            const removeBefore = firstVisible - 2;
-            const removeAfter = lastVisible + 2;
+                validatedRowCount += 1;                const rowRenderKey = getPrototypeMonthVirtualRowRenderKey(geometry, weekIndex, rowRenderContextKey, rowRenderSettings);
+
+                if (hasRow && existing.getAttribute('data-tm-proto-month-row-render-key') === rowRenderKey) {
+                    prototypeMonthVirtualRowRevisions.set(existing, prototypeMonthVirtualRenderRevision);
+                    reusedRows += 1;
+                    continue;
+                }                const holder = document.createElement('div');
+                holder.innerHTML = buildPrototypeMonthWeekRowMarkup(geometry, weekIndex, rowRenderSettings);
+                const row = holder.firstElementChild;
+
+                if (!(row instanceof HTMLElement)) {
+                    existing?.remove();
+                    prototypeMonthVirtualRows.delete(weekIndex);
+                    continue;
+                }                markPrototypeMonthVirtualRowRenderKey(row, rowRenderKey);
+                if (hasRow) {
+                    existing.replaceWith(row);
+                    rebuiltRows += 1;
+                } else {
+                    canvas.appendChild(row);
+                    createdRows += 1;
+                }
+                prototypeMonthVirtualRows.set(weekIndex, row);
+                changedRowRoots.push(row);
+
+            }            const removeBefore = firstVisible - 2;
+            const removeAfter = lastVisible + 2;            let removedRows = 0;
             Array.from(prototypeMonthVirtualRows.keys()).forEach((weekIndex) => {
                 if (weekIndex >= removeBefore && weekIndex <= removeAfter) return;
                 const row = prototypeMonthVirtualRows.get(weekIndex);
                 prototypeMonthVirtualRows.delete(weekIndex);
+                removedRows += 1;
                 try { row?.remove?.(); } catch (e) {}
             });
+
+            if (reusedRows || rebuiltRows || createdRows || removedRows) {
+
+
+
+
+
+            }
+            if (deferredRowCount > 0) {
+
+                schedulePrototypeMonthFrame(scroller, false);
+            }
+            if (rebuiltRows || createdRows) {
+                const singleBackgroundRowRebuild = canRebuild && changedRowRoots.length === 1;
+                applyPrototypeSelectedEventState(singleBackgroundRowRebuild ? changedRowRoots[0] : prototypeSurface);
+                if (prototypeEventDrag) {
+                    syncPrototypeDragElement(prototypeEventDrag);
+                    syncPrototypeDayPanelDragGeometry(prototypeEventDrag);
+                }
+            }
             const needStart = getPrototypeMonthWeekDate(geometry, firstVisible);
             const needEndExclusive = protoAddDays(getPrototypeMonthWeekDate(geometry, lastVisible), 7);
-            if (needStart instanceof Date && needEndExclusive instanceof Date) {
+            if (options?.skipCoverage !== true && needStart instanceof Date && needEndExclusive instanceof Date) {
                 prototypeMonthLastNeedStart = new Date(needStart.getTime());
                 prototypeMonthLastNeedEnd = new Date(needEndExclusive.getTime());
-                requestPrototypeMonthDataCoverage(scroller, needStart, needEndExclusive, { reason: options?.reason || 'window-sync' });
+                requestPrototypeMonthDataCoverage(scroller, needStart, needEndExclusive, {
+                    reason: options?.reason || 'window-sync',
+                    deferEngineDate: shouldDeferPrototypeMonthEngineDateMove(options?.reason),
+                });
             }
-            return true;
+
+            // Rows are absolutely positioned. Reading scrollTop again after
+            // mounting or pruning them would force layout in the same frame.
+            return { geometry, scrollTop };
         };
-        const syncPrototypeMonthScrollAnchor = (scroller) => {
+        const getPrototypeMonthScrollCueDate = (scroller, geometry, scrollTop) => {
+            // Week rows use a fixed virtual coordinate system. Derive the
+            // second visible week directly from scrollTop so ordinary scroll
+            // frames do not query every mounted row or force layout.
+            const rowHeight = Number(geometry?.rowHeight);
+            const totalWeeks = Number(geometry?.totalWeeks);
+            if (prototypeMonthVirtualCanvas instanceof HTMLElement
+                && prototypeMonthVirtualCanvas.isConnected
+                && prototypeMonthVirtualCanvas.parentElement === scroller
+                && prototypeMonthVirtualGeometryKey === geometry?.geometryKey
+                && Number.isFinite(scrollTop)
+                && Number.isFinite(rowHeight) && rowHeight > 0
+                && Number.isFinite(totalWeeks) && totalWeeks > 0) {
+                const cueOffset = Math.max(8, rowHeight) * 1.1;
+                const cueWeekIndex = Math.min(
+                    totalWeeks - 1,
+                    Math.max(0, Math.floor((scrollTop + cueOffset) / rowHeight)),
+                );
+                // The middle day belongs to the majority month of a
+                // seven-day week, including weeks across year boundaries.
+                const cueDay = protoAddDays(getPrototypeMonthWeekDate(geometry, cueWeekIndex), 3);
+                if (cueDay instanceof Date && !Number.isNaN(cueDay.getTime())) {
+                    return new Date(cueDay.getFullYear(), cueDay.getMonth(), 1);
+                }
+            }
+            return null;
+        };
+        const syncPrototypeMonthScrollAnchor = (scroller, rebuild) => {
             if (!(scroller instanceof HTMLElement) || isMobileDevice) return false;
+
             // Mount/refresh rows for the current viewport first so cue
             // detection always sees the weeks the user is looking at.
-            syncPrototypeMonthVirtualWindow(scroller, { reason: 'scroll-sync' });
+            const viewport = syncPrototypeMonthVirtualWindow(scroller, { reason: 'scroll-sync', rebuild });
             // Do not let a transient zero scrollTop overwrite the persisted
             // month while a newly mounted canvas is waiting for layout.
             if (prototypeMonthPendingScrollRestore) return false;
+            const scrollTop = viewport?.scrollTop ?? Math.max(0, Number(scroller.scrollTop || 0));
             // A toolbar jump can issue a programmatic scroll before the
             // browser has committed the new scrollTop. Do not sample that
             // old coordinate and immediately drive the engine back to the
@@ -36020,78 +36331,75 @@
                 && typeof prototypeMonthProgrammaticScrollTop !== 'undefined'
                 && Number.isFinite(expectedProgrammaticTop)
                 && Date.now() < Number(prototypeMonthProgrammaticScrollUntil || 0)
-                && Math.abs(Number(scroller.scrollTop || 0) - expectedProgrammaticTop) > 2;
+                && Math.abs(scrollTop - expectedProgrammaticTop) > 2;
             if (programmaticScrollPending) return false;
-            const monthStarts = Array.from(scroller.querySelectorAll('[data-tm-proto-month-start]'))
-                .filter((cell) => cell instanceof HTMLElement);
-            const sections = Array.from(scroller.querySelectorAll('[data-tm-proto-month]'))
-                .filter((section) => section instanceof HTMLElement);
-            if (!monthStarts.length && !sections.length) {
-                return false;
-            }
-            const scrollerRect = scroller.getBoundingClientRect();
-            const headHeight = Number(scroller.querySelector('.tm-proto-month-scroll-head')?.getBoundingClientRect?.().height || 0);
-            // Use the second visible week as the month cue. The first row can
-            // contain trailing days from the previous month, so reading its
-            // month-start marker makes the toolbar title lag one month behind
-            // what the user is actually looking at.
-            const sampleCellHeight = Number(scroller.querySelector('.tm-proto-month-cell')?.getBoundingClientRect?.().height || 0);
-            const threshold = scrollerRect.top + headHeight + Math.max(8, sampleCellHeight) + 8;
-            let date = null;
-            const weekRows = Array.from(scroller.querySelectorAll('.tm-proto-month-week-row'))
-                .filter((row) => row instanceof HTMLElement);
-            // Match TickTick's cue: use the second visible week, not the last
-            // month-start marker above the viewport. A cross-month first row
-            // can otherwise keep the title and next-window anchor one month
-            // behind the content being browsed.
-            const cueTop = scrollerRect.top + headHeight + Math.max(8, sampleCellHeight) * 1.1;
-            const cueRow = weekRows.find((row) => {
-                const rect = row.getBoundingClientRect?.();
-                return rect && rect.top <= cueTop && rect.bottom > cueTop;
-            }) || weekRows.find((row) => {
-                const rect = row.getBoundingClientRect?.();
-                return rect && rect.bottom > cueTop;
-            });
-            if (cueRow instanceof HTMLElement) {
-                const monthCounts = new Map();
-                Array.from(cueRow.querySelectorAll('.tm-proto-month-cell[data-tm-proto-day]')).forEach((cell) => {
-                    const value = protoSafeDate(cell.getAttribute('data-tm-proto-day'));
-                    if (!(value instanceof Date)) return;
-                    const key = `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}`;
-                    monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
+            let date = getPrototypeMonthScrollCueDate(scroller, viewport?.geometry, scrollTop);
+            // Keep the DOM path for transient or legacy layouts where the
+            // virtual geometry is unavailable. It is rarely reached on the
+            // desktop month strip and preserves the existing cue behavior.
+            if (!date) {
+                const monthStarts = Array.from(scroller.querySelectorAll('[data-tm-proto-month-start]'))
+                    .filter((cell) => cell instanceof HTMLElement);
+                const sections = Array.from(scroller.querySelectorAll('[data-tm-proto-month]'))
+                    .filter((section) => section instanceof HTMLElement);
+                if (!monthStarts.length && !sections.length) return false;
+                const scrollerRect = scroller.getBoundingClientRect();
+                const headHeight = Number(scroller.querySelector('.tm-proto-month-scroll-head')?.getBoundingClientRect?.().height || 0);
+                const sampleCellHeight = Number(scroller.querySelector('.tm-proto-month-cell')?.getBoundingClientRect?.().height || 0);
+                const threshold = scrollerRect.top + headHeight + Math.max(8, sampleCellHeight) + 8;
+                const weekRows = Array.from(scroller.querySelectorAll('.tm-proto-month-week-row'))
+                    .filter((row) => row instanceof HTMLElement);
+                // Match TickTick's cue: use the second visible week, not the
+                // last month-start marker above the viewport. A cross-month
+                // first row can otherwise keep the title and next-window
+                // anchor one month behind the content being browsed.
+                const cueTop = scrollerRect.top + headHeight + Math.max(8, sampleCellHeight) * 1.1;
+                const cueRow = weekRows.find((row) => {
+                    const rect = row.getBoundingClientRect?.();
+                    return rect && rect.top <= cueTop && rect.bottom > cueTop;
+                }) || weekRows.find((row) => {
+                    const rect = row.getBoundingClientRect?.();
+                    return rect && rect.bottom > cueTop;
                 });
-                const cueMonthKey = Array.from(monthCounts.entries())
-                    .sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-                date = monthKeyToDate(cueMonthKey);
-            }
-            if (!date && monthStarts.length) {
-                let active = null;
-                monthStarts.forEach((cell) => {
-                    const rect = cell.getBoundingClientRect();
-                    if (rect.top <= threshold) active = cell;
-                });
-                date = monthKeyToDate(active?.getAttribute('data-tm-proto-month-start'));
-                if (!date) {
-                    const firstCellKey = String(scroller.querySelector('.tm-proto-month-cell[data-tm-proto-day]')?.getAttribute('data-tm-proto-day') || '').trim();
-                    date = monthKeyToDate(firstCellKey.slice(0, 7));
+                if (cueRow instanceof HTMLElement) {
+                    const monthCounts = new Map();
+                    Array.from(cueRow.querySelectorAll('.tm-proto-month-cell[data-tm-proto-day]')).forEach((cell) => {
+                        const value = protoSafeDate(cell.getAttribute('data-tm-proto-day'));
+                        if (!(value instanceof Date)) return;
+                        const key = `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}`;
+                        monthCounts.set(key, (monthCounts.get(key) || 0) + 1);
+                    });
+                    const cueMonthKey = Array.from(monthCounts.entries())
+                        .sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+                    date = monthKeyToDate(cueMonthKey);
+                }
+                if (!date && monthStarts.length) {
+                    let active = null;
+                    monthStarts.forEach((cell) => {
+                        const rect = cell.getBoundingClientRect();
+                        if (rect.top <= threshold) active = cell;
+                    });
+                    date = monthKeyToDate(active?.getAttribute('data-tm-proto-month-start'));
+                    if (!date) {
+                        const firstCellKey = String(scroller.querySelector('.tm-proto-month-cell[data-tm-proto-day]')?.getAttribute('data-tm-proto-day') || '').trim();
+                        date = monthKeyToDate(firstCellKey.slice(0, 7));
+                    }
+                }
+                if (!date && sections.length) {
+                    let active = sections[0];
+                    sections.forEach((section) => {
+                        const rect = section.getBoundingClientRect();
+                        if (rect.top <= threshold) active = section;
+                    });
+                    date = monthKeyToDate(active.getAttribute('data-tm-proto-month'));
                 }
             }
-            if (!date && sections.length) {
-                let active = sections[0];
-                sections.forEach((section) => {
-                    const rect = section.getBoundingClientRect();
-                    if (rect.top <= threshold) active = section;
-                });
-                date = monthKeyToDate(active.getAttribute('data-tm-proto-month'));
-            }
-            if (!date) {
-                return false;
-            }
+            if (!date) return false;
             const engineAnchor = protoDayStart(getCalendarDate(calendar));
             const transientEpochCue = date.getFullYear() === 1970
                 && engineAnchor instanceof Date
                 && engineAnchor.getFullYear() !== 1970
-                && Number(scroller.scrollTop || 0) <= 1
+                && scrollTop <= 1
                 && Number(prototypeMonthLastUserInputAt || 0) <= 0;
             if (transientEpochCue) {
                 // A fresh canvas starts at its epoch until the saved month
@@ -36105,8 +36413,8 @@
             try {
                 state.__tmMonthScrollAnchorDate = new Date(date.getTime());
                 state.__tmMonthScrollAnchorKey = cueMonthKey;
-                state.__tmMonthScrollTop = Number(scroller.scrollTop || 0);
-                state.__tmMonthScrollRowHeight = Number(getPrototypeMonthRowHeight());
+                state.__tmMonthScrollTop = scrollTop;
+                state.__tmMonthScrollRowHeight = Number(viewport?.geometry?.rowHeight ?? getPrototypeMonthRowHeight());
             } catch (e) {}
             const synced = syncPrototypeMonthTitle(date);
             // Track the browsed month in the engine so the mini calendar,
@@ -36114,6 +36422,7 @@
             // move is debounced; the engine skips the refetch when the range
             // is unchanged, so this is cheap even while fling-scrolling.
             if (cueMonthKey && cueMonthKey !== previousAnchorKey) {
+
                 prototypeMonthCueChangedAt = Date.now();
                 if (prototypeMonthEngineSyncTimer) {
                     try { clearTimeout(prototypeMonthEngineSyncTimer); } catch (e) {}
@@ -36133,15 +36442,6 @@
                 }, 420);
             }
             return synced;
-        };
-        const schedulePrototypeMonthScrollSync = (scroller) => {
-            if (prototypeMonthScrollRaf) return;
-            const run = () => {
-                prototypeMonthScrollRaf = 0;
-                if (String(getCalendarView(calendar)?.type || '').trim() !== 'dayGridMonth') return;
-                syncPrototypeMonthScrollAnchor(scroller || prototypeSurface?.querySelector?.('[data-tm-proto-month-scroll]'));
-            };
-            try { prototypeMonthScrollRaf = requestAnimationFrame(run); } catch (e) { run(); }
         };
         const scrollPrototypeMonthToDate = (date, behavior = 'auto', reason = 'navigation', options = {}) => {
             if (isMobileDevice || isCompactDockLayout()) return false;
@@ -36302,8 +36602,8 @@
                 eventEnd: protoEventEnd,
                 isSpanEvent: protoIsSpanEvent,
                 compareEvents: protoCompareMonthEvents,
-                eventMarkup: protoEventMarkup,
-                spanMarkup: protoSpanMarkup,
+                eventMarkup: (eventApi, mode, includeTime, extraClass) => protoEventMarkup(eventApi, mode, includeTime, extraClass, viewType, settings),
+                spanMarkup: (eventApi, date, segment) => protoSpanMarkup(eventApi, date, segment, viewType, settings),
                 spanLayout: (visibleDays, spanEvents, laneLimit) => protoMonthSpanLayout(visibleDays, spanEvents, laneLimit),
                 lunarText: protoLunarText,
                 dateHeaderInfo: (key, headerSettings) => getCalendarDateHeaderInfo(key, headerSettings, state.cnHolidayMap),
@@ -36538,6 +36838,7 @@
                 return (context.cachedByParent.get(taskId)?.length || 0) > 0;
             };
             const protoListTaskFieldEnabled = (field) => {
+                if (protoListChildContext?.fields) return protoListChildContext.fields.has(field);
                 try {
                     const bridge = globalThis.__tmCalendarKanbanCardHelpers;
                     if (bridge && typeof bridge.isFieldEnabled === 'function') return bridge.isFieldEnabled(field) === true;
@@ -36606,16 +36907,17 @@
                     const hasDate = typeof bridge.shouldRenderDate === 'function'
                         ? bridge.shouldRenderDate(task) === true
                         : (typeof __tmShouldRenderTaskCardDate === 'function' && __tmShouldRenderTaskCardDate(task));
-                    if (protoListTaskFieldEnabled('date') && dateValue && hasDate) {
+                    const showDate = protoListTaskFieldEnabled('date');
+                    if (showDate && dateValue && hasDate) {
                         const dateText = typeof bridge.formatDate === 'function'
                             ? bridge.formatDate(task)
                             : (typeof __tmFormatTaskCardDateValue === 'function' ? __tmFormatTaskCardDateValue(task) : dateValue);
                         parts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted tm-kanban-chip--date" data-tm-task-time-field="date">${esc(dateText || __tmT("calendar.date"))}</span>`);
                     }
-                    const hasRemainingTime = typeof bridge.shouldRenderRemainingTime === 'function'
-                        ? bridge.shouldRenderRemainingTime(task) === true
-                        : (typeof __tmShouldRenderTaskCardRemainingTime === 'function' && __tmShouldRenderTaskCardRemainingTime(task));
-                    if (protoListTaskFieldEnabled('remainingTime') && hasRemainingTime && typeof bridge.getRemainingTime === 'function') {
+                    const hasRemainingTime = protoListTaskFieldEnabled('remainingTime') && (typeof bridge.shouldRenderRemainingTime === 'function'
+                        ? bridge.shouldRenderRemainingTime(task, showDate) === true
+                        : (typeof __tmShouldRenderTaskCardRemainingTime === 'function' && __tmShouldRenderTaskCardRemainingTime(task)));
+                    if (hasRemainingTime && typeof bridge.getRemainingTime === 'function') {
                         const info = bridge.getRemainingTime(task);
                         const text = String(info?.label || '').trim();
                         if (text) parts.push(`<span class="tm-kanban-chip tm-kanban-chip--muted" data-tm-task-time-field="remainingTime">${typeof bridge.renderRemainingTime === 'function' ? bridge.renderRemainingTime(info) : esc(text)}</span>`);
@@ -36681,9 +36983,10 @@
                 const isParent = options.isParent === true;
                 const titleSettings = (state.settingsStore || state.sideDay?.settingsStore)?.data;
                 const parentTitleClass = titleSettings?.parentTaskNameBoldEnabled === false ? '' : ' tm-parent-task-title';
-                const done = protoListTaskDone(task);
-                const children = isParent ? protoListTaskChildren(task, { includeCanceled: true }) : [];
                 const eventProps = eventApi?.extendedProps || {};
+                const hasOccurrence = !!(eventProps.__tmTaskOccurrenceId || eventProps.__tmCompletionId);
+                const done = hasOccurrence ? protoListEventDone(eventApi) : protoListTaskDone(task);
+                const children = isParent ? protoListTaskChildren(task, { includeCanceled: true }) : [];
                 const checkboxTaskId = eventProps.__tmTaskDateReadOnly === true
                     ? String(eventProps.__tmTaskDateEventTaskId || id).trim() || id
                     : id;
@@ -36702,10 +37005,11 @@
                 const useTaskDetailClick = !isConcreteSchedule;
                 const taskDetailClick = useTaskDetailClick ? ` onclick="if (!event.target.closest('[data-tm-proto-list-action]')) tmOpenTaskDetail('${esc(id)}', event)"` : '';
                 const bridge = globalThis.__tmCalendarKanbanCardHelpers || {};
+                const checkboxOptions = { checked: done, useEventState: hasOccurrence, stopMouseDown: true, stopPointerDown: true, stopClick: true };
                 const checkbox = typeof bridge.renderCheckboxWrap === 'function'
-                    ? bridge.renderCheckboxWrap(checkboxTaskId, checkboxTask, { checked: done, stopMouseDown: true, stopPointerDown: true, stopClick: true })
+                    ? bridge.renderCheckboxWrap(checkboxTaskId, checkboxTask, checkboxOptions)
                     : typeof __tmRenderTaskCheckboxWrap === 'function'
-                        ? __tmRenderTaskCheckboxWrap(checkboxTaskId, checkboxTask, { checked: done, stopMouseDown: true, stopPointerDown: true, stopClick: true })
+                        ? __tmRenderTaskCheckboxWrap(checkboxTaskId, checkboxTask, checkboxOptions)
                     : `<input class="tm-task-checkbox" type="checkbox" data-task-id="${esc(checkboxTaskId)}" ${done ? 'checked' : ''} onchange="tmSetDone('${esc(checkboxTaskId)}', this.checked, event)" onclick="event.stopPropagation()">`;
                 const renderDetailButton = (taskId) => `<button class="tm-kanban-more tm-kanban-subtask-more" onclick="tmOpenTaskDetail('${esc(taskId)}', event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.taskDetails")}">${typeof __tmRenderLucideIcon === 'function' ? __tmRenderLucideIcon('dots-three') : '⋯'}</button>`;
                 const showCompletedTasks = protoListShowCompletedTasks();
@@ -36786,7 +37090,7 @@
                     ? ` title="${esc(__tmT("calendar.reminder2", { value1: task.content || eventApi.title || '', tmMergedReminderLabel: eventProps.__tmMergedReminderLabel }))}"` : '';
                 return `<div class="tm-proto-list-event tm-proto-list-task-card tm-kanban-card${done ? ' tm-kanban-card--done' : ''}${pinnedClass}${overdueClass}" data-tm-proto-event="${esc(eventId)}" data-tm-proto-list-task-id="${esc(id)}"${globalThis.__tmTaskBackgroundAttrs?.(task, task.sourceTaskId || task.recurringSourceTaskId || id) || ''}${taskDetailClick}${reminderTitle} style="--tm-proto-event-color:${protoEventColor(eventApi)}${pinnedStyle}"><div class="tm-kanban-card-top tm-kanban-card-main"><div class="tm-kanban-card-head">${checkbox}<div class="tm-kanban-card-text"><div class="tm-kanban-card-title-row"><span class="tm-kanban-card-title-inline${parentTitleClass}" style="${protoListTaskTitleStyle(task)}">${protoListTaskTitleHtml(task, eventApi?.title)}</span>${reminderTime}${cardActionsHtml}</div>${protoListTaskMetaHtml(task, true, eventApi)}</div></div></div>${subtaskHtml}</div>`;
             };
-            const protoListEventRow = (eventApi, kind = 'regular') => {
+            const protoListEventRow = (eventApi, settings, kind = 'regular') => {
                 const id = String(eventApi?.id || '').trim();
                 const isTimedEvent = eventApi?.allDay !== true;
                 const time = isTimedEvent ? protoEventTime(eventApi) : '';
@@ -36807,7 +37111,7 @@
                 const taskCard = protoListIsTaskEvent(eventApi) && displayTask
                     ? protoListTaskCard(eventApi, displayTask, { isParent: protoListTaskHasChildren(displayTask), kind })
                     : '';
-                const card = taskCard || protoEventMarkup(eventApi, 'list', false, 'tm-proto-list-event');
+                const card = taskCard || protoEventMarkup(eventApi, 'list', false, 'tm-proto-list-event', 'listMonth', settings);
                 const timeMarkup = isTimedEvent ? `<span class="tm-proto-list-time">${esc(time)}</span>` : '';
                 return `<div class="tm-proto-list-row tm-proto-list-row--${esc(kind)}${isTimedEvent ? '' : ' tm-proto-list-row--all-day'}" data-tm-proto-event="${esc(id)}" style="--tm-proto-event-color:${protoEventColor(eventApi)}">${timeMarkup}${card}</div>`;
             };
@@ -36865,11 +37169,11 @@
                 });
                 return pinnedFirst(sortedAllDay).concat(timed);
             };
-        const protoListGroup = (key, kind, label, eventApis) => {
+        const protoListGroup = (key, kind, label, eventApis, settings) => {
             if (!eventApis.length) return '';
             const groupKey = `${key}:${kind}`;
             const collapsed = prototypeListState.collapsedGroups.has(groupKey);
-            const rows = protoListSortEvents(eventApis).map((eventApi) => protoListEventRow(eventApi, kind)).join('');
+            const rows = protoListSortEvents(eventApis).map((eventApi) => protoListEventRow(eventApi, settings, kind)).join('');
             return `<section class="tm-proto-list-group tm-proto-list-group--${esc(kind)}${collapsed ? ' is-collapsed' : ''}"><button type="button" class="tm-proto-list-group-toggle" data-tm-proto-list-action="toggle-group" data-tm-proto-list-group="${esc(groupKey)}" aria-expanded="${collapsed ? 'false' : 'true'}"><span>${esc(label)} · ${eventApis.length}</span><span class="tm-proto-list-group-chevron" aria-hidden="true"></span></button><div class="tm-proto-list-group-body">${rows}</div></section>`;
         };
         const protoListDateCell = (date, focusDate, visibleKeys, events, settings, ranges) => {
@@ -36986,6 +37290,10 @@
                     const context = protoListGetChildContext();
                     context.snapshots = new Map();
                     context.doneByEvent = new Map();
+                    try {
+                        const fields = globalThis.__tmCalendarKanbanCardHelpers?.getFields?.();
+                        if (Array.isArray(fields)) context.fields = new Set(fields);
+                    } catch (e) { /* Older hosts can still answer individual field checks. */ }
                 }
                 return protoRenderListContent(view, events, settings);
             } finally {
@@ -37068,10 +37376,10 @@
                 const expiredEvents = Array.from(expiredByTask.values());
                 const expiredIds = new Set(expiredEvents.map((eventApi) => String(eventApi?.id || '')));
                 const regularEvents = visibleDayEvents.filter((eventApi) => !protoIsSpanEvent(eventApi) && !expiredIds.has(String(eventApi?.id || '')));
-                const specialGroups = `${protoListGroup(key, 'expired', __tmT("homepage.overdue3"), expiredEvents)}${protoListGroup(key, 'span', __tmT("calendar.multiDayTasks"), spanEvents)}`;
+                const specialGroups = `${protoListGroup(key, 'expired', __tmT("homepage.overdue3"), expiredEvents, settings)}${protoListGroup(key, 'span', __tmT("calendar.multiDayTasks"), spanEvents, settings)}`;
                 const rows = specialGroups
-                    ? specialGroups + protoListGroup(key, 'regular', __tmT("calendar.todaySTasks"), regularEvents)
-                    : protoListSortEvents(regularEvents).map((eventApi) => protoListEventRow(eventApi)).join('');
+                    ? specialGroups + protoListGroup(key, 'regular', __tmT("calendar.todaySTasks"), regularEvents, settings)
+                    : protoListSortEvents(regularEvents).map((eventApi) => protoListEventRow(eventApi, settings)).join('');
                 const content = rows || `<div class="tm-proto-list-empty">${__tmT("calendar.nothingScheduled")}</div>`;
                 return `<section class="tm-proto-list-day${isToday ? ' is-today' : ''}" data-tm-proto-list-day="${esc(key)}"><header><div><b>${esc(protoListDateLabel(date))}</b><span>${__tmT("date.weekdayPrefix", { value1: protoWeekLabels[date.getDay()] })}</span>${isToday ? `<em>${__tmT("common.today")}</em>` : ''}</div><small>${visibleDayEvents.length ? __tmT("calendar.scheduled", { length: visibleDayEvents.length }) : __tmT("calendar.nothingScheduled")}</small></header>${content}</section>`;
             }).join('');
@@ -37092,11 +37400,10 @@
              return `<section class="${calendarClasses}"><section class="tm-proto-list-picker" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.datePicker")}"><div class="tm-proto-list-week-picker"><button type="button" class="tm-proto-list-week-nav" data-tm-proto-list-action="prev-week" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.previousWeek")}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.previousWeek")}">${buildCalendarChromeIcon('chevron-left', 18)}</button><div class="tm-proto-list-week-grid">${weekCells}</div><button type="button" class="tm-proto-list-week-nav" data-tm-proto-list-action="next-week" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.nextWeek")}" title="${globalThis.__taskHorizonHostBridge.i18n.html("calendar.nextWeek")}">${buildCalendarChromeIcon('chevron-right', 18)}</button></div><div class="tm-proto-list-month-picker"><div class="tm-proto-list-month-grid">${weekdayCells}${monthCells}</div></div><button type="button" class="tm-proto-list-calendar-toggle" data-tm-proto-list-action="toggle-calendar" aria-expanded="${prototypeListState.calendarExpanded ? 'true' : 'false'}" aria-label="${prototypeListState.calendarExpanded ? __tmT("calendar.collapseCalendar") : __tmT("calendar.expandCalendar")}"><span aria-hidden="true"></span></button></section><div class="tm-proto-list-days">${cards}</div></section>`;
         };
         const protoRenderDayPanel = (events, settings) => {
-            if (!prototypeShowDayPanel) return '';
-            const date = protoDayStart(prototypePanelDate) || protoDayStart(getCalendarDate(calendar)) || new Date();
+            if (!prototypeShowDayPanel) return '';            const date = protoDayStart(prototypePanelDate) || protoDayStart(getCalendarDate(calendar)) || new Date();
             const panelViewType = String(getCalendarView(calendar)?.type || state._lastViewType || '').trim();
             const existingScroller = prototypeSurface?.querySelector?.('.tm-proto-day-panel > .tm-proto-timeline > .tm-proto-time-scroll');
-            return buildSharedPrototypeDayPanelMarkup({
+            const markup = buildSharedPrototypeDayPanelMarkup({
                 date,
                 events: events.concat(getCalendarEvents(calendar).filter(event => event.extendedProps?.__tmDayPanelOnly === true)),
                 settings,
@@ -37110,6 +37417,8 @@
                 allDayCollapsed: state.allDayCollapsed === true,
                 timeRangeExpanded: prototypeTimeRangeExpanded,
             });
+
+            return markup;
         };
         const schedulePrototypeDayPanelCurrentTimeAutoCenter = (settings) => {
             if (!prototypeShowDayPanel || !prototypeDayPanelAutoCenterPendingKey) return false;
@@ -39256,7 +39565,13 @@
             const map = new Map();
             (Array.isArray(events) ? events : []).forEach((eventApi) => {
                 const snapshot = snapshotPrototypeEvent(eventApi, settings, viewType);
-                if (snapshot.id) map.set(snapshot.id, snapshot);
+                if (snapshot.id) {
+                    // The month render key needs the same complete snapshot
+                    // used by partial refresh. Serialize it once here instead
+                    // of repeating the work for every full render.
+                    if (viewType === 'dayGridMonth') snapshot.renderSignature = JSON.stringify(snapshot);
+                    map.set(snapshot.id, snapshot);
+                }
             });
             return map;
         };
@@ -39338,6 +39653,7 @@
         };
         const tryPrototypePartialRefresh = ({ view, viewType, settings, events, previousSnapshots, nextSnapshots, renderKey, renderContextKey, partialContextKey }) => {
             const rejectPartial = (reason, detail = {}) => {
+
                 return false;
             };
             if (!(prototypeSurface instanceof HTMLElement) || !view || !previousSnapshots || !(nextSnapshots instanceof Map)) {
@@ -39399,6 +39715,12 @@
             const previous = partialPreviousSnapshots.get(changedId) || null;
             const next = nextSnapshots.get(changedId) || null;
             if (completionOnly) {
+                if (viewType === 'dayGridMonth' && !isMobileDevice) {
+                    // This branch patches only the rendered done class and
+                    // checkbox. Refresh the event index without invalidating
+                    // row markup that was safely updated in place.
+                    setPrototypeMonthVirtualEvents(events, { preserveRowRevision: true });
+                }
                 changedPairs.forEach(({ id, next: snapshot }) => applyRenderedEventDoneStateById(id, snapshot.done, { side: false }));
                 prototypeLastRenderKey = renderKey;
                 prototypeLastEventSnapshot = nextSnapshots;
@@ -39406,6 +39728,7 @@
                 return true;
             }
             const commitPartialState = () => {
+
                 prototypeLastRenderKey = renderKey;
                 prototypeLastEventSnapshot = nextSnapshots;
                 prototypePendingPartialRefresh = reusedPendingContext
@@ -39419,14 +39742,10 @@
                     };
             };
             if (viewType === 'dayGridMonth') {
-                const affectedWeekIndexes = new Set();
                 const affectedDayKeys = new Set();
                 const addSnapshotWeeks = (snapshot) => {
                     forEachPrototypeSnapshotDay(snapshot, (date) => {
                         affectedDayKeys.add(protoDateKey(date));
-                        const geometry = getPrototypeMonthCanvasGeometry();
-                        const weekIndex = getPrototypeMonthWeekIndex(geometry, date);
-                        if (weekIndex >= 0) affectedWeekIndexes.add(weekIndex);
                     });
                 };
                 changedPairs.forEach(({ previous: pairPrevious, next: pairNext }) => {
@@ -39439,21 +39758,10 @@
                         return rejectPartial('month-scroll-container-missing', { changedId });
                     }
                     // Virtual month rows are independent layout units. Rebuild
-                    // only mounted rows touched by the old/new event range;
-                    // leave the scroll container and every unrelated row intact.
-                    prototypeMonthVirtualEvents = events;
-                    affectedWeekIndexes.forEach((weekIndex) => {
-                        const existing = prototypeMonthVirtualRows.get(weekIndex);
-                        if (!(existing instanceof HTMLElement) || !existing.isConnected) return;
-                        const geometry = getPrototypeMonthCanvasGeometry();
-                        const holder = document.createElement('div');
-                        holder.innerHTML = buildPrototypeMonthWeekRowMarkup(geometry, weekIndex);
-                        const nextRow = holder.firstElementChild;
-                        if (!(nextRow instanceof HTMLElement)) return;
-                        nextRow.style.top = `${weekIndex * geometry.rowHeight}px`;
-                        existing.replaceWith(nextRow);
-                        prototypeMonthVirtualRows.set(weekIndex, nextRow);
-                    });
+                    // affected rows on the background RAF. Keep the scroll
+                    // container and current frame responsive while the next
+                    // render-key pass reuses unrelated rows.
+                    setPrototypeMonthVirtualEvents(events);
                     const panelKey = prototypePanelDate instanceof Date ? protoDateKey(prototypePanelDate) : '';
                     if (prototypeShowDayPanel && panelKey && affectedDayKeys.has(panelKey)) {
                         const currentPanel = prototypeSurface.querySelector('.tm-proto-day-panel');
@@ -39463,7 +39771,7 @@
                         if (currentPanel instanceof HTMLElement && nextPanel instanceof HTMLElement) currentPanel.replaceWith(nextPanel);
                     }
                     commitPartialState();
-                    syncPrototypeMonthVirtualWindow(prototypeSurface.querySelector('[data-tm-proto-month-scroll]'), { reason: 'partial-refresh-month' });
+                    syncPrototypeMonthVirtualWindow(prototypeSurface.querySelector('[data-tm-proto-month-scroll]'), { reason: 'partial-refresh-month', settings });
                     return true;
                 }
 
@@ -39583,14 +39891,16 @@
             if (typeof nextOpacity === 'string') currentApp.setAttribute('style', nextOpacity);
             return true;
         };
-        renderPrototypeSurface = () => {
-            if (prototypeSurface?.__tmTimelinePinch?.deferRender(queuePrototypeSurfaceRender)) return;
+        renderPrototypeSurface = () => {            if (prototypeSurface?.__tmTimelinePinch?.deferRender(queuePrototypeSurfaceRender)) return;
             if (prototypeSurface?.__tmTimelineZoom?.deferRender(queuePrototypeSurfaceRender)) return;
             if (prototypeSurface?.__tmScheduleDraft?.deferRender(queuePrototypeSurfaceRender)) return;
             if (!(prototypeSurface instanceof HTMLElement) || !calendar) return;
             if (state.mainCalendarSuspended) return;
             const view = getCalendarView(calendar) || {};
             const viewType = String(view.type || state._lastViewType || preferredInitialView || 'timeGridWeek').trim();
+            if (viewType === 'dayGridMonth') {
+
+            }
             const previousRenderedViewType = String(prototypeLastRenderedViewType || '').trim();
             const viewRangeKey = [
                 viewType,
@@ -39644,8 +39954,7 @@
             // Source loading already applies this setting, but drag/drop and
             // resize mutate the live CalendarEngine event collection directly.
             // Reapply the filter here so a completed all-day event cannot
-            // reappear during the optimistic post-drag repaint.
-            const storedEvents = getCalendarEvents(calendar).filter((eventApi) => eventApi
+            // reappear during the optimistic post-drag repaint.            const storedEvents = getCalendarEvents(calendar).filter((eventApi) => eventApi
                 && eventApi.start
                 && eventApi.extendedProps?.__tmDayPanelOnly !== true
                 && isCalendarForegroundEvent(eventApi)
@@ -39683,13 +39992,19 @@
                         extendedProps: previewProps,
                     };
                 })
-                : storedEvents;
-            const nextEventSnapshot = snapshotPrototypeEvents(events, settings, viewType);
-            const monthCapacityKey = Array.from(prototypeMonthCapacityByDay.entries())
+                : storedEvents;            const nextEventSnapshot = snapshotPrototypeEvents(events, settings, viewType);            const monthCapacityKey = Array.from(prototypeMonthCapacityByDay.entries())
                 .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
                 .map(([key, value]) => `${key}:${Number(value) || 0}`)
                 .join(',');
-            const eventRenderKey = events.map((eventApi) => [
+            // Reuse month snapshots already collected above so both surface
+            // and row keys cover every field used by partial refresh.
+            const eventRenderKey = viewType === 'dayGridMonth'
+                ? events.map((eventApi) => {
+                    const snapshot = nextEventSnapshot.get(String(eventApi?.id || '').trim())
+                        || snapshotPrototypeEvent(eventApi, settings, viewType);
+                    return snapshot.renderSignature || JSON.stringify(snapshot);
+                }).join('|')
+                : events.map((eventApi) => [
                 String(eventApi.id || ''),
                 Number(toMs(eventApi.start)) || 0,
                 Number(toMs(eventApi.end)) || 0,
@@ -39726,8 +40041,7 @@
                         protoDateKey(prototypeListState.focusDate),
                         protoDateKey(prototypeListState.monthCursor),
                         prototypeListState.calendarExpanded ? 'list-calendar-expanded' : 'list-calendar-collapsed',
-                         Array.from(prototypeListState.collapsedGroups).sort().join(','),
-                         Array.from(protoListCollapsedTaskIds()).sort().join(','),
+                        Array.from(protoListCollapsedTaskIds()).sort().join(','),
                         protoListShowCompletedTasks() ? 1 : 0,
                         window.__tmCalendarAllTasksCache?.complete === true ? 1 : 0,
                          prototypeListState.selectionTransition,
@@ -39748,18 +40062,18 @@
                 eventRenderKey,
             ].join('||');
             const renderKey = `${renderContextKey}||${monthCapacityKey}`;
+
             if (renderKey === prototypeLastRenderKey) {
                 // Geometry has its own update path; a size change must not be
                 // swallowed by an unchanged event/settings render key.
                 prototypeSurface.__tmTimelineZoom?.refresh();
                 prototypeLastEventSnapshot = nextEventSnapshot;
                 if (viewType === 'dayGridMonth') {
-                    syncPrototypeMonthVirtualWindow(prototypeSurface.querySelector('[data-tm-proto-month-scroll]'), { reason: 'render-key-hit' });
+                    syncPrototypeMonthVirtualWindow(prototypeSurface.querySelector('[data-tm-proto-month-scroll]'), { reason: 'render-key-hit', settings });
                 }
                 prototypeLastRenderedViewRangeKey = viewRangeKey;
                 return;
-            }
-            if (tryPrototypePartialRefresh({
+            }            const refreshed = tryPrototypePartialRefresh({
                 view,
                 viewType,
                 settings,
@@ -39769,7 +40083,9 @@
                 renderKey,
                 renderContextKey,
                 partialContextKey,
-            })) {
+            });
+
+            if (refreshed) {
                 applyPrototypeSelectedEventState();
                 if (activeDragPreview) {
                     syncPrototypeDragElement(prototypeEventDrag);
@@ -39789,11 +40105,15 @@
             const previousTimeScrollTop = previousTimeScroller instanceof HTMLElement
                 ? Number(previousTimeScroller.scrollTop || 0)
                 : null;
+            // Edits and drag previews replace the four week rows. Keep the same days under the pointer.
+            const previousWeekGridTop = viewType === 'dayGridWeek' && !viewGeometryChanged
+                ? prototypeSurface.querySelector('.tm-proto-week-grid')?.scrollTop : 0;
             const previousMonthScroller = prototypeSurface.querySelector('[data-tm-proto-month-scroll]');
             const previousMonthScrollTop = previousMonthScroller instanceof HTMLElement
                 ? Number(previousMonthScroller.scrollTop || 0)
                 : null;
             const previousMonthCueKey = monthKeyLabel(prototypeMonthScrollAnchorDate);
+            const previousMonthGeometryKey = prototypeMonthVirtualGeometryKey;
             // The desktop month strip is a virtual canvas owned by the
             // controller. Keep the scroller node across renders: replacing it
             // would reset scrollTop, while absolute rows make content updates
@@ -39808,8 +40128,12 @@
                 // from the current engine month instead of stale virtual data.
                 prototypeMonthVirtualRows.forEach((row) => { try { row.remove(); } catch (e) {} });
                 prototypeMonthVirtualRows = new Map();
+                cancelPrototypeMonthFrame();
                 prototypeMonthVirtualCanvas = null;
                 prototypeMonthVirtualGeometryKey = '';
+                prototypeMonthVirtualWeekEventIndex = null;
+                prototypeMonthVirtualWeekEventIndexSource = null;
+                prototypeMonthVirtualWeekEventIndexGeometryKey = '';
                 prototypeMonthPendingScrollRestore = null;
                 prototypeMonthProgrammaticScrollTop = null;
                 prototypeMonthProgrammaticScrollUntil = 0;
@@ -39864,6 +40188,11 @@
                     if (nextToolbar instanceof HTMLElement) currentToolbar.replaceWith(nextToolbar);
                 }
             }
+
+            if (previousWeekGridTop > 0) {
+                const grid = prototypeSurface.querySelector('.tm-proto-week-grid');
+                if (grid) grid.scrollTop = previousWeekGridTop;
+            }
             const nextTimeScroller = prototypeSurface.querySelector('.tm-proto-time-scroll');
             if (nextTimeScroller instanceof HTMLElement && Number.isFinite(previousTimeScrollTop)) {
                 const restoreCanvas = nextTimeScroller.querySelector('.tm-proto-time-canvas');
@@ -39879,24 +40208,25 @@
             if (monthVirtualActive) {
                 const nextMonthScroller = prototypeSurface.querySelector('[data-tm-proto-month-scroll]');
                 if (nextMonthScroller instanceof HTMLElement) {
-                    prototypeMonthVirtualEvents = events;
-                    // Applying geometry also lands a fresh/re-keyed canvas on
-                    // the engine anchor month; rows then follow the viewport.
-                    applyPrototypeMonthCanvasGeometry(nextMonthScroller);
-                    syncPrototypeMonthVirtualWindow(nextMonthScroller, { reason: monthVirtualInPlace ? 'render-in-place' : 'render-fresh', force: true });
+                    setPrototypeMonthVirtualEvents(events);
+                    syncPrototypeMonthVirtualWindow(nextMonthScroller, { reason: monthVirtualInPlace ? 'render-in-place' : 'render-fresh', settings });
                     if (monthVirtualInPlace) {
                         // The day panel lives outside the strip. Keep it in
                         // sync with event changes without rebuilding the
                         // scroll container itself.
                         const currentPanel = prototypeSurface.querySelector('.tm-proto-day-panel');
-                        const panelHost = document.createElement('div');
-                        panelHost.innerHTML = protoRenderDayPanel(events, settings);
-                        const nextPanel = panelHost.firstElementChild;
-                        if (currentPanel instanceof HTMLElement) {
-                            if (nextPanel instanceof HTMLElement) currentPanel.replaceWith(nextPanel);
-                            else currentPanel.remove();
-                        } else if (nextPanel instanceof HTMLElement) {
-                            prototypeSurface.querySelector('.tm-proto-main')?.appendChild(nextPanel);
+                        if (!prototypeShowDayPanel) {
+                            currentPanel?.remove();
+                        } else {
+                            const panelHost = document.createElement('div');
+                            panelHost.innerHTML = protoRenderDayPanel(events, settings);
+                            const nextPanel = panelHost.firstElementChild;
+                            if (currentPanel instanceof HTMLElement) {
+                                if (nextPanel instanceof HTMLElement) currentPanel.replaceWith(nextPanel);
+                                else currentPanel.remove();
+                            } else if (nextPanel instanceof HTMLElement) {
+                                prototypeSurface.querySelector('.tm-proto-main')?.appendChild(nextPanel);
+                            }
                         }
                     }
                     // External navigation (mini calendar, month picker, view
@@ -39914,8 +40244,10 @@
                         scrollPrototypeMonthToDate(engineDate, 'auto', 'render-engine-date-follow');
                     }
                 }
-            }
-            if (monthVirtualInPlace && previousMonthScroller instanceof HTMLElement && Number.isFinite(previousMonthScrollTop)) {
+            }            // A row-height change already remapped the viewport to the new
+            // coordinates. Restoring the old pixels would jump to another year.
+            if (monthVirtualInPlace && previousMonthScroller instanceof HTMLElement && Number.isFinite(previousMonthScrollTop)
+                && previousMonthGeometryKey === prototypeMonthVirtualGeometryKey) {
                 const currentMonthScroller = prototypeSurface.querySelector('[data-tm-proto-month-scroll]');
                 const currentCueKey = monthKeyLabel(prototypeMonthScrollAnchorDate);
                 const programmaticScroll = Date.now() < Number(prototypeMonthProgrammaticScrollUntil || 0);
@@ -39971,6 +40303,7 @@
                 syncPrototypeDayPanelDragGeometry(prototypeEventDrag);
             }
             prototypeLastRenderedViewRangeKey = viewRangeKey;
+
         };
         let mainCalendarLastEventSourceViewType = '';
         let mainCalendarViewTypeRefetchToken = 0;

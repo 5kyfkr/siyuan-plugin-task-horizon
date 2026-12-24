@@ -6081,6 +6081,7 @@
    swipes for week paging while vertical gestures keep native scrolling. */
 .tm-calendar-wrap--mobile .tm-proto-main-view > .tm-proto-week-grid,
 .tm-calendar-root--dock .tm-proto-main-view > .tm-proto-week-grid{
+    overflow-y: auto;
     touch-action: pan-y;
 }
 
@@ -7663,6 +7664,15 @@
     touch-action: none !important;
     user-select: none;
     -webkit-user-select: none;
+}
+/* Quick swipes can start on a week card. Long presses use the existing
+   drag scroll lock and selected resize handles own their gesture. */
+.tm-calendar-wrap--mobile .tm-proto-week-grid [data-tm-proto-event],
+.tm-calendar-root--dock .tm-proto-week-grid [data-tm-proto-event]{
+    touch-action: pan-y !important;
+}
+.tm-proto-week-grid [data-tm-proto-event]:not(.tm-proto-event--resize-selected) > .tm-proto-resize-handle{
+    touch-action: pan-y;
 }
 .tm-calendar-wrap--mobile .tm-proto-list [data-tm-proto-event],
 .tm-calendar-root--dock .tm-proto-list [data-tm-proto-event]{

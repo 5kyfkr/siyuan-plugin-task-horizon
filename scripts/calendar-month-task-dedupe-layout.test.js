@@ -79,6 +79,7 @@ vm.runInNewContext([
     extract('        const protoEventSource =', '        const protoEventTime ='),
     extract('    function compareSharedPrototypeEvents(', '    function buildSharedPrototypeTimelineMarkup('),
     extract('        const protoCompareMonthEvents =', '        const protoLunarText ='),
+    extract('        const protoRangeEventBounds =', '        const protoRangeEvents ='),
     extract('        const protoRangeEvents =', '        const protoSpanMarkup ='),
     extract('            const protoMonthSpanLayout =', '        const protoRenderMonthSection ='),
     'globalThis.buildLayout = protoBuildMonthCompactedLayout;',

@@ -6,6 +6,30 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.4
+
+**Whiteboard**
+
+- Added per-board canvas background colors for documents, document groups, and tab groups. Five presets are available, and the selected color is preserved in PNG exports.
+- Improved the depth and shadow treatment for whiteboard cards, including nested, frozen, and selected cards.
+
+**Checklist, table, and timeline**
+
+- Refined task hierarchy guides and collapse controls so parent indicators stay visible and branch lines remain clear across nested rows.
+
+**Calendar**
+
+- Reworked visible month loading with cached ranges, indexed week data, incremental row updates, and scroll anchor preservation for faster navigation.
+- Reduced duplicate calendar reads and unnecessary rerenders across the list, side calendar, week view, and all-day area while keeping scroll position stable.
+- Fixed recurring task checkboxes in calendar recurring views so each click updates the intended occurrence and refreshes its completion state correctly.
+
+**Task synchronization**
+
+- Improved recurring completion history and parent date rollups during asynchronous refreshes and temporary read-only snapshots.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.3
 
 **Document heading groups**
@@ -21,9 +45,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Task details**
 
 - Improved long secondary headings at the top of Task details: the heading stays on one line with an ellipsis and reveals its full text on hover. The **Go** button stays to the right of the document name instead of being pushed onto another line when the heading wraps.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.2
 

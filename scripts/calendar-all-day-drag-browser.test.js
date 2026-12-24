@@ -20,7 +20,7 @@ function fixture(side = false, view = 'timeGridWeek', sourceType = 'taskdate', s
         .map(name => fs.readFileSync(path.join(root, 'src/calendar', `${name}.js`), 'utf8')).join('\n');
     const helpers = ['parseDateOnly', 'resolveSharedPrototypeEventStart', 'resolveSharedPrototypeEventEnd', 'resolvePrototypeTimedDropHit',
         'buildPrototypeTimedDragPreview', 'isScheduleOnlyTaskDateDrag', 'createScheduleFromProtectedTaskDateDrop',
-        'filterTaskDateTimedDrop', 'isTimeGridViewType',
+        'filterTaskDateTimedDrop', 'isTimeGridViewType', 'clearPrototypeTimedResizeFeedback',
         'bindPrototypeSurfacePointerHandler', 'isPrototypeEventTextHit',
         'lockPrototypeTouchDragScroll', 'suppressPrototypeOpeningPointerClick',
         'getPrototypeTimelineMetrics', 'getPrototypeTimelineMetricsFromCanvas',

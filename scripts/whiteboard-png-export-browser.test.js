@@ -153,17 +153,19 @@ runtime = runtime.slice(0, startup) + `
             const info={width:shot.width,height:shot.height,text:shot.node.textContent,
                 controls:shot.node.querySelectorAll('.tm-task-link-dot,.tm-kanban-more,.tm-whiteboard-card-tools').length,
                 selected:shot.node.querySelectorAll('.tm-whiteboard-card--selected').length,
+                cardShadow:getComputedStyle(shot.node.querySelector('.tm-whiteboard-node--root')).boxShadow,
                 pathStroke:shot.node.querySelector('.tm-whiteboard-edge--manual')?.style.stroke,
                 unchanged:view===JSON.stringify(pngTest.SettingsStore.data.whiteboardView)};
             shot.host.remove();return info;
         });
         assert.equal(snapshot.controls,0);assert.equal(snapshot.selected,0);assert.equal(snapshot.unchanged,true);
+        assert.equal(snapshot.cardShadow,'rgba(15, 23, 42, 0.05) 0px 2px 6px 0px','PNG snapshots must preserve the soft task shadow without selection rings');
         assert.match(snapshot.text,/中文任务/);assert.match(snapshot.text,/便利贴标题/);
         assert.ok(snapshot.pathStroke,'SVG line styles must be embedded');
         assert.ok(snapshot.width<4000&&snapshot.height<2500,'crop actual content instead of the backing canvas');
         const local = await exportPng('local-light',true);
         assert.match(local.filename,/测试白板_白板_.*\.png$/);
-        assert.deepEqual(local.background,[248,250,251,255]);
+        assert.deepEqual(local.background,[236,236,236,255]);
         assert.ok(local.red>5000,'handwriting must remain visible');
         assert.ok(local.blue>1000,'connections and frame colors must remain visible');
         assert.ok(local.dark>1000,'text and task content must remain visible');
@@ -225,7 +227,7 @@ runtime = runtime.slice(0, startup) + `
 
         await reset({dark:true});
         const dark = await exportPng('local-dark');
-        assert.deepEqual(dark.background,[32,38,44,255]);assert.ok(dark.red>5000);
+        assert.deepEqual(dark.background,[41,41,41,255]);assert.ok(dark.red>5000);
 
         await page.setViewportSize({width:390,height:844});
         await reset({mode:'global'});

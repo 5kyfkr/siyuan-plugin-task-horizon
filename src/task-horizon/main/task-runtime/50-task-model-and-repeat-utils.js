@@ -2537,11 +2537,15 @@
                 || globalThis.__tmTaskBoundary?.getTask?.(tid)
                 || task;
             canceled = typeof __tmIsTaskCanceled === 'function' && __tmIsTaskCanceled(liveTask);
-            checked = canceled || (checkinTask
-                ? __tmIsTaskCheckinChecked(liveTask, todayKey)
-                : (typeof __tmIsTaskClosedForDisplay === 'function'
-                    ? __tmIsTaskClosedForDisplay(liveTask)
-                    : !!liveTask?.done));
+            // A calendar card can represent a different round from the live task.
+            if (canceled) checked = true;
+            else if (!options?.useEventState) {
+                checked = checkinTask
+                    ? __tmIsTaskCheckinChecked(liveTask, todayKey)
+                    : (typeof __tmIsTaskClosedForDisplay === 'function'
+                        ? __tmIsTaskClosedForDisplay(liveTask)
+                        : !!liveTask?.done);
+            }
         } catch (e) {}
         const checkedAttr = checked ? ' checked' : '';
         const disabledAttr = options?.disabled ? ' disabled' : '';
@@ -2920,7 +2924,7 @@
         shouldRenderPriority: (task) => __tmShouldRenderTaskCardPriority(task),
          shouldRenderStatus: (task) => __tmShouldRenderTaskCardStatus(task),
          keepCompletedStatus: () => __tmTaskCardAlwaysShowFieldEnabled('status'),
-        shouldRenderRemainingTime: (task) => __tmShouldRenderTaskCardRemainingTime(task, __tmTaskCardFieldEnabled('kanban', 'date')),
+        shouldRenderRemainingTime: (task, showDate = __tmTaskCardFieldEnabled('kanban', 'date')) => __tmShouldRenderTaskCardRemainingTime(task, showDate),
         getRemainingTime: (task) => __tmGetTaskRemainingTimeInfo(task),
         renderRemainingTime: (info) => __tmRenderTaskRemainingTimeInfoHtml(info),
         renderRemark: (task) => __tmRenderTaskCardRemark(task),

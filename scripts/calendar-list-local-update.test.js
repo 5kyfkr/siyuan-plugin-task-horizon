@@ -40,7 +40,7 @@ const context = vm.createContext({
     prototypeMobileMonthSuppressClickUntil: 0,
     state: {},
     calendar: {},
-    prototypeListState: { focusDate: new Date(2026, 8, 14), selectionTransitionToken: 0 },
+    prototypeListState: { focusDate: new Date(2026, 8, 14), selectionTransitionToken: 0, collapsedGroups: new Set() },
     protoListCollapsedTaskIds: () => collapsedTaskIds,
     __tmCalendarKanbanCardHelpers: {
         setTaskCollapsed(taskId, collapsed) {
@@ -84,6 +84,20 @@ assert.equal(sharedPersisted, 2, 'Subtask toggles must persist the main task vie
 assert.equal(persisted, 0, 'Subtask toggles must not save separate calendar preferences');
 assert.equal(renders, 0, 'Subtask toggles must not queue a surface render');
 assert.equal(navigations, 0);
+const groupKey = '2026-09-14:expired';
+const groupButton = attributes({ 'data-tm-proto-list-action': 'toggle-group', 'data-tm-proto-list-group': groupKey });
+const groupClasses = new Set();
+groupButton.closest = selector => selector === '.tm-proto-list-group' && {
+    classList: { toggle: (name, value) => value ? groupClasses.add(name) : groupClasses.delete(name) },
+};
+for (const collapsed of [true, false]) {
+    assert.equal(click(groupButton), true);
+    assert.equal(context.prototypeListState.collapsedGroups.has(groupKey), collapsed);
+    assert.equal(groupClasses.has('is-collapsed'), collapsed);
+    assert.equal(groupButton.getAttribute('aria-expanded'), String(!collapsed));
+}
+assert.equal(persisted, 2, 'Group state must survive later list renders');
+assert.equal(renders, 0, 'Toggling a group must not rebuild any list rows');
 const dateButton = (key) => attributes({ 'data-tm-proto-list-action': 'select-date', 'data-tm-proto-list-date': key });
 click(dateButton('2026-09-14'));
 assert.equal(renders, 0, 'Clicking the selected date must be a no-op');

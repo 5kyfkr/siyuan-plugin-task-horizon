@@ -76,7 +76,7 @@ assert.match(
 );
 assert.match(
     source,
-    /const getPrototypeMonthRowHeight = \(\) => Math\.max\([\s\S]*normalizeCalendarMonthMinVisibleEvents\(getSettings\(\)\?\.monthMinVisibleEvents\)[\s\S]*PROTO_MONTH_EVENT_PITCH/,
+    /const getPrototypeMonthRowHeight = \(settings = getSettings\(\)\) => Math\.max\([\s\S]*normalizeCalendarMonthMinVisibleEvents\(settings\?\.monthMinVisibleEvents\)[\s\S]*PROTO_MONTH_EVENT_PITCH/,
     'fixed month rows must derive their height from the configured visible-event count',
 );
 assert.match(
@@ -161,8 +161,38 @@ assert.match(
 );
 assert.match(
     source,
-    /if \(viewType === 'dayGridMonth'\)[\s\S]*const affectedWeekIndexes = new Set\(\)[\s\S]*prototypeMonthVirtualEvents = events[\s\S]*buildPrototypeMonthWeekRowMarkup[\s\S]*existing\.replaceWith\(nextRow\)/,
-    'month snapshot changes must rebuild only affected virtual week rows',
+    /if \(viewType === 'dayGridMonth'\)[\s\S]*setPrototypeMonthVirtualEvents\(events\)[\s\S]*syncPrototypeMonthVirtualWindow\(prototypeSurface\.querySelector\('\[data-tm-proto-month-scroll\]'\), \{ reason: 'partial-refresh-month', settings \}\)/,
+    'month snapshot changes must publish events and schedule a virtual-row refresh',
+);
+assert.match(
+    source,
+    /const schedulePrototypeMonthFrame = \(scroller, scroll\)[\s\S]*reason: 'row-rebuild'[\s\S]*const canBuildBackgroundRow = \(\) => canRebuild && !changedRowRoots\.length[\s\S]*- rowBuildStartedAt < 6/,
+    'month virtual-row refreshes must build at most one row per background frame',
+);
+assert.match(
+    source,
+    /const singleBackgroundRowRebuild = canRebuild && changedRowRoots\.length === 1;[\s\S]*applyPrototypeSelectedEventState\(singleBackgroundRowRebuild \? changedRowRoots\[0\] : prototypeSurface\)/,
+    'single-row background rebuilds must scope selected-state refresh to the changed row',
+);
+assert.match(
+    source,
+    /function refreshCalendarTomatoRelations\(surface, calendar, scope = surface\)[\s\S]*const root = scope instanceof Element \? scope : surface;[\s\S]*root\.querySelectorAll\('\[data-tm-proto-event\]'\)/,
+    'tomato relation refreshes must support row-scoped updates while retaining full-surface refreshes',
+);
+assert.match(
+    source,
+    /const markPrototypeMonthVirtualRowRenderKey = \(row, renderKey\)[\s\S]*prototypeMonthVirtualRowRevisions\.set\(row, prototypeMonthVirtualRenderRevision\)/,
+    'month virtual rows must retain their validated render revision',
+);
+assert.match(
+    source,
+    /snapshot\.renderSignature = JSON\.stringify\(snapshot\)[\s\S]*return snapshot\.renderSignature \|\| JSON\.stringify\(snapshot\)/,
+    'month render keys must reuse the snapshot signature instead of serializing each event twice',
+);
+assert.match(
+    source,
+    /if \(completionOnly\) \{[\s\S]*setPrototypeMonthVirtualEvents\(events, \{ preserveRowRevision: true \}\)[\s\S]*applyRenderedEventDoneStateById/,
+    'completion-only month refreshes must keep their in-place DOM patch without scheduling row replacements',
 );
 assert.match(
     source,
@@ -198,7 +228,7 @@ assert.match(
 );
 assert.match(
     source,
-    /scrollTop: trace\.scrollTop,[\s\S]*rowHeight: Number\(getPrototypeMonthRowHeight\(\)\)[\s\S]*state\.__tmMonthScrollTop = Number\(scroller\.scrollTop \|\| 0\);[\s\S]*state\.__tmMonthScrollRowHeight = Number\(getPrototypeMonthRowHeight\(\)\)/,
+    /scrollTop: trace\.scrollTop,[\s\S]*rowHeight: Number\(getPrototypeMonthRowHeight\(\)\)[\s\S]*state\.__tmMonthScrollTop = scrollTop;[\s\S]*state\.__tmMonthScrollRowHeight = Number\(viewport\?\.geometry\?\.rowHeight \?\? getPrototypeMonthRowHeight\(\)\)/,
     'month scroll persistence must retain the row height used to record the pixel anchor',
 );
 assert.match(
@@ -458,7 +488,7 @@ assert.match(
 );
 assert.match(
     source,
-    /tm-proto-more-popover-event[\s\S]*protoEventMarkup\(eventApi, 'chip', eventApi\?\.allDay !== true, '', 'timeGridDay'\)/,
+    /tm-proto-more-popover-event[\s\S]*protoEventMarkup\(eventApi, 'chip', eventApi\?\.allDay !== true, '', 'timeGridDay', settings\)/,
     '+N events must use the expanded event view so linked-task checkboxes remain available',
 );
 assert.match(

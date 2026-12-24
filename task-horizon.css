@@ -127,10 +127,18 @@
     --tm-quadrant-green: #34a853;
     --tm-whiteboard-grid-color: rgba(224,224,224,0.1);
     --tm-whiteboard-stream-tree-line-color: rgba(224,224,224,0.1);
+    --tm-whiteboard-background-mist-blue: #eaeef2;
+    --tm-whiteboard-background-gray: #ececec;
+    --tm-whiteboard-background-sand: #f0ece5;
+    --tm-whiteboard-background-sage: #eaeee9;
+    --tm-whiteboard-background-lavender: #edeaf1;
+    --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-gray);
+    --tm-whiteboard-card-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
     --tm-whiteboard-frame-fill-mix: 46%;
     --tm-whiteboard-frame-fill-saturate: 1;
     --tm-task-leading-ring-bg: rgba(226, 232, 240, 0.95);
     --tm-task-leading-ring-border: rgba(148, 163, 184, 0.2);
+    --tm-task-tree-line-color: color-mix(in srgb, var(--tm-secondary-text) 24%, var(--tm-border-color));
     --tm-checklist-parent-toggle-color: rgba(71, 85, 105, 0.56);
 }
 
@@ -216,10 +224,18 @@
     --tm-quadrant-green: #4caf50;
     --tm-whiteboard-grid-color: rgba(72,72,72,0.1);
     --tm-whiteboard-stream-tree-line-color: rgba(72,72,72,0.1);
+    --tm-whiteboard-background-mist-blue: #262b30;
+    --tm-whiteboard-background-gray: #292929;
+    --tm-whiteboard-background-sand: #302c27;
+    --tm-whiteboard-background-sage: #282e2a;
+    --tm-whiteboard-background-lavender: #2c2932;
+    --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-gray);
+    --tm-whiteboard-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
     --tm-whiteboard-frame-fill-mix: 10%;
     --tm-whiteboard-frame-fill-saturate: 2;
     --tm-task-leading-ring-bg: rgba(55, 65, 81, 0.92);
     --tm-task-leading-ring-border: rgba(120, 120, 120, 0.3);
+    --tm-task-tree-line-color: color-mix(in srgb, var(--tm-secondary-text) 38%, var(--tm-border-color));
     --tm-checklist-parent-toggle-color: rgba(203, 213, 225, 0.5);
 }
 
@@ -3815,7 +3831,7 @@ body.body--toolbar-hide .tm-summary-modal, body.body--window .tm-summary-modal {
     z-index: 2147483000 !important;
     align-items: stretch !important;
     justify-content: stretch !important;
-    background: var(--tm-bg-color) !important;
+    background: var(--tm-whiteboard-canvas-bg) !important;
     overflow: hidden !important;
     pointer-events: auto !important;
     -webkit-app-region: no-drag !important;
@@ -6898,6 +6914,12 @@ select.tm-btn-secondary {
     background: transparent;
 }
 
+[data-tm-whiteboard-background="mist-blue"] { --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-mist-blue); }
+[data-tm-whiteboard-background="gray"] { --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-gray); }
+[data-tm-whiteboard-background="sand"] { --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-sand); }
+[data-tm-whiteboard-background="sage"] { --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-sage); }
+[data-tm-whiteboard-background="lavender"] { --tm-whiteboard-canvas-bg: var(--tm-whiteboard-background-lavender); }
+
 .tm-body.tm-body--whiteboard {
     overflow: hidden;
     overflow-x: hidden;
@@ -6905,7 +6927,7 @@ select.tm-btn-secondary {
     padding: 0;
     max-height: none;
     min-height: 0;
-    background: var(--tm-bg-color);
+    background: var(--tm-whiteboard-canvas-bg);
 }
 
 .tm-whiteboard-viewport {
@@ -6915,12 +6937,7 @@ select.tm-btn-secondary {
     min-height: 0;
     overflow: hidden;
     cursor: grab;
-    background:
-        linear-gradient(0deg, transparent 31px, var(--tm-whiteboard-grid-color) 32px),
-        linear-gradient(90deg, transparent 31px, var(--tm-whiteboard-grid-color) 32px),
-        var(--tm-bg-color);
-    background-size: 32px 32px, 32px 32px, auto;
-    background-position: 0 0, 0 0, 0 0;
+    background: var(--tm-whiteboard-canvas-bg);
 }
 
 .tm-whiteboard-viewport.tm-whiteboard-viewport--panning {
@@ -7069,11 +7086,7 @@ select.tm-btn-secondary {
     height: 100%;
     overflow: hidden;
     border-radius: 6px;
-    background:
-        linear-gradient(0deg, transparent 11px, color-mix(in srgb, var(--tm-border-color) 34%, transparent) 12px),
-        linear-gradient(90deg, transparent 11px, color-mix(in srgb, var(--tm-border-color) 34%, transparent) 12px),
-        color-mix(in srgb, var(--tm-bg-color) 78%, transparent);
-    background-size: 12px 12px, 12px 12px, auto;
+    background: color-mix(in srgb, var(--tm-bg-color) 78%, transparent);
     pointer-events: auto;
     touch-action: none;
     cursor: grab;
@@ -8542,13 +8555,14 @@ select.tm-btn-secondary {
 }
 
 .tm-whiteboard-card {
+    --tm-whiteboard-node-shadow: var(--tm-whiteboard-card-shadow);
     position: absolute;
     width: 300px;
     min-height: 62px;
     background: var(--tm-bg-color);
     border: 1px solid var(--tm-border-color);
     border-radius: 10px;
-    box-shadow: 0 1px 0 rgba(0,0,0,0.03);
+    box-shadow: var(--tm-whiteboard-node-shadow);
     padding: 8px;
     z-index: 3;
     cursor: move;
@@ -8571,7 +8585,7 @@ select.tm-btn-secondary {
 .tm-whiteboard-node.tm-whiteboard-multi-selected,
 .tm-whiteboard-note.tm-whiteboard-multi-selected {
     border-color: var(--tm-primary-color) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 26%, transparent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 26%, transparent), var(--tm-whiteboard-node-shadow, 0 0 transparent) !important;
     outline: 1px solid color-mix(in srgb, var(--tm-primary-color) 55%, transparent);
     outline-offset: 0;
 }
@@ -8658,12 +8672,12 @@ select.tm-btn-secondary {
 
 .tm-whiteboard-card.tm-whiteboard-node--root:not(.tm-whiteboard-card--selected):not(.tm-kanban-card) {
     border-color: color-mix(in srgb, var(--tm-border-color) 82%, var(--tm-text-color) 18%);
-    box-shadow: 0 4px 12px rgba(0,0,0,0.08), 0 1px 0 rgba(0,0,0,0.03);
+    box-shadow: var(--tm-whiteboard-node-shadow);
 }
 
 .tm-whiteboard-node.tm-whiteboard-card--selected {
     border-color: var(--tm-primary-color) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent), var(--tm-whiteboard-node-shadow, 0 0 transparent) !important;
 }
 
 .tm-whiteboard-node--sub {
@@ -8671,6 +8685,7 @@ select.tm-btn-secondary {
 }
 
 .tm-whiteboard-subcard {
+    --tm-whiteboard-node-shadow: 0 0 transparent;
     position: relative;
     border: 1px solid var(--tm-border-color);
     border-radius: 9px;
@@ -9504,6 +9519,10 @@ select.tm-btn-secondary {
     flex-direction: column;
     gap: 2px;
     min-width: 150px;
+    max-width: calc(100% - 28px);
+    max-height: calc(100% - 88px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     border: 1px solid color-mix(in srgb, var(--tm-border-color) 84%, transparent);
     border-radius: 12px;
@@ -9513,20 +9532,73 @@ select.tm-btn-secondary {
     -webkit-backdrop-filter: blur(14px);
 }
 
-.tm-whiteboard-bottom-more-panel::after {
-    content: "";
-    position: absolute;
-    right: 13px;
-    bottom: -6px;
-    width: 10px;
-    height: 10px;
-    border-right: 1px solid color-mix(in srgb, var(--tm-border-color) 84%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--tm-border-color) 84%, transparent);
-    background: inherit;
-    transform: rotate(45deg);
+.tm-whiteboard-background-picker {
+    flex: 0 0 auto;
+    padding: 4px 2px 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--tm-border-color);
+}
+
+.tm-whiteboard-background-picker__title {
+    padding: 0 6px 6px;
+    color: var(--tm-secondary-text);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.tm-whiteboard-background-picker__options {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    min-width: 226px;
+}
+
+.tm-whiteboard-background-option {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 48px;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--tm-text-color);
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.2;
+    cursor: pointer;
+}
+
+.tm-whiteboard-background-option__swatch {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 30px;
+    height: 22px;
+    border: 1px solid color-mix(in srgb, var(--tm-text-color) 22%, transparent);
+    border-radius: 4px;
+    background: var(--tm-whiteboard-canvas-bg);
+}
+
+.tm-whiteboard-background-option:hover {
+    background: var(--tm-hover-bg);
+}
+
+.tm-whiteboard-background-option[aria-pressed="true"],
+.tm-whiteboard-background-option[aria-pressed="true"]:hover {
+    background: color-mix(in srgb, var(--tm-primary-color) 10%, var(--tm-header-bg));
+}
+
+.tm-whiteboard-background-option:focus-visible {
+    outline: 2px solid var(--tm-primary-color);
+    outline-offset: -2px;
 }
 
 .tm-whiteboard-bottom-more-item {
+    flex: 0 0 auto;
     width: 100%;
     min-width: 0;
     min-height: 32px;
@@ -13106,7 +13178,7 @@ select.tm-btn-secondary {
     cursor: move;
     user-select: none;
     border-color: color-mix(in srgb, var(--tm-border-color) 76%, var(--tm-secondary-text) 24%);
-    box-shadow: none;
+    box-shadow: var(--tm-whiteboard-node-shadow);
 }
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-card--frozen {
@@ -13114,12 +13186,12 @@ select.tm-btn-secondary {
     border-style: dashed;
     border-color: color-mix(in srgb, var(--tm-border-color) 72%, var(--tm-secondary-text) 28%);
     background: color-mix(in srgb, var(--card) 94%, var(--tm-secondary-text) 6%);
-    box-shadow: none;
+    box-shadow: var(--tm-whiteboard-node-shadow, 0 0 transparent);
 }
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-card--frozen:hover {
     border-color: color-mix(in srgb, var(--tm-border-color) 72%, var(--tm-secondary-text) 28%);
-    box-shadow: none;
+    box-shadow: var(--tm-whiteboard-node-shadow, 0 0 transparent);
 }
 
 .tm-whiteboard-card--frozen .tm-task-link-dot {
@@ -13156,12 +13228,12 @@ select.tm-btn-secondary {
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-card.tm-kanban-card:hover:where(:not(.tm-whiteboard-card--selected):not(.tm-whiteboard-multi-selected):not(.tm-task-row--multi-selected):not(.tm-kanban-card--dragging):not(.tm-kanban-card--child-drop-candidate):not(.tm-kanban-card--child-drop-ready):not(.tm-timer-focus)) {
     border-color: var(--tm-primary-color);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent), var(--tm-whiteboard-node-shadow);
 }
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-card.tm-whiteboard-card--selected {
     border-color: var(--tm-primary-color);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tm-primary-color) 18%, transparent), var(--tm-whiteboard-node-shadow);
 }
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-subcard.tm-whiteboard-card--selected,
@@ -13192,7 +13264,7 @@ select.tm-btn-secondary {
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-subcard.tm-task-row--multi-selected {
     border-color: color-mix(in srgb, var(--tm-primary-color) 64%, var(--tm-border-color));
     background: color-mix(in srgb, var(--card) 88%, var(--tm-primary-color) 12%);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tm-primary-color) 38%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tm-primary-color) 38%, transparent), var(--tm-whiteboard-node-shadow, 0 0 transparent);
 }
 
 .tm-whiteboard.tm-kanban--clean .tm-whiteboard-node.tm-kanban-card.tm-kanban-card--has-date:where(:not(.tm-kanban-card--overdue):not(.tm-kanban-card--dependency-affected):not(.tm-task-row--multi-selected):not(.tm-whiteboard-card--selected):not(.tm-whiteboard-multi-selected):not(.tm-kanban-card--dragging):not(.tm-kanban-card--child-drop-candidate):not(.tm-kanban-card--child-drop-ready):not(.tm-timer-focus)) {
@@ -19558,6 +19630,20 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     padding-bottom: 0;
 }
 
+.tm-body--timeline #tmTimelineLeftTable td.tm-task-content-cell {
+    position: relative;
+}
+
+.tm-body--timeline #tmTimelineLeftTable td.tm-task-content-cell > .tm-task-cell {
+    position: static;
+    overflow: visible;
+}
+
+.tm-body--timeline #tmTimelineLeftTable td.tm-task-content-cell > .tm-task-cell > .tm-tree-guides {
+    inset: 0 auto 0 6px;
+    width: calc(100% - 12px);
+}
+
 .tm-body--timeline .tm-task-text,
 .tm-body--timeline .tm-task-content-clickable {
     white-space: nowrap;
@@ -20353,15 +20439,13 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
         position: fixed;
         right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
         bottom: calc(var(--tm-mobile-bottom-viewbar-offset, env(safe-area-inset-bottom, 0px)) + 104px);
+        max-height: calc(100dvh - var(--tm-mobile-bottom-viewbar-offset, env(safe-area-inset-bottom, 0px)) - 124px);
     }
 
     .tm-main-stage:not(.tm-main-stage--with-bottom-viewbar) .tm-whiteboard-bottom-more-panel {
         bottom: calc(68px + var(--tm-view-bottom-inset, 0px));
     }
 
-    .tm-whiteboard-bottom-more-panel::after {
-        display: none;
-    }
 }
 
 .tm-whiteboard-bottom-toolbar:not(.tm-whiteboard-bottom-toolbar--compact) {
@@ -21752,6 +21836,7 @@ th[data-col] {
     inset: -1px auto -1px 0;
     width: 100%;
     pointer-events: none;
+    z-index: 0;
 }
 
 .tm-tree-guide-line {
@@ -21769,6 +21854,63 @@ th[data-col] {
     bottom: 1px;
     border-left: 1.5px solid #999999;
     opacity: 1;
+}
+
+/* Paint each guide once with an opaque theme color, including over row separators. */
+.tm-body--list .tm-tree-guide-line,
+.tm-body--timeline .tm-tree-guide-line {
+    opacity: 1;
+}
+
+.tm-body--list .tm-tree-guide-line::before,
+.tm-body--timeline .tm-tree-guide-line::before {
+    top: 0;
+    bottom: 0;
+    width: 10px;
+    border: 0;
+    /* Flatten translucent theme ink over its base surface before applying the mask. */
+    background-color: #ffffff;
+    background-image:
+        linear-gradient(var(--tm-task-tree-line-color, #999999), var(--tm-task-tree-line-color, #999999)),
+        linear-gradient(var(--tm-bg-color, #ffffff), var(--tm-bg-color, #ffffff));
+    -webkit-mask-image: linear-gradient(#fff 0 0);
+    mask-image: linear-gradient(#fff 0 0);
+    -webkit-mask-size: 1.5px 100%;
+    mask-size: 1.5px 100%;
+    -webkit-mask-position: left top;
+    mask-position: left top;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    opacity: 1;
+}
+
+/* The two mask shapes form one silhouette with a 1.5px stroke and 6px outer radius. */
+.tm-body--list .tm-tree-guide-line--branch::before,
+.tm-body--timeline .tm-tree-guide-line--branch::before {
+    --tm-tree-branch-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M.75 0a5.25 5.25 0 0 0 5.25 5.25H10' fill='none' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E");
+    -webkit-mask-image: linear-gradient(#fff 0 0), var(--tm-tree-branch-mask);
+    mask-image: linear-gradient(#fff 0 0), var(--tm-tree-branch-mask);
+    -webkit-mask-size: 1.5px 100%, 10px 6px;
+    mask-size: 1.5px 100%, 10px 6px;
+    -webkit-mask-position: left top, left calc(50% - 3px);
+    mask-position: left top, left calc(50% - 3px);
+}
+
+.tm-body--list .tm-tree-guide-line--last::before,
+.tm-body--timeline .tm-tree-guide-line--last::before {
+    -webkit-mask-size: 1.5px calc(50% - 6px), 10px 6px;
+    mask-size: 1.5px calc(50% - 6px), 10px 6px;
+}
+
+/* Only expanded parents connect their checkbox to the first child row. */
+.tm-body--list .tm-tree-guide-line--start::before,
+.tm-body--timeline .tm-tree-guide-line--start::before {
+    top: calc(50% + var(--tm-circle-checkbox-size, 14px) / 2 + 1px);
+}
+
+.tm-body--list .tm-task-content-cell:has(.tm-task-leading--collapsed) .tm-tree-guide-line--start,
+.tm-body--timeline .tm-task-content-cell:has(.tm-task-leading--collapsed) .tm-tree-guide-line--start {
+    display: none;
 }
 
 .tm-body:not(.tm-body--timeline) .tm-task-cell {
@@ -21793,6 +21935,11 @@ th[data-col] {
 .tm-body:not(.tm-body--timeline) .tm-table td.tm-task-content-cell > .tm-task-cell > .tm-tree-guides {
     inset: -1px auto -1px 6px;
     width: calc(100% - 12px);
+}
+
+/* Include the bottom cell border once so adjacent rows meet without overpainting. */
+.tm-body.tm-body--list .tm-table td.tm-task-content-cell > .tm-task-cell > .tm-tree-guides {
+    top: 0;
 }
 
 .tm-task-text {
@@ -22386,8 +22533,21 @@ th[data-col] {
     pointer-events: auto;
 }
 
+/* Table rows keep the collapse affordance visible for every parent task so
+   the tree can be scanned without hovering each row. */
+.tm-body--list .tm-task-leading--branch .tm-tree-toggle,
+.tm-body--timeline .tm-task-leading--branch .tm-tree-toggle {
+    opacity: 1;
+    pointer-events: auto;
+}
+
 .tm-task-leading--branch:not(.tm-task-leading--toplevel) .tm-tree-toggle {
     left: -14px;
+}
+
+.tm-body--list .tm-task-leading--branch:not(.tm-task-leading--toplevel) .tm-tree-toggle,
+.tm-body--timeline .tm-task-leading--branch:not(.tm-task-leading--toplevel) .tm-tree-toggle {
+    left: -25px;
 }
 
 /* 非顶层任务：hover时显示 */
@@ -22797,6 +22957,7 @@ th[data-col] {
     position: relative;
     flex: 0 0 14px;
     overflow: visible;
+    z-index: 1;
 }
 
 .tm-task-leading-ring {
@@ -22817,6 +22978,14 @@ th[data-col] {
 
 [data-theme-mode="dark"] .tm-tree-guide-line::before {
     border-left-color: #666666;
+}
+
+[data-theme-mode="dark"] .tm-body--list .tm-tree-guide-line::before,
+[data-theme-mode="dark"] .tm-body--timeline .tm-tree-guide-line::before {
+    background-color: #1e1e1e;
+    background-image:
+        linear-gradient(var(--tm-task-tree-line-color, #666666), var(--tm-task-tree-line-color, #666666)),
+        linear-gradient(var(--tm-bg-color, #1e1e1e), var(--tm-bg-color, #1e1e1e));
 }
 
 .tm-task-leading.tm-task-leading--branch.tm-task-leading--collapsed .tm-tree-toggle {

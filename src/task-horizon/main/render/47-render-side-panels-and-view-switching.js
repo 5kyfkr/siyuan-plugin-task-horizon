@@ -61,7 +61,6 @@
             try {
                 requestAnimationFrame(() => {
                     try { globalThis.__tmCalendar?.refreshSideDayLayout?.(); } catch (e2) {}
-                    try { globalThis.__tmCalendar?.relayoutSideDayDate?.(); } catch (e2) {}
                 });
             } catch (e) {}
         }
@@ -77,7 +76,6 @@
         try { layout.classList.toggle('tm-main-body-with-cal-dock--calendar-dock-disabled', !next); } catch (e) { return false; }
         if (next) {
             try { globalThis.__tmCalendar?.refreshSideDayLayout?.(); } catch (e) {}
-            try { globalThis.__tmCalendar?.relayoutSideDayDate?.(); } catch (e) {}
         }
         return true;
     }
@@ -103,6 +101,7 @@
         return globalThis.__tmCalendar.mountSideDayTimeline(timelineRoot, {
             settingsStore: SettingsStore,
             date: __tmCalendarDockGetDateKey(),
+            onDateChange: (date) => { if (date) state.calendarDockDate = date; },
             resolveTask: (taskId) => {
                 const tid = String(taskId || '').trim();
                 return globalThis.__tmTaskBoundary?.getTask?.(tid) || null;
@@ -161,16 +160,12 @@
             return;
         }
         if (state.calendarSideDockMountToken === token) state.calendarSideDockMountToken = '';
+        // The engine already owns the initial date. Navigating to it again
+        // while its sources are loading would restart the same range query.
         try {
             requestAnimationFrame(() => {
+                if (!root.isConnected || !__tmShouldShowCalendarSideDock()) return;
                 try { globalThis.__tmCalendar?.refreshSideDayLayout?.(); } catch (e) {}
-                try { globalThis.__tmCalendar?.relayoutSideDayDate?.(); } catch (e) {}
-                try {
-                    requestAnimationFrame(() => {
-                        try { globalThis.__tmCalendar?.refreshSideDayLayout?.(); } catch (e2) {}
-                        try { globalThis.__tmCalendar?.relayoutSideDayDate?.(); } catch (e2) {}
-                    });
-                } catch (e) {}
             });
         } catch (e) {}
     }
@@ -208,6 +203,8 @@
         if (!(aside instanceof HTMLElement)) return;
         const startX = Number(ev?.clientX) || 0;
         const startW = Math.max(260, Math.min(760, Math.round(aside.getBoundingClientRect().width || Number(SettingsStore.data.calendarSideDockWidth) || 340)));
+        const layout = aside.closest('.tm-main-body-with-cal-dock');
+        layout?.classList.add('tm-main-body-with-cal-dock--no-transition');
         const onMove = (e2) => {
             const x = Number(e2?.clientX) || 0;
             const delta = startX - x;
@@ -215,9 +212,9 @@
             aside.style.width = `${nextW}px`;
             aside.style.minWidth = `${nextW}px`;
             SettingsStore.data.calendarSideDockWidth = nextW;
-            try { globalThis.__tmCalendar?.refreshInPlace?.({ hard: false }); } catch (e3) {}
         };
         const onUp = async () => {
+            layout?.classList.remove('tm-main-body-with-cal-dock--no-transition');
             try { globalThis.__tmRuntimeEvents?.off?.(document, 'mousemove', onMove, true); } catch (e2) {}
             try { globalThis.__tmRuntimeEvents?.off?.(document, 'mouseup', onUp, true); } catch (e2) {}
             try { await SettingsStore.save(); } catch (e2) {}
@@ -743,6 +740,7 @@
         if (!modal) return;
         modal.removeAttribute('data-tm-view-switch-pending');
         modal.removeAttribute('data-tm-board-scope-pending');
+        globalThis.__tmScheduleDateRollupReconcile?.();
         const stage = modal.querySelector('.tm-main-stage');
         if (stage instanceof HTMLElement) {
             stage.classList.remove('tm-main-stage--view-switch-pending');

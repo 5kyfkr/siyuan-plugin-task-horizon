@@ -8,6 +8,11 @@ const { fixture } = require('./calendar-tomato-rail-hosts-browser.test');
 async function check(browser, kind) {
     const {page, errors} = await fixture(browser, kind);
     try {
+        // Mount starts reminder retries on the real clock. Finish them before
+        // installing the simulated clock so they cannot refetch the shared
+        // history source in the middle of a minute or association assertion.
+        await page.waitForFunction(() => !__railHosts.state.calendarInitialReminderWarmupPromise
+            && !__railHosts.state.calendarInitialReminderWarmupTimer);
         await page.clock.install({time:new Date('2026-11-16T10:05:10')});
         await page.evaluate(kind => {
             if (window.releaseHistory) releaseHistory();

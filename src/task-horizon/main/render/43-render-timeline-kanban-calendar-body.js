@@ -141,6 +141,32 @@
         };
     }
 
+    function __tmRenderTimelineTreeGuidesHtml(row, cache = new Map()) {
+        const depth = Math.max(0, Number(row?.depth) || 0);
+        const hasExpandedChildren = !!row?.hasChildren && !row?.collapsed;
+        if (depth <= 0 && !hasExpandedChildren) return '';
+        const context = row?.treeContext || {};
+        const ancestorContinuations = Array.isArray(context.ancestorContinuations) ? context.ancestorContinuations : [];
+        const isLastSibling = context.isLastSibling !== false;
+        const cacheKey = `${depth}:${ancestorContinuations.map((value) => value ? '1' : '0').join('')}:${isLastSibling ? 1 : 0}:${hasExpandedChildren ? 1 : 0}`;
+        if (cache.has(cacheKey)) return cache.get(cacheKey);
+        const guides = [];
+        for (let level = 0; level < depth - 1; level += 1) {
+            if (ancestorContinuations[level]) {
+                guides.push(`<span class="tm-tree-guide-line" style="left:${18 + level * 16}px"></span>`);
+            }
+        }
+        if (depth > 0) {
+            guides.push(`<span class="tm-tree-guide-line tm-tree-guide-line--branch${isLastSibling ? ' tm-tree-guide-line--last' : ''}" style="left:${18 + (depth - 1) * 16}px"></span>`);
+        }
+        if (hasExpandedChildren) {
+            guides.push(`<span class="tm-tree-guide-line tm-tree-guide-line--start" style="left:${18 + depth * 16}px"></span>`);
+        }
+        const html = `<span class="tm-tree-guides" aria-hidden="true">${guides.join('')}</span>`;
+        cache.set(cacheKey, html);
+        return html;
+    }
+
     function __tmBuildRenderSceneTimelineBodyHtml(options = {}) {
         const titleStyleBatch = {};
         const opts = (options && typeof options === 'object') ? options : {};
@@ -286,6 +312,8 @@
                 return `<tr class="tm-group-row tm-timeline-row" data-group-key="${esc(row.key)}"><td colspan="${timelineColumnCount}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}${esc(row.label || '')}</div></td></tr>`;
             };
 
+            const timelineTreeGuideCache = new Map();
+
             const renderTaskRow = (row) => {
                 const rowId = String(row?.id || '').trim();
                 const task = globalThis.__tmTaskBoundary?.getTask?.(rowId) || null;
@@ -293,9 +321,7 @@
                 const isMultiSelected = __tmIsTaskMultiSelected(task.id);
                 const depth = Math.max(0, Number(row.depth) || 0);
                 const contentIndent = 12 + depth * 16;
-                const treeGuides = depth > 0
-                    ? `<span class="tm-tree-guides" aria-hidden="true">${Array.from({ length: depth }, (_, i) => `<span class="tm-tree-guide-line" style="left:${18 + i * 16}px"></span>`).join('')}</span>`
-                    : '';
+                const treeGuides = __tmRenderTimelineTreeGuidesHtml(row, timelineTreeGuideCache);
                 const leadingClass = [
                     'tm-task-leading',
                     row.hasChildren && depth === 0 ? 'tm-task-leading--toplevel' : '',

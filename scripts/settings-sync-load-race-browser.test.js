@@ -397,6 +397,31 @@ test('view switcher text style is written once and reloads on the other client',
     });
 });
 
+test('per-board background choices survive a fresh client without a local cache', async () => {
+    const colors = { 'document:sample-a': 'sand', 'document:sample-b': 'sage', 'docGroup:daily': 'gray', 'tabGroup:project': 'lavender' };
+    let published;
+    await withPage({file:{...fileSettings,whiteboardBackground:'lavender'}}, async page => {
+        published = await page.evaluate(async ({settingsPath,colors}) => {
+            const settings = groupProbe.SettingsStore;
+            await settings.load();
+            const initial = settings.data.whiteboardBackgroundByScope;
+            settings.data.whiteboardBackgroundByScope = colors;
+            await settings.save();
+            await settings.saveNow();
+            return {initial,file:groupProbe.files.get(settingsPath)};
+        }, {settingsPath,colors});
+        assert.deepEqual(published.initial, {}, 'old shared colors must not apply to unconfigured boards');
+        assert.deepEqual(published.file.whiteboardBackgroundByScope, colors);
+    });
+    await withPage({file:published.file}, async page => {
+        const restored = await page.evaluate(async () => {
+            await groupProbe.SettingsStore.load();
+            return [groupProbe.SettingsStore.data.whiteboardBackgroundByScope,JSON.parse(localStorage.getItem('tm_whiteboard_background_by_scope'))];
+        });
+        assert.deepEqual(restored, [colors,colors]);
+    });
+});
+
 test('saving shared settings writes the current file payload without field timestamps', () => withPage({}, async page => {
     await page.evaluate(async () => {
         await groupProbe.SettingsStore.load();

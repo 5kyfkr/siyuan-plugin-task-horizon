@@ -28360,6 +28360,7 @@ return true;
             return `<tr class="tm-group-row tm-timeline-row" data-group-key="${esc(row.key)}" data-group-level="${Number(row.groupDepth) || 0}"><td colspan="${timelineColumnCount}" onclick="tmToggleGroupCollapse('${row.key}', event)" style="cursor:pointer;font-weight:bold;color:var(--tm-text-color);"><div class="tm-group-sticky">${toggle}${esc(row.label || '')}</div></td></tr>`;
         };
 
+        const timelineTreeGuideCache = new Map();
         const renderTaskRow = (row) => {
             const rowId = String(row?.id || '').trim();
             const task = globalThis.__tmTaskBoundary?.getTask?.(rowId) || null;
@@ -28367,9 +28368,7 @@ return true;
             const isMultiSelected = __tmIsTaskMultiSelected(task.id);
             const depth = Math.max(0, Number(row.depth) || 0);
             const contentIndent = 12 + depth * 16;
-            const treeGuides = depth > 0
-                ? `<span class="tm-tree-guides" aria-hidden="true">${Array.from({ length: depth }, (_, i) => `<span class="tm-tree-guide-line" style="left:${18 + i * 16}px"></span>`).join('')}</span>`
-                : '';
+            const treeGuides = __tmRenderTimelineTreeGuidesHtml(row, timelineTreeGuideCache);
             const leadingClass = [
                 'tm-task-leading',
                 row.hasChildren && depth === 0 ? 'tm-task-leading--toplevel' : '',

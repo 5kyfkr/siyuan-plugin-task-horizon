@@ -30,7 +30,8 @@ assert.match(calendar, /tm-proto-week-span-reserve/, 'week cells must reserve th
 assert.match(calendar, /const weekdayLabel = MAIN_CALENDAR_WEEK_DAY_HEADER_LABELS\[date\.getDay\(\)\] \|\| '';/, 'week cells must label the weekday');
 assert.match(calendar, /<span class="tm-proto-week-day-label">\$\{esc\(weekdayLabel\)\}<\/span>/, 'the weekday must render left of the date');
 assert.match(calendar, /const spanReserveHeight = Math\.max\(22, reserveLanes \* 25 - 3\);/, 'week grid reserve must match the month rhythm');
-assert.match(calendar, /protoEventMarkup\(\s*eventApi,\s*'chip',\s*eventApi\?\.allDay !== true,\s*eventApi\?\.allDay === true \? 'tm-proto-month-event' : '',\s*'dayGridWeek',/, 'week cards must use the same markup arguments as month cards');
+assert.match(calendar, /protoEventMarkup\(\s*eventApi,\s*'chip',\s*eventApi\?\.allDay !== true,\s*eventApi\?\.allDay === true \? 'tm-proto-month-event' : '',\s*'dayGridWeek',\s*settings,/, 'week cards must reuse the render settings');
+assert.match(calendar, /repeatTitle: true,\s*\}, 'dayGridWeek', settings\)/, 'cross-day bars reuse the same settings');
 assert.match(calendar, /viewType === 'dayGridWeek'/);
 assert.match(calendar, /viewType !== 'dayGridWeek'/);
 assert.match(calendar, /navigateMobileTimeline\(activeCalendar, direction, \{ viewType \}\)/);
@@ -52,7 +53,9 @@ assert.match(styles, /\.tm-proto-week-completion-track/);
 // stays a vertical scroller while horizontal swipes page weeks.
 assert.match(styles, /\.tm-proto-week-grid\{[\s\S]*?padding:0 4px calc\(8px \+ var\(--tm-view-bottom-inset,0px\)\)/);
 assert.match(styles, /\.tm-proto-week-grid-row\{[\s\S]*?flex:1 1 0/);
-assert.match(styles, /\.tm-calendar-wrap--mobile \.tm-proto-main-view > \.tm-proto-week-grid,[\s\S]*?touch-action: pan-y/);
+assert.match(styles, /\.tm-calendar-wrap--mobile \.tm-proto-main-view > \.tm-proto-week-grid,[^{]+\{[^}]*overflow-y: auto;[^}]*touch-action: pan-y/);
+assert.match(styles, /\.tm-proto-week-grid \[data-tm-proto-event\]\{[^}]*touch-action: pan-y !important;/, 'card touches can scroll the week');
+assert.match(styles, /\.tm-proto-week-grid \[data-tm-proto-event\]:not\(\.tm-proto-event--resize-selected\) > \.tm-proto-resize-handle\{[^}]*touch-action: pan-y;/, 'only unselected edges allow scrolling');
 assert.match(styles, /\[data-tm-timeline-swipe="next"\] \.tm-proto-main-view > \.tm-proto-week-grid \.tm-proto-week-grid-row\{[\s\S]*?animation: tm-proto-mobile-timeline-in-next/);
 assert.match(styles, /\.tm-proto-week-span-layer\{[\s\S]*?grid-auto-rows:var\(--tm-proto-week-grid-pitch,25px\)/);
 assert.match(styles, /\.tm-proto-week-span-reserve\{[\s\S]*?flex:0 0 auto/);
@@ -179,5 +182,22 @@ const narrowPaneRect = { left: 50, top: 80, right: 370, bottom: 740 };
 const narrowPane = new MockElement('host-pane', narrowPaneRect, host, 'hidden');
 surface.parentElement = narrowPane;
 assert.deepEqual({ ...viewportContext.viewport(singleDay) }, { ...narrowPaneRect, width: 320, height: 660 }, 'real clipping host panes must still constrain the editor');
+
+// A card can disappear under +N on a drag preview. The old grid has no
+// geometry once detached, so the next pointer move must use the live rows.
+const hitStart = calendar.indexOf('const resolvePrototypeDayCellAtPoint =');
+const hitEnd = calendar.indexOf('const resolvePrototypeDayAtPoint =', hitStart);
+const oldGrid = new MockElement('tm-proto-week-grid', hostRect);
+const detachedCard = new MockElement('tm-proto-month-event', cardRect, oldGrid);
+detachedCard.isConnected = false;
+oldGrid.querySelectorAll = () => { throw new Error('Detached week hit test'); };
+const currentGrid = new MockElement('tm-proto-week-grid', hostRect);
+currentGrid.querySelectorAll = () => [cell];
+const hitContext = {
+    Element: MockElement, HTMLElement: MockElement,
+    prototypeSurface: { querySelector: selector => selector === '.tm-proto-week-grid' ? currentGrid : null },
+};
+vm.runInNewContext(calendar.slice(hitStart, hitEnd) + 'globalThis.hit = resolvePrototypeDayCellAtPoint;', hitContext);
+assert.equal(hitContext.hit({ isMonthCell: true, eventEl: detachedCard }, 100, 145), cell);
 
 console.log('calendar week grid contract tests passed');

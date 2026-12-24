@@ -68,7 +68,7 @@ assert.match(
 );
 assert.match(
     source,
-    /syncPrototypeMonthVirtualWindow\(scroller, \{ reason: 'scroll-sync' \}\);[\s\S]*if \(prototypeMonthPendingScrollRestore\) return false/,
+    /const viewport = syncPrototypeMonthVirtualWindow\(scroller, \{ reason: 'scroll-sync', rebuild \}\);[\s\S]*if \(prototypeMonthPendingScrollRestore\) return false/,
     'month cue detection must not persist a transient zero scrollTop while restoration is pending',
 );
 assert.match(
