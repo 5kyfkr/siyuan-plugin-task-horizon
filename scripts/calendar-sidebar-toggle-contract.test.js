@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/47-render-side-panels-and-view-switching.js'), 'utf8');
+const sceneSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/render/41-render-scene-context.js'), 'utf8');
 const runtimeSource = fs.readFileSync(path.join(root, 'src/task-horizon/main/40-render-runtime.js'), 'utf8');
 const shellStyles = fs.readFileSync(path.join(root, 'task-horizon.css'), 'utf8');
 const calendarStyles = fs.readFileSync(path.join(root, 'calendar-view.css'), 'utf8');
@@ -25,7 +26,13 @@ assert.match(runtimeSource, /id === 'calendarSidebar'[\s\S]*compact[\s\S]*__tmRe
 assert.match(source, /const __TM_CALENDAR_SIDE_DOCK_VIEW_MODES = new Set\(\[[\s\S]*?'comboBoard'[\s\S]*?\]\);/, 'calendar side dock modes must include comboBoard');
 assert.match(source, /function __tmShouldShowCalendarSideDock\(\)[\s\S]*__tmCalendarSideDockSupportsViewMode\(mode\)/, 'calendar side dock mounting must use the shared view-mode policy');
 assert.match(source, /function __tmSyncCalendarTopbarActionForView[\s\S]*__tmCalendarSideDockSupportsViewMode\(mode\)/, 'calendar topbar sync must use the shared view-mode policy');
+assert.match(source, /state\.calendarSideDockOpeningAnimation = next;[\s\S]*render\(\);/, 'first calendar side dock enable must mark the shell for an opening transition');
+assert.match(source, /function __tmCalendarDockMount\([\s\S]*calendarSideDockOpeningAnimation === true[\s\S]*tm-main-body-with-cal-dock--calendar-dock-disabled[\s\S]*requestAnimationFrame/, 'first calendar side dock mount must reveal the dock after the initial paint');
 assert.match(runtimeSource, /const showCalendarSideDockTopbarAction = !!\([\s\S]*?__tmCalendarSideDockSupportsViewMode\(renderMode\)/, 'calendar topbar render visibility must use the shared view-mode policy');
+assert.match(sceneSource, /const calendarSideDockOpening = showCalendarSideDock && state\.calendarSideDockOpeningAnimation === true[\s\S]*tm-main-body-with-cal-dock--calendar-dock-disabled/, 'the first dock shell must start from the disabled visual state');
+assert.match(sceneSource, /tm-calendar-side-dock-content-width:\$\{calendarSideDockWidth\}px/, 'calendar dock must retain its content width during the outer transition');
+assert.match(runtimeSource, /#tmCalendarSideDockPanel \{[\s\S]*position: absolute;[\s\S]*right: 0;[\s\S]*width: var\(--tm-calendar-side-dock-content-width/, 'calendar dock content must be anchored as one fixed panel during expand/collapse');
+assert.match(source, /aside\.style\.setProperty\('--tm-calendar-side-dock-content-width', `\$\{nextW\}px`\)/, 'calendar dock resize must keep the fixed content width in sync');
 assert.doesNotMatch(shellStyles, /\.tm-calendar-sidebar-toggle__icon/, 'calendar sidebar direction must not depend on a shared icon transform');
 assert.match(runtimeSource, /\$\{calendarSidebarCompactButtonHtml\}/, 'compact toggle placeholder must stay mounted while host metadata settles');
 assert.doesNotMatch(runtimeSource, /\$\{showCalendarSidebarCompactToggle \? calendarSidebarCompactButtonHtml : ''\}/, 'compact toggle must not be conditionally omitted on the first render');

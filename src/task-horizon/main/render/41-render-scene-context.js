@@ -242,9 +242,10 @@
         const mainStageBottomInset = showMobileBottomViewBar
             ? 'calc(var(--tm-mobile-bottom-viewbar-offset, env(safe-area-inset-bottom, 0px)) + 52px)'
             : '0px';
+        const calendarSideDockOpening = showCalendarSideDock && state.calendarSideDockOpeningAnimation === true;
         const bodyWithSideDockHtml = (showCalendarSideDock || showAiSideDock)
             ? `
-                <div class="tm-main-body-with-cal-dock">
+                <div class="tm-main-body-with-cal-dock${calendarSideDockOpening ? ' tm-main-body-with-cal-dock--calendar-dock-disabled' : ''}">
                     ${mainBodyHtml}
                     ${showAiSideDock ? `
                         <div class="tm-ai-side-dock-resizer" onmousedown="tmStartAiSideDockResize(event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.dragToResizeAiSidebar")}"></div>
@@ -254,7 +255,7 @@
                     ` : ''}
                     ${showCalendarSideDock ? `
                         <div class="tm-calendar-side-dock-resizer" onmousedown="tmStartCalendarSideDockResize(event)" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.dragToResizeSidebar")}"></div>
-                        <aside class="tm-calendar-side-dock" style="width:${calendarSideDockWidth}px;min-width:${calendarSideDockWidth}px;">
+                        <aside class="tm-calendar-side-dock" style="--tm-calendar-side-dock-content-width:${calendarSideDockWidth}px;width:${calendarSideDockWidth}px;min-width:${calendarSideDockWidth}px;">
                             <div id="tmCalendarSideDockPanel"></div>
                         </aside>
                     ` : ''}

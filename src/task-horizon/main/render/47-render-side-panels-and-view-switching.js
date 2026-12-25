@@ -115,6 +115,25 @@
     function __tmCalendarDockMount(attempt = 0, mountToken = '') {
         const root = state.modal?.querySelector?.('#tmCalendarSideDockPanel');
         if (!(root instanceof HTMLElement)) return;
+        const openingAnimationModal = state.modal;
+        if (state.calendarSideDockOpeningAnimation === true) {
+            try {
+                requestAnimationFrame(() => {
+                    if (state.modal !== openingAnimationModal) return;
+                    if (state.calendarSideDockOpeningAnimation !== true || !__tmShouldShowCalendarSideDock()) return;
+                    const layout = openingAnimationModal?.querySelector?.('.tm-main-body-with-cal-dock');
+                    if (!(layout instanceof HTMLElement)) return;
+                    layout.classList.remove('tm-main-body-with-cal-dock--calendar-dock-disabled');
+                    state.calendarSideDockOpeningAnimation = false;
+                });
+            } catch (e) {
+                try {
+                    const layout = openingAnimationModal?.querySelector?.('.tm-main-body-with-cal-dock');
+                    layout?.classList?.remove?.('tm-main-body-with-cal-dock--calendar-dock-disabled');
+                } catch (e2) {}
+                state.calendarSideDockOpeningAnimation = false;
+            }
+        }
         const token = mountToken || `${Date.now()}:${Math.random()}`;
         if (!mountToken) state.calendarSideDockMountToken = token;
         let timelineRoot = root.querySelector('#tmCalendarSideDockTimeline');
@@ -211,6 +230,7 @@
             const nextW = Math.max(260, Math.min(760, Math.round(startW + delta)));
             aside.style.width = `${nextW}px`;
             aside.style.minWidth = `${nextW}px`;
+            aside.style.setProperty('--tm-calendar-side-dock-content-width', `${nextW}px`);
             SettingsStore.data.calendarSideDockWidth = nextW;
         };
         const onUp = async () => {
@@ -240,6 +260,7 @@
         const suppressTransition = viewMode === 'checklist' && layout instanceof HTMLElement;
         if (suppressTransition) layout.classList.add('tm-main-body-with-cal-dock--no-transition');
         if (__tmSetCalendarSideDockEnabledInPlace(next)) {
+            state.calendarSideDockOpeningAnimation = false;
             // Checklist detail layout depends on whether the calendar dock is
             // shown: with the dock it uses a sheet, without it a right drawer.
             // Rebuild only the checklist body so closing the dock restores the
@@ -259,6 +280,7 @@
         if (suppressTransition) layout.classList.remove('tm-main-body-with-cal-dock--no-transition');
         // The dock was not mounted (for example, it was disabled before this view opened).
         // In that case a normal render is still required to create its host.
+        state.calendarSideDockOpeningAnimation = next;
         render();
         persist();
         return next;

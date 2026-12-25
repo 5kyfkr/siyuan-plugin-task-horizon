@@ -1943,6 +1943,13 @@
                         height: 0;
                     }
                     #tmCalendarSideDockPanel {
+                        position: absolute;
+                        top: 0;
+                        right: 0;
+                        bottom: 0;
+                        width: var(--tm-calendar-side-dock-content-width, 340px);
+                        min-width: var(--tm-calendar-side-dock-content-width, 340px);
+                        max-width: none;
                         height: 100%;
                         min-height: 0;
                         display: flex;
