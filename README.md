@@ -18,6 +18,7 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 - Drag previews now follow the task checkbox shape, checked state, and alignment used by the real task.
 - Refined reorder-mode controls and hover, focus, and touch feedback.
+- Improved calendar side-dock expand and collapse animation in list-style views so its contents keep a stable layout during the transition.
 
 <details>
 <summary>Previous releases</summary>
