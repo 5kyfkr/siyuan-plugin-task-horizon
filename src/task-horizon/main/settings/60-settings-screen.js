@@ -2952,7 +2952,7 @@
                         )}
                         ${renderSingleFieldSetting(
                             __tmT("settings.afterCompletingATopLevelTask"),
-                            __tmT("settings.subtasksAndRecurringTasksAreNotMovedAutomaticallyThe"),
+                            `${__tmT("settings.subtasksAndRecurringTasksAreNotMovedAutomaticallyThe")}${__tmNormalizeTaskCompletionArchiveMode(SettingsStore.data.taskCompletionArchiveMode) === 'heading' ? `<br>${__tmT("settings.theCompletedHeadingIsCreatedUsingTheTaskHeading")}` : ''}`,
                             `<select class="b3-select" onchange="updateTaskCompletionArchiveMode(this.value)" style="width:260px;max-width:100%;">
                                 <option value="none" ${__tmNormalizeTaskCompletionArchiveMode(SettingsStore.data.taskCompletionArchiveMode) === 'none' ? 'selected' : ''}>${__tmT("settings.doNotMove")}</option>
                                 <option value="document" ${__tmNormalizeTaskCompletionArchiveMode(SettingsStore.data.taskCompletionArchiveMode) === 'document' ? 'selected' : ''}>${__tmT("settings.moveToASpecifiedArchiveDocument")}</option>
@@ -2972,7 +2972,6 @@
                                     ${__tmNormalizeTaskCompletionArchiveMode(SettingsStore.data.taskCompletionArchiveMode) === 'document' ? '' : 'disabled'}>`,
                             { style: 'margin-top:10px;' }
                         )}
-                        <div style="font-size:12px;color:var(--tm-secondary-text);line-height:1.5;margin-top:8px;">${__tmT("settings.theCompletedHeadingIsCreatedUsingTheTaskHeading")}</div>
                     </div>
 
                     ${settingsSearchCurrentSection = 'status', ''}
@@ -3450,6 +3449,12 @@
                             __tmT("settings.affectsOnlyParentChildTaskRecognitionNotHowMany"),
                             `<input class="b3-text-field" type="number" min="0" max="${TM_TASK_PARENT_LOOKUP_DEPTH_MAX}" value="${__tmNormalizeTaskParentLookupDepth(SettingsStore.data.taskParentLookupDepth)}" onchange="updateTaskParentLookupDepth(this.value)" style="width:96px;">
                              <span class="tm-setting-field-unit">${__tmT("settings.levels")}</span>`,
+                            { style: 'margin-bottom:10px;' }
+                        )}
+                        ${renderSingleSwitchSetting(
+                            __tmT("settings.protectTasksBeforeDocumentDelete"),
+                            __tmT("settings.whenEnabledDeletingADocumentWithTasks"),
+                            `<input class="b3-switch fn__flex-center" type="checkbox" ${SettingsStore.data.protectTasksBeforeDocumentDelete === true ? 'checked' : ''} onchange="updateProtectTasksBeforeDocumentDelete(this.checked)">`,
                             { style: 'margin-bottom:10px;' }
                         )}
                         ${renderSingleSwitchSetting(

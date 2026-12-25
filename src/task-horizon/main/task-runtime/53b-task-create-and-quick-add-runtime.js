@@ -3441,17 +3441,12 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         state.__quickAddFieldsUnstack = null;
         state.__quickAddViewportCleanup?.();
         state.__quickAddViewportCleanup = null;
-        state.__quickAddDocPickerUnstack?.();
-        state.__quickAddDocPickerUnstack = null;
+        window.tmQuickAddCloseDocPicker?.();
         state.__quickAddUnstack?.();
         state.__quickAddUnstack = null;
         if (state.quickAddModal) {
             try { state.quickAddModal.remove(); } catch (e) {}
             state.quickAddModal = null;
-        }
-        if (state.quickAddDocPicker) {
-            try { state.quickAddDocPicker.remove(); } catch (e) {}
-            state.quickAddDocPicker = null;
         }
         state.quickAdd = null;
         state.quickAddSubmitting = false;
@@ -4133,10 +4128,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             state.quickAddModal = null;
         }
         if (state.quickAddDocPicker) {
-            state.__quickAddDocPickerUnstack?.();
-            state.__quickAddDocPickerUnstack = null;
-            try { state.quickAddDocPicker.remove(); } catch (e) {}
-            state.quickAddDocPicker = null;
+            window.tmQuickAddCloseDocPicker();
         }
 
         const stOptions = SettingsStore.data.customStatusOptions || [];
@@ -4785,6 +4777,18 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
     window.tmQuickAddOpenDocPicker = function() {
         const qa = state.quickAdd;
         if (!qa) return;
+        void window.__tmOpenTaskDocumentPicker({ location: qa }).then((location) => {
+            if (!location || state.quickAdd !== qa) return;
+            if (location.mode === 'dailyNote') window.tmQuickAddUseTodayDiary();
+            else void window.tmQuickAddSelectDoc(location.docId);
+        });
+    };
+
+    window.__tmOpenTaskDocumentPicker = function(options = {}) {
+        const qa = options.location || {};
+        const excluded = new Set(options.excludeDocIds || []);
+        const canSelect = (id) => !!id && !excluded.has(id);
+        const allowDailyNote = options.allowDailyNote !== false;
         window.tmQuickAddCloseDocPicker();
 
         const opener = document.activeElement;
@@ -4792,14 +4796,17 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         const resolveDocName = __tmResolveQuickAddDocName;
         const isDailyNote = qa.docMode === 'dailyNote';
         const todayName = __tmT("settings.todaySDailyNote");
-        const lastLocation = __tmGetQuickAddLastLocation();
+        const previousLocation = __tmGetQuickAddLastLocation();
+        const lastLocation = previousLocation?.mode === 'dailyNote'
+            ? (allowDailyNote ? previousLocation : null)
+            : (canSelect(previousLocation?.docId) ? previousLocation : null);
         const lastName = lastLocation?.mode === 'dailyNote'
             ? todayName
             : (lastLocation ? resolveDocName(lastLocation.docId) : __tmT("task.noLastChoice"));
         const lastLabel = esc(__tmT("task.lastChoice", { defaultDocName: lastName }));
         const currentName = esc(isDailyNote ? todayName : resolveDocName(qa.docId));
         const closeLabel = esc(__tmT("common.close"));
-        const recentDocs = __tmGetQuickAddRecentDocs();
+        const recentDocs = __tmGetQuickAddRecentDocs().filter((doc) => canSelect(doc.id));
         const fallbackDocIcon = __tmRenderLucideIcon('file-text');
         const renderDocRow = (id, name, docPath = '') => {
             const selected = !isDailyNote && qa.docId === id;
@@ -4812,6 +4819,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
 
         const picker = document.createElement('div');
         picker.className = 'tm-quick-add-modal tm-quick-add-modal--doc-picker';
+        const owner = opener?.closest?.('.tm-prompt-modal');
+        if (owner) picker.style.zIndex = String((Number(getComputedStyle(owner).zIndex) || 200060) + 1);
         picker.innerHTML = `
             <section class="tm-quick-add-picker" role="dialog" aria-modal="true" aria-labelledby="tmQuickAddDocPickerTitle">
                 <header class="tm-quick-add-picker__header">
@@ -4820,9 +4829,9 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                 </header>
                 <div class="tm-quick-add-picker__body">
                     <div class="tm-quick-add-picker__shortcuts">
-                        <button type="button" data-location="today" class="tm-quick-add-picker__shortcut" title="${esc(todayName)}">
+                        ${allowDailyNote ? `<button type="button" data-location="today" class="tm-quick-add-picker__shortcut" title="${esc(todayName)}">
                             ${__tmRenderLucideIcon('calendar-days')}<span class="tm-quick-add-picker__text">${esc(todayName)}</span>
-                        </button>
+                        </button>` : ''}
                         <button type="button" data-location="last" class="tm-quick-add-picker__shortcut" title="${lastLabel}" ${lastLocation ? '' : 'disabled'}>
                             ${__tmRenderLucideIcon('clock-counter-clockwise')}<span class="tm-quick-add-picker__text">${lastLabel}</span>
                         </button>
@@ -4841,6 +4850,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             </section>`;
         document.body.appendChild(picker);
         state.quickAddDocPicker = picker;
+        const selection = new Promise((resolve) => { picker.__tmResolveSelection = resolve; });
         const surface = picker.firstElementChild;
         const close = picker.querySelector('#tmQuickAddDocPickerCloseBtn');
         __tmApplyPopupOpenAnimation(picker, surface, {
@@ -4872,12 +4882,15 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             if (!button || button.disabled) return;
             const { docId, location } = button.dataset;
             if (docId) {
-                window.tmQuickAddSelectDoc(docId);
+                if (!canSelect(docId)) return;
+                picker.__tmSelection = { mode: 'doc', docId };
             } else if (location === 'today' || lastLocation?.mode === 'dailyNote') {
-                window.tmQuickAddUseTodayDiary();
+                if (!allowDailyNote) return;
+                picker.__tmSelection = { mode: 'dailyNote' };
             } else if (lastLocation?.docId) {
-                window.tmQuickAddSelectDoc(lastLocation.docId);
+                picker.__tmSelection = { mode: 'doc', docId: lastLocation.docId };
             }
+            window.tmQuickAddCloseDocPicker();
         };
 
         const listEl = picker.querySelector('#tmQuickAddDocList');
@@ -4920,7 +4933,8 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     } catch (e) {
                         console.error('[QuickAdd] 加载分组文档失败', e);
                     }
-                    body.innerHTML = [...visible].map(id => ({
+                    if (!picker.isConnected) return;
+                    body.innerHTML = [...visible].filter(canSelect).map(id => ({
                         id, name: __tmFindKnownDocById(state.allDocuments, id)?.name || resolveDocName(id),
                     })).sort((a, b) => a.name.localeCompare(b.name))
                         .map(({ id, name }) => renderDocRow(id, name)).join('') || renderStatus('task.noDocuments');
@@ -4949,14 +4963,17 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             label.textContent = __tmT("task.documentGroups");
             listEl.prepend(label);
         }
+        return selection;
     };
 
     window.tmQuickAddCloseDocPicker = function() {
         state.__quickAddDocPickerUnstack?.();
         state.__quickAddDocPickerUnstack = null;
         if (state.quickAddDocPicker) {
-            try { state.quickAddDocPicker.remove(); } catch (e) {}
+            const picker = state.quickAddDocPicker;
+            try { picker.remove(); } catch (e) {}
             state.quickAddDocPicker = null;
+            picker.__tmResolveSelection?.(picker.__tmSelection || null);
         }
     };
 

@@ -3495,6 +3495,9 @@ module.exports = class TaskHorizonPlugin extends Plugin {
 
     onunload() {
         taskScriptController?.abort();
+        try { globalThis.__tmCleanupDocumentDeleteProtection?.(); } catch (e) {}
+        try { delete globalThis.__tmCleanupDocumentDeleteProtection; } catch (e) {}
+        try { delete globalThis.__tmInstallDocumentDeleteProtection; } catch (e) {}
         try { globalThis.__tmPublicApiRuntime?.cleanup?.(this); } catch (e) {}
         clearPluginResourceTextCache();
         this._taskDataChangedQueued = false;

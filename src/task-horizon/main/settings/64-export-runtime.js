@@ -54,6 +54,7 @@
         'showCompletedTasksByGroup',
         'allDocsExcludedDocIds',
         'newTaskDocId',
+        'protectTasksBeforeDocumentDelete',
         'hideInboxFromAllTab',
         'newTaskDefaultLocationMode',
         'newTaskDailyNoteNotebookId',

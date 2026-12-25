@@ -69,7 +69,7 @@
             if (/update(?:Fsrs|RemainingTimeUseWorkdays|SemanticDate)/.test(handlers)) sub = 't-review';
             else if (/updateTaskHeadingLevel/.test(handlers)) sub = 't-new';
             else if (/update(?:TaskDoneDelight|ShowCompletedTasks|CompletedTasks|TaskDeleteMode|TaskRecycleDocId|TaskCompletionArchive)/.test(handlers)) sub = 't-done';
-            else if (/update(?:RecursiveDocLimit|TaskParentLookupDepth)/.test(handlers)) sub = 't-src';
+            else if (/update(?:RecursiveDocLimit|TaskParentLookupDepth|ProtectTasksBeforeDocumentDelete)/.test(handlers)) sub = 't-src';
             else if (/update(?:LegacyWin7|ServerSync)/.test(handlers)) sub = 'd-sync';
             else if (/update(?:DurationFormat|TomatoCountAttrKey|TomatoEstimateAttrKey|DocTitleEmbeddedTaskFocus)/.test(handlers)) sub = 'c-focus';
             else if (/(?:add|update|move|delete)DurationOption/.test(handlers)) sub = 'c-focus';

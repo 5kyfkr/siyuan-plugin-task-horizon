@@ -1685,6 +1685,16 @@
         </button>`;
     }
 
+    function __tmHandleRollupDateClick(ev) {
+        const fields = ev.target.closest('.tm-task-time-hub__date-fields:disabled');
+        if (!fields || !ev.target.closest('.tm-task-time-hub__calendar, .tm-task-time-hub__calendar-head, [data-tm-time-hub-date-card]')) return false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        fields.__tmRollupHint?.remove();
+        fields.__tmRollupHint = hint(__tmT("task.rollupDateEditHint"), 'info');
+        return true;
+    }
+
     function __tmBindTaskDateModeUpdates(popover, getTask, update) {
         return globalThis.__tmTaskMutationBus?.subscribe?.(mutation => {
             const task = getTask();
@@ -2584,6 +2594,7 @@
                 finally { setBusy(false); render(); }
                 return;
             }
+            if (__tmHandleRollupDateClick(ev)) return;
             const monthOpenBtn = target.closest('[data-tm-time-hub-month-open]');
             if (monthOpenBtn) {
                 try { ev.preventDefault(); } catch (e) {}
@@ -8041,6 +8052,7 @@
                     }
                     return;
                 }
+                if (__tmHandleRollupDateClick(ev)) return;
                 const monthOpenBtn = target.closest('[data-tm-time-hub-month-open]');
                 if (monthOpenBtn) {
                     try { ev.preventDefault(); } catch (e) {}

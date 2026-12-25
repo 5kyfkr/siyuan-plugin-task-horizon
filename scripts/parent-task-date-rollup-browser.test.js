@@ -107,6 +107,40 @@ async function setup(page, entry, theme, loadSchedules = false) {
     }, { entry, loadSchedules });
 }
 
+async function checkRollupEditHint(page, hub) {
+    const expected = '日期已由子任务汇总，切换为「手动」后可编辑';
+    const checkHint = async () => assert.deepEqual(await page.evaluate(() => hints.splice(0)), [expected]);
+    // Click by coordinates so the browser hit-tests the disabled controls.
+    const center = async locator => {
+        const box = await locator.boundingBox();
+        return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    const day = hub.locator('[data-tm-time-hub-date]');
+    const start = hub.locator('[data-tm-time-hub-date-card="startDate"]');
+    const due = hub.locator('[data-tm-time-hub-date-card="completionTime"]');
+    await page.evaluate(() => {
+        window.previousHint = window.hint;
+        window.hints = [];
+        window.hint = message => { hints.push(message); };
+    });
+    const activeField = () => hub.locator('.tm-task-time-hub__date-card.is-active').getAttribute('data-tm-time-hub-date-card');
+    const initialActive = await activeField();
+    for (const control of [day.nth(10), start, due]) {
+        await page.mouse.click(...await center(control));
+        await checkHint();
+    }
+    await page.mouse.move(...await center(day.nth(10)));
+    await page.mouse.down();
+    await page.mouse.move(...await center(day.nth(13)), { steps: 4 });
+    await page.mouse.up();
+    await checkHint();
+    await start.press('Enter');
+    await checkHint();
+    assert.equal(await activeField(), initialActive);
+    assert.deepEqual(await page.evaluate(() => dateWrites), []);
+    await page.evaluate(() => { window.hint = previousHint; });
+}
+
 async function checkScheduleRefreshInteractions(page) {
     await page.setViewportSize({ width: 1280, height: 900 });
     for (const entry of ['standalone', 'detail']) {
@@ -293,6 +327,12 @@ async function run() {
                 assert.equal(await hub.locator('fieldset').getAttribute('disabled'), '');
                 assert.equal(await hub.locator('[data-tm-time-hub-date]').first().isDisabled(), true);
                 assert.equal(await hub.locator('[data-tm-time-hub-clear-date]:visible').count(), 0);
+                if (width === 320) {
+                    await page.evaluate(() => __tmApplyDateRollupReceipt({ dateRollupUpdates: [
+                        { taskID: 'parent', documentID: 'doc', patch: { dateMode: 'rollup', startDate: '', completionTime: '' } },
+                    ] }));
+                }
+                await checkRollupEditHint(page, hub);
                 assert.deepEqual(await page.evaluate(() => undos[0].inversePatch), { dateMode: 'manual', startDate: '2026-10-01', completionTime: '2026-10-31' });
                 // A committed child edit must update an already-open center.
                 await page.evaluate(() => __tmApplyDateRollupReceipt({ dateRollupUpdates: [{ taskID: 'parent', documentID: 'doc', patch: { dateMode: 'rollup', startDate: '2026-10-19', completionTime: '2026-10-24' } }] }));

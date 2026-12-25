@@ -276,6 +276,73 @@ async function checkBoundStatusDeletion(page) {
     }
 }
 
+async function checkDocumentDeleteAndArchiveSettings(page) {
+    await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-src'));
+    const protection = page.locator('[onchange="updateProtectTasksBeforeDocumentDelete(this.checked)"]');
+    const archive = page.locator('[onchange="updateTaskCompletionArchiveMode(this.value)"]').locator('..').locator('..');
+    const explanation = await page.evaluate(() => __taskHorizonHostBridge.i18n.t('settings.theCompletedHeadingIsCreatedUsingTheTaskHeading').trim().replace(/\s+/g, ' '));
+    assert.equal(await protection.count(), 1, 'document deletion protection appears once');
+    assert.deepEqual(await protection.evaluate(el => {
+        const panel = el.closest('.tm-settings-panel');
+        return [panel.dataset.tmSettingsSubpage, panel.dataset.tmSettingsLegacySection, panel.querySelector('.tm-settings-section-title').textContent.trim()];
+    }), ['t-src', 'search', '扫描范围'], 'document deletion protection belongs to the scan scope group');
+    assert.ok(await protection.isVisible());
+    assert.ok(await archive.isHidden());
+    const protectionCopy = await protection.locator('..').locator('..').innerText();
+    assert.ok(!protectionCopy.includes(explanation));
+    assert.match(protectionCopy, /全部待办（含已完成）/, 'protection covers completed tasks');
+    assert.match(protectionCopy, /优先使用有效收集箱，其次为上次选择的有效文档/, 'settings explain the default destination order');
+    assert.match(protectionCopy, /原生删除确认框，点击“删除”后才会触发保护检查/, 'settings explain when protection follows native confirmation');
+    assert.match(protectionCopy, /此时文档尚未删除/, 'settings clarify that native confirmation does not bypass protection');
+    assert.equal(await protection.isChecked(), true, 'document deletion protection defaults on');
+    await protection.uncheck();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).protectTasksBeforeDocumentDelete === false);
+    await page.reload();
+    await page.locator('.tm-settings-v2').waitFor();
+    await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-src'));
+    assert.equal(await protection.isChecked(), false, 'an explicit opt-out survives reload');
+    await protection.check();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).protectTasksBeforeDocumentDelete === true);
+    await page.reload();
+    await page.locator('.tm-settings-v2').waitFor();
+    await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-src'));
+    assert.equal(await protection.isChecked(), true, 're-enabling protection survives reload');
+    await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-done'));
+    assert.ok(await protection.isHidden());
+    assert.ok(await archive.isVisible());
+    assert.ok(!(await archive.innerText()).replace(/\s+/g, ' ').includes(explanation), 'completion archive explanation is hidden for the default mode');
+    await page.evaluate(() => {
+        const select = document.querySelector('[onchange="updateTaskCompletionArchiveMode(this.value)"]');
+        select.value = 'heading';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).taskCompletionArchiveMode === 'heading');
+    assert.ok((await archive.innerText()).replace(/\s+/g, ' ').includes(explanation), 'completion archive explanation appears for heading mode');
+    await archive.screenshot({ path: path.join(root, 'output/playwright/completion-archive-explanation.png') });
+    await page.evaluate(() => {
+        const select = document.querySelector('[onchange="updateTaskCompletionArchiveMode(this.value)"]');
+        select.value = 'document';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).taskCompletionArchiveMode === 'document');
+    assert.ok(!(await archive.innerText()).replace(/\s+/g, ' ').includes(explanation), 'completion archive explanation is hidden for document mode');
+    await page.evaluate(() => {
+        const select = document.querySelector('[onchange="updateTaskCompletionArchiveMode(this.value)"]');
+        select.value = 'none';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('settings-test')).taskCompletionArchiveMode === 'none');
+    assert.ok(!(await archive.innerText()).replace(/\s+/g, ' ').includes(explanation), 'completion archive explanation is hidden for none mode');
+    await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-new'));
+    assert.ok(await protection.isHidden());
+    assert.ok(await archive.isHidden());
+    assert.ok(!(await page.locator('[data-tm-settings-subpage="t-new"]').allTextContents()).some(text => text.replace(/\s+/g, ' ').includes(explanation)), 'new task settings contain no completion archive explanation');
+    await page.waitForFunction(() => __settingsTest.searchIndexReady());
+    const entries = await page.evaluate(() => __settingsTest.searchEntries().filter(entry => entry.title === '删除文档前保护待办').map(entry => [entry.route.page, entry.route.sub]));
+    assert.deepEqual(entries, [['docs', 't-src']], 'settings search routes deletion protection to document sources');
+    console.log('Document deletion protection and completion archive settings placement passed');
+}
+
 async function checkRecommendedRules(page) {
     assert.deepEqual(await page.evaluate(() => __settingsTest.SettingsStore.data.customStatusOptions.map(item => item.name)),
         ['待办', '进行中', '已完成', '放弃']);
@@ -416,6 +483,7 @@ async function checkRecommendedRules(page) {
             assert.deepEqual(errors, [], 'layout checks must not cause runtime errors');
             return;
         }
+        await checkDocumentDeleteAndArchiveSettings(page);
         await checkRecommendedRules(page);
         await checkBoundStatusDeletion(page);
         await page.evaluate(() => tmOpenSettingsV2Page('docs', 't-new'));

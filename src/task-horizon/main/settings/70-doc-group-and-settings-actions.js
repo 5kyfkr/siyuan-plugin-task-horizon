@@ -3119,6 +3119,12 @@
         if (state.settingsModal) showSettings();
     };
 
+    window.updateProtectTasksBeforeDocumentDelete = async function(enabled) {
+        SettingsStore.data.protectTasksBeforeDocumentDelete = !!enabled;
+        await SettingsStore.save();
+        if (state.settingsModal) showSettings();
+    };
+
     window.updateTaskCompletionArchiveMode = async function(value) {
         SettingsStore.data.taskCompletionArchiveMode = __tmNormalizeTaskCompletionArchiveMode(value);
         await SettingsStore.save();

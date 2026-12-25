@@ -16776,8 +16776,10 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 .tm-task-time-hub__date-fields:disabled .tm-task-time-hub__date-clear { display: none; }
 .tm-task-time-hub__date-fields:disabled .tm-task-time-hub__quick-dates { display: none; }
-.tm-task-time-hub__date-fields:disabled .tm-task-time-hub__date-card { pointer-events: none; }
-.tm-task-time-hub__date-fields:disabled button { cursor: default; }
+/* Let the calendar receive clicks that disabled buttons would swallow. */
+.tm-task-time-hub__date-fields:disabled button { pointer-events: none; }
+.tm-task-time-hub__date-fields:disabled .tm-task-time-hub__date-card,
+.tm-task-time-hub__date-fields:disabled .tm-task-time-hub__calendar { cursor: not-allowed; }
 
 .tm-task-time-hub__date-cards {
     display: grid;
@@ -24500,6 +24502,140 @@ th[data-col] {
 .tm-prompt-btn-secondary {
     background: #757575;
     color: white;
+}
+
+#tm-document-delete-protection > .tm-prompt-box {
+    width: min(92vw, 420px);
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color, var(--tm-border-color));
+    background: var(--b3-theme-background, var(--tm-bg-color));
+    box-shadow: var(--b3-dialog-shadow, var(--tm-shadow));
+    color: var(--b3-theme-on-background, var(--tm-text-color));
+}
+
+#tm-document-delete-protection .tm-prompt-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 8px;
+    color: inherit;
+    font-size: 16px;
+    line-height: 1.5;
+}
+
+#tm-document-delete-protection .tm-document-delete-protection-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    color: var(--b3-theme-on-surface, var(--tm-secondary-text));
+}
+
+#tm-document-delete-protection .tm-prompt-title .tm-document-delete-protection-icon {
+    color: var(--b3-theme-primary, var(--tm-primary-color));
+}
+
+#tm-document-delete-protection .tm-document-delete-protection-message {
+    color: var(--b3-theme-on-surface, var(--tm-secondary-text));
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+#tm-document-delete-protection [data-action="target"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 36px;
+    margin: 12px 0 14px;
+    padding: 7px 10px;
+    border: 1px solid var(--b3-border-color, var(--tm-border-color));
+    border-radius: 8px;
+    background: var(--b3-theme-surface, var(--tm-hover-bg));
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+}
+
+#tm-document-delete-protection [data-target-name] {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#tm-document-delete-protection .tm-prompt-buttons {
+    gap: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--b3-border-color, var(--tm-border-color));
+}
+
+#tm-document-delete-protection .tm-prompt-btn {
+    min-width: 0;
+    min-height: 32px;
+    padding: 6px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+#tm-document-delete-protection [data-action="cancel"] {
+    margin-right: auto;
+    background: transparent;
+    color: inherit;
+}
+
+#tm-document-delete-protection [data-action="delete"] {
+    background: color-mix(in srgb, var(--b3-theme-error, var(--tm-danger-color)) 9%, transparent);
+    color: color-mix(in srgb, var(--b3-theme-error, var(--tm-danger-color)) 76%, var(--b3-theme-on-background, var(--tm-text-color)));
+}
+
+#tm-document-delete-protection [data-action="keep"] {
+    background: var(--b3-theme-primary, var(--tm-primary-color));
+    color: var(--b3-theme-on-primary, white);
+}
+
+#tm-document-delete-protection button:enabled:hover {
+    box-shadow: inset 0 0 0 999px color-mix(in srgb, currentColor 7%, transparent);
+}
+
+#tm-document-delete-protection button:focus-visible {
+    outline: 2px solid var(--b3-theme-primary, var(--tm-primary-color));
+    outline-offset: 2px;
+}
+
+#tm-document-delete-protection button:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+
+@media (max-width: 520px), (pointer: coarse) {
+    #tm-document-delete-protection .tm-prompt-btn,
+    #tm-document-delete-protection [data-action="target"] {
+        min-height: 44px;
+        font-size: 14px;
+    }
+}
+
+@media (max-width: 520px) {
+    #tm-document-delete-protection .tm-prompt-buttons {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #tm-document-delete-protection [data-action="cancel"] {
+        margin-right: 0;
+    }
+
+    #tm-document-delete-protection [data-action="keep"] {
+        grid-column: 1 / -1;
+    }
 }
 
 .tm-task-attachment-picker-box {

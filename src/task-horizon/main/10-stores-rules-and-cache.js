@@ -10468,6 +10468,7 @@
             taskDetailCompletedSubtasksVisibilityByTask: {},
             subtaskInheritedFields: __TM_SUBTASK_INHERIT_DEFAULT_FIELDS.slice(),
             newTaskDocId: '',
+            protectTasksBeforeDocumentDelete: true,
             hideInboxFromAllTab: false,
             newTaskDefaultLocationMode: 'configured',
             newTaskDailyNoteNotebookId: '',
@@ -11229,6 +11230,7 @@
                                         cloudNewTaskLocationMode = 'dailyNote';
                                     }
                                 }
+                                if (typeof cloudData.protectTasksBeforeDocumentDelete === 'boolean') this.data.protectTasksBeforeDocumentDelete = cloudData.protectTasksBeforeDocumentDelete;
                                 if (typeof cloudData.hideInboxFromAllTab === 'boolean') this.data.hideInboxFromAllTab = cloudData.hideInboxFromAllTab;
                                 if (!cloudDocIdForcedDailyNote && typeof cloudData.newTaskDefaultLocationMode === 'string') cloudNewTaskLocationMode = __tmNormalizeNewTaskDefaultLocationMode(cloudData.newTaskDefaultLocationMode);
                                 if (cloudNewTaskLocationMode) this.data.newTaskDefaultLocationMode = cloudNewTaskLocationMode;
@@ -11850,6 +11852,7 @@
             this.data.subtaskInheritedFields = __tmNormalizeSubtaskInheritedFields(Storage.get('tm_subtask_inherited_fields', this.data.subtaskInheritedFields));
             const storedNewTaskDocId = String(Storage.get('tm_new_task_doc_id', '') || '').trim();
             this.data.newTaskDocId = storedNewTaskDocId === '__dailyNote__' || storedNewTaskDocId === '__lastSelected__' ? '' : storedNewTaskDocId;
+            this.data.protectTasksBeforeDocumentDelete = !!Storage.get('tm_protect_tasks_before_document_delete', this.data.protectTasksBeforeDocumentDelete);
             this.data.hideInboxFromAllTab = !!Storage.get('tm_hide_inbox_from_all_tab', this.data.hideInboxFromAllTab);
             const storedNewTaskLocationMode = __tmNormalizeNewTaskDefaultLocationMode(Storage.get('tm_new_task_default_location_mode', this.data.newTaskDefaultLocationMode));
             this.data.newTaskDefaultLocationMode = storedNewTaskDocId === '__dailyNote__' ? 'dailyNote' : storedNewTaskLocationMode;
@@ -12495,6 +12498,7 @@
             Storage.set(__TM_TASK_DETAIL_SHOW_COMPLETED_SUBTASKS_LEGACY_KEY, {});
             Storage.set('tm_subtask_inherited_fields', __tmNormalizeSubtaskInheritedFields(this.data.subtaskInheritedFields, []));
             Storage.set('tm_new_task_doc_id', String(this.data.newTaskDocId || '').trim());
+            Storage.set('tm_protect_tasks_before_document_delete', !!this.data.protectTasksBeforeDocumentDelete);
             Storage.set('tm_hide_inbox_from_all_tab', !!this.data.hideInboxFromAllTab);
             Storage.set('tm_new_task_default_location_mode', __tmNormalizeNewTaskDefaultLocationMode(this.data.newTaskDefaultLocationMode));
             Storage.set('tm_new_task_daily_note_notebook_id', String(this.data.newTaskDailyNoteNotebookId || '').trim());
@@ -12921,6 +12925,7 @@
             this.data.quickAddFieldVisibility = __tmNormalizeQuickAddFieldVisibility(this.data.quickAddFieldVisibility);
             this.data.quickAddMobileFieldVisibility = __tmNormalizeQuickAddFieldVisibility(this.data.quickAddMobileFieldVisibility ?? this.data.quickAddFieldVisibility);
             this.data.newTaskDefaultLocationMode = __tmNormalizeNewTaskDefaultLocationMode(this.data.newTaskDefaultLocationMode);
+            this.data.protectTasksBeforeDocumentDelete = !!this.data.protectTasksBeforeDocumentDelete;
             this.data.quickAddLastLocation = __tmNormalizeQuickAddLastLocation(this.data.quickAddLastLocation);
             this.data.docDefaultTaskHeadingByDocId = __tmNormalizeDocDefaultTaskHeadingMap(this.data.docDefaultTaskHeadingByDocId);
             this.data.taskDeleteMode = __tmNormalizeTaskDeleteMode(this.data.taskDeleteMode);

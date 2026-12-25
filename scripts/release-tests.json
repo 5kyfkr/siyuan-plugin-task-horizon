@@ -133,6 +133,7 @@
     "desktop-overlay-contract.test.js"
   ],
   "browser": [
+    "document-delete-protection-browser.test.js",
     "custom-board-cache-render-browser.test.js",
     "custom-board-homepage-topbar-browser.test.js",
     "mobile-kanban-loading-browser.test.js",

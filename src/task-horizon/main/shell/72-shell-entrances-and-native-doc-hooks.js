@@ -3103,3 +3103,390 @@
             });
         } catch (e) {}
     }
+
+
+    (function __tmInitDocumentDeleteProtection() {
+    // This guard covers fetch requests in this renderer. Other clients and kernel-side deletions remain outside its scope.
+    const stateKey = '__tmDocumentDeleteProtectionState';
+    const deleteEndpoints = new Set([
+        '/api/filetree/removeDoc',
+        '/api/filetree/removeDocs',
+        '/api/filetree/removeDocByID',
+    ]);
+
+    const abortDelete = () => {
+        try { return new DOMException('Document deletion was canceled', 'AbortError'); } catch (e) {
+            const error = new Error('Document deletion was canceled');
+            error.name = 'AbortError';
+            return error;
+        }
+    };
+
+    const escapeHtml = (value) => String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const getRequestUrl = (input) => {
+        if (typeof input === 'string') return input;
+        if (input && typeof input.url === 'string') return input.url;
+        return '';
+    };
+
+    const getRequestMethod = (input, init) => String(init?.method || input?.method || 'GET').toUpperCase();
+
+    const getRequestPath = (input) => {
+        const raw = input instanceof URL ? input.href : getRequestUrl(input);
+        const base = new URL(globalThis.location?.href || 'http://localhost/');
+        try {
+            const url = new URL(raw, base);
+            return url.origin === base.origin ? url.pathname : '';
+        } catch (e) { return ''; }
+    };
+
+    const parseRequestBody = async (input, init) => {
+        const raw = init?.body;
+        if (typeof raw === 'string') {
+            try { return JSON.parse(raw); } catch (e) { return null; }
+        }
+        if (raw === undefined && typeof input?.clone === 'function') {
+            try { return await input.clone().json(); } catch (e) { return null; }
+        }
+        return null;
+    };
+
+    const getDocIdFromPath = (path) => {
+        const name = String(path || '').replace(/\\/g, '/').split('/').pop() || '';
+        const id = name.replace(/\.sy$/, '');
+        return /^[0-9]+-[a-zA-Z0-9]+$/.test(id) ? id : '';
+    };
+
+    const normalizePath = (path) => {
+        const value = String(path || '').trim().replace(/\\/g, '/');
+        if (!value) return '';
+        return value.startsWith('/') ? value : `/${value}`;
+    };
+
+    const callApi = async (url, body) => {
+        if (typeof API?.call !== 'function') {
+            throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+        }
+        const response = await API.call(url, body);
+        if (!response || response.code !== 0) {
+            throw new Error(response?.msg || __tmT('task.documentDeleteProtectionUnavailable'));
+        }
+        return response.data;
+    };
+
+    const resolveDeleteRoots = async (request) => {
+        const path = request.path;
+        if (request.endpoint === '/api/filetree/removeDoc') {
+            const id = getDocIdFromPath(path);
+            if (!id || !request.notebook) throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            return [{ id, notebook: request.notebook, path: normalizePath(path) }];
+        }
+        if (request.endpoint === '/api/filetree/removeDocByID') {
+            const id = String(request.id || '').trim();
+            if (!id) throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            const data = await callApi('/api/filetree/getPathByID', { id });
+            const resolvedId = String(data?.path ? getDocIdFromPath(data.path) : id).trim() || id;
+            return [{ id: resolvedId, notebook: String(data?.notebook || '').trim(), path: normalizePath(data?.path) }];
+        }
+        const paths = Array.from(new Set((Array.isArray(request.paths) ? request.paths : [])
+            .map(normalizePath).filter(Boolean)));
+        const roots = [];
+        for (const itemPath of paths) {
+            const id = getDocIdFromPath(itemPath);
+            if (!id) throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            const data = await callApi('/api/filetree/getPathByID', { id });
+            roots.push({
+                id,
+                notebook: String(data?.notebook || '').trim(),
+                path: normalizePath(data?.path || itemPath),
+            });
+        }
+        if (!roots.length) throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+        return roots;
+    };
+
+    const resolveDeletedDocIds = async (roots) => {
+        const docIds = new Set();
+        for (const root of roots) {
+            if (!root.id || !root.notebook || !root.path) {
+                throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            }
+            docIds.add(root.id);
+            const children = await API.getSubDocIds(root.id, { limit: 0 });
+            if (!Array.isArray(children) || children.length >= 500000) {
+                throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            }
+            children.forEach((id) => docIds.add(String(id)));
+        }
+        return docIds;
+    };
+
+    const resolveTaskRoots = (tasks) => {
+        const taskMap = new Map();
+        (Array.isArray(tasks) ? tasks : []).forEach((task) => {
+            const id = String(task?.id || '').trim();
+            if (id) taskMap.set(id, task);
+        });
+        const roots = [...taskMap.values()].filter((task) => {
+            const parentId = String(task.parent_task_id || task.parentTaskId || '').trim();
+            return !taskMap.has(parentId);
+        });
+        return { count: taskMap.size, roots, ids: [...taskMap.keys()] };
+    };
+
+    const resolveDefaultTargetDocId = async (deletedDocIds) => {
+        const lastLocation = __tmGetQuickAddLastLocation();
+        const candidates = [SettingsStore.data.newTaskDocId, lastLocation?.mode === 'doc' ? lastLocation.docId : ''];
+        for (const id of new Set(candidates.map(value => String(value || '').trim()))) {
+            if (!/^[0-9]+-[a-zA-Z0-9]+$/.test(id) || deletedDocIds.has(id)) continue;
+            try {
+                const docs = await callApi('/api/query/sql', {
+                    stmt: `SELECT id FROM blocks WHERE type = 'd' AND id = '${id}'`,
+                });
+                if (Array.isArray(docs) && docs.some(doc => doc.id === id)) return id;
+            } catch (e) {
+                // A failed default lookup leaves manual selection and cancellation available.
+            }
+        }
+        return '';
+    };
+
+    const showProtectionPrompt = (count, deletedDocIds, lifecycle, initialTargetDocId) => new Promise((resolve) => {
+        let targetDocId = initialTargetDocId;
+        const opener = document.activeElement;
+        const modal = document.createElement('div');
+        modal.id = 'tm-document-delete-protection';
+        modal.className = 'tm-prompt-modal tm-prompt-modal--mobile-safe';
+        modal.innerHTML = `
+            <div class="tm-prompt-box" role="dialog" aria-modal="true" aria-labelledby="tm-document-delete-protection-title" aria-describedby="tm-document-delete-protection-message">
+                <div class="tm-prompt-title" id="tm-document-delete-protection-title">
+                    <span class="tm-document-delete-protection-icon" aria-hidden="true">${__tmRenderLucideIcon('list-checks', '', { size: 18 })}</span>
+                    <span>${escapeHtml(__tmT('task.documentDeleteProtectionTitle'))}</span>
+                </div>
+                <div class="tm-document-delete-protection-message" id="tm-document-delete-protection-message"></div>
+                <button type="button" class="tm-btn tm-btn-secondary" data-action="target" aria-haspopup="dialog" title="${escapeHtml(__tmT('task.selectTargetDocument'))}">
+                    <span class="tm-document-delete-protection-icon" aria-hidden="true">${__tmRenderLucideIcon('file-text', '', { size: 16 })}</span>
+                    <span data-target-name></span>
+                    <span class="tm-document-delete-protection-icon" aria-hidden="true">${__tmRenderLucideIcon('caret-down', '', { size: 16 })}</span>
+                </button>
+                <div class="tm-prompt-buttons">
+                    <button type="button" class="tm-prompt-btn tm-prompt-btn-secondary" data-action="cancel"></button>
+                    <button type="button" class="tm-prompt-btn tm-prompt-btn-secondary" data-action="delete"></button>
+                    <button type="button" class="tm-prompt-btn tm-prompt-btn-primary" data-action="keep"></button>
+                </div>
+            </div>`;
+        const message = modal.querySelector('.tm-document-delete-protection-message');
+        if (message) {
+            message.textContent = __tmT('task.documentDeleteProtectionMessage', { value1: count });
+        }
+        const buttons = {
+            cancel: modal.querySelector('[data-action="cancel"]'),
+            delete: modal.querySelector('[data-action="delete"]'),
+            keep: modal.querySelector('[data-action="keep"]'),
+            target: modal.querySelector('[data-action="target"]'),
+        };
+        buttons.cancel.textContent = __tmT('common.cancel');
+        buttons.delete.textContent = __tmT('task.documentDeleteProtectionDelete');
+        buttons.keep.textContent = __tmT('task.documentDeleteProtectionKeep');
+        const renderTarget = () => {
+            buttons.target.querySelector('[data-target-name]').textContent = targetDocId
+                ? __tmT('task.documentDeleteProtectionTarget', { name: __tmResolveQuickAddDocName(targetDocId) })
+                : __tmT('task.selectTargetDocument');
+            buttons.keep.disabled = !targetDocId;
+        };
+        renderTarget();
+        document.body.appendChild(modal);
+        try { __tmApplyPopupOpenAnimation(modal, modal.querySelector('.tm-prompt-box')); } catch (e) {}
+        let settled = false;
+        let picking = false;
+        let removalObserver = null;
+        const removeFromStack = typeof __tmModalStackBind === 'function'
+            ? __tmModalStackBind(() => buttons.cancel.click()) : () => {};
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            try { removalObserver?.disconnect(); } catch (e) {}
+            removeFromStack();
+            modal.remove();
+            lifecycle.cancelPrompt = null;
+            if (picking) window.tmQuickAddCloseDocPicker?.();
+            if (opener?.isConnected) opener.focus({ preventScroll: true });
+            resolve({ action: value, targetDocId });
+        };
+        if (typeof MutationObserver === 'function') {
+            removalObserver = new MutationObserver(() => {
+                if (!modal.isConnected) finish('cancel');
+            });
+            try { removalObserver.observe(document.body, { childList: true }); } catch (e) { removalObserver = null; }
+        }
+        lifecycle.cancelPrompt = () => finish('cancel');
+        buttons.cancel.onclick = () => finish('cancel');
+        buttons.delete.onclick = () => finish('delete');
+        buttons.keep.onclick = () => { if (targetDocId) finish('keep'); };
+        buttons.target.onclick = async () => {
+            if (picking || settled) return;
+            picking = true;
+            try {
+                const selected = await window.__tmOpenTaskDocumentPicker({
+                    location: { docId: targetDocId, docMode: 'doc' },
+                    allowDailyNote: false,
+                    excludeDocIds: deletedDocIds,
+                });
+                if (settled) return;
+                if (selected?.mode === 'doc' && !deletedDocIds.has(selected.docId)) targetDocId = selected.docId;
+                renderTarget();
+            } catch (e) {
+                hint(__tmT('task.documentDeleteProtectionUnavailable'), 'error');
+            } finally {
+                picking = false;
+                if (!settled) buttons.target.focus({ preventScroll: true });
+            }
+        };
+        modal.onkeydown = (event) => {
+            if (event.key !== 'Tab') return;
+            const focusable = [...modal.querySelectorAll('button:enabled')];
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+            }
+        };
+        modal.onclick = (event) => { if (event.target === modal) finish('cancel'); };
+        buttons.cancel.focus({ preventScroll: true });
+    });
+
+    const moveTasksToDocument = async (taskInfo, targetDocId, ensureActive) => {
+        if (typeof globalThis.__tmMoveTaskToPlacement !== 'function') {
+            throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+        }
+        for (const task of taskInfo.roots) {
+            ensureActive();
+            const taskId = String(task?.id || '').trim();
+            if (!taskId) throw new Error(__tmT('task.documentDeleteProtectionMoveFailed'));
+            await globalThis.__tmMoveTaskToPlacement(taskId, targetDocId, {}, { moveToIndependentDocument: true });
+        }
+        const verification = await API.getTasksByDocument(targetDocId, 500000, {
+            fullTree: true,
+            forceFresh: true,
+            ignoreExcludeCompleted: true,
+        });
+        if (verification?.readFailure || verification?.stale || !Array.isArray(verification?.tasks)) {
+            throw new Error(__tmT('task.documentDeleteProtectionMoveFailed'));
+        }
+        const actualIds = new Set(verification.tasks.map((task) => String(task?.id || '').trim()).filter(Boolean));
+        if (taskInfo.ids.some((id) => !actualIds.has(id))) {
+            throw new Error(__tmT('task.documentDeleteProtectionMoveFailed'));
+        }
+    };
+
+    const install = () => {
+        const previous = globalThis[stateKey];
+        if (previous?.cleanup) previous.cleanup();
+        // Keep native fetch outside automatic function export tracking. This guard owns its cleanup.
+        const fetchHost = window;
+        const baseFetch = fetchHost.fetch;
+        if (typeof baseFetch !== 'function') return;
+        const inFlight = new Set();
+        const lifecycle = { active: true, cancelPrompt: null };
+        // Keep concurrent deletions from replacing an unanswered prompt.
+        let queue = Promise.resolve();
+        const readTasks = async (docIds) => {
+            const result = await API.getTasksByDocuments([...docIds], 20000, {
+                fullTree: true, forceFresh: true, ignoreExcludeCompleted: true,
+            });
+            if (result?.readFailure || result?.stale || result?.limitReached || !Array.isArray(result?.tasks)
+                || (result.totalLimit && result.tasks.length >= result.totalLimit)) {
+                throw new Error(__tmT('task.documentDeleteProtectionUnavailable'));
+            }
+            return resolveTaskRoots(result.tasks);
+        };
+        const wrappedFetch = function(input, init) {
+            const endpoint = getRequestPath(input);
+            if (getRequestMethod(input, init) !== 'POST' || !deleteEndpoints.has(endpoint)
+                || !lifecycle.active || SettingsStore?.data?.protectTasksBeforeDocumentDelete !== true) {
+                return baseFetch.call(this, input, init);
+            }
+            const signal = init?.signal || input?.signal;
+            const ensureActive = () => { if (!lifecycle.active || signal?.aborted) throw abortDelete(); };
+            const onAbort = () => lifecycle.cancelPrompt?.();
+            const key = typeof init?.body === 'string' ? `${endpoint}:${init.body}` : input;
+            if (inFlight.has(key)) return Promise.reject(abortDelete());
+            inFlight.add(key);
+            const run = queue.then(async () => {
+                ensureActive();
+                signal?.addEventListener('abort', onAbort, { once: true });
+                const body = await parseRequestBody(input, init);
+                const request = {
+                    endpoint,
+                    notebook: String(body?.notebook || '').trim(),
+                    path: normalizePath(body?.path),
+                    paths: body?.paths,
+                    id: String(body?.id || '').trim(),
+                };
+                const roots = await resolveDeleteRoots(request);
+                const deletedDocIds = await resolveDeletedDocIds(roots);
+                const taskInfo = await readTasks(deletedDocIds);
+                ensureActive();
+                if (!taskInfo.count) return baseFetch.call(this, input, init);
+                const initialTargetDocId = await resolveDefaultTargetDocId(deletedDocIds);
+                ensureActive();
+                const choice = await showProtectionPrompt(taskInfo.count, deletedDocIds, lifecycle, initialTargetDocId);
+                ensureActive();
+                if (choice.action === 'cancel') throw abortDelete();
+                if (choice.action === 'delete') return baseFetch.call(this, input, init);
+                const targetDocId = String(choice.targetDocId || '').trim();
+                if (!/^[0-9]+-[a-zA-Z0-9]+$/.test(targetDocId) || deletedDocIds.has(targetDocId)) throw abortDelete();
+                const currentDocIds = await resolveDeletedDocIds(roots);
+                if (currentDocIds.has(targetDocId)) throw new Error(__tmT('task.documentDeleteProtectionInvalidTarget'));
+                const target = await callApi('/api/query/sql', {
+                    stmt: `SELECT id FROM blocks WHERE type = 'd' AND id = '${targetDocId}'`,
+                });
+                if (!Array.isArray(target) || !target.some((doc) => doc.id === targetDocId)) {
+                    throw new Error(__tmT('task.documentDeleteProtectionInvalidTarget'));
+                }
+                try {
+                    await moveTasksToDocument(taskInfo, targetDocId, ensureActive);
+                } catch (error) {
+                    if (error?.name === 'AbortError') throw error;
+                    // Preserve successful moves in the destination while keeping deletion blocked.
+                    throw new Error(__tmT('task.documentDeleteProtectionMoveFailed'));
+                }
+                const finalDocIds = await resolveDeletedDocIds(roots);
+                if (finalDocIds.has(targetDocId)) throw new Error(__tmT('task.documentDeleteProtectionInvalidTarget'));
+                const remaining = await readTasks(finalDocIds);
+                if (remaining.count) throw new Error(__tmT('task.documentDeleteProtectionMoveFailed'));
+                ensureActive();
+                return baseFetch.call(this, input, init);
+            }).catch((error) => {
+                if (error?.name === 'AbortError') throw error;
+                hint(error?.message || __tmT('task.documentDeleteProtectionMoveFailed'), 'error');
+                throw abortDelete();
+            }).finally(() => {
+                signal?.removeEventListener('abort', onAbort);
+                inFlight.delete(key);
+            });
+            queue = run.catch(() => {});
+            return run;
+        };
+        fetchHost.fetch = wrappedFetch;
+        const cleanup = () => {
+            lifecycle.active = false;
+            lifecycle.cancelPrompt?.();
+            if (fetchHost.fetch === wrappedFetch) fetchHost.fetch = baseFetch;
+            inFlight.clear();
+            if (globalThis[stateKey]?.cleanup === cleanup) delete globalThis[stateKey];
+        };
+        globalThis[stateKey] = { cleanup, wrappedFetch, baseFetch };
+    };
+
+    globalThis.__tmInstallDocumentDeleteProtection = install;
+    globalThis.__tmCleanupDocumentDeleteProtection = () => globalThis[stateKey]?.cleanup?.();
+    install();
+})();

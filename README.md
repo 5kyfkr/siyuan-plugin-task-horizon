@@ -6,6 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.6
+
+**Document deletion protection**
+
+- Added **Protect tasks before deleting documents**, enabled by default. After you confirm SiYuan's native delete prompt, Task Horizon checks the document and its subdocuments for all tasks, including completed ones. You can move them to a selected document before deletion or delete without keeping them.
+- The destination defaults to a valid inbox, then your last selected document. You can choose another document in the prompt.
+
+**Task dates**
+
+- When a parent task's dates are rolled up from subtasks, trying to edit them now explains that you need to switch to **Manual** mode.
+
+**Settings**
+
+- The note about creating a completed-task heading appears only when heading-based archiving is selected.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.5
 
 **Task details**
@@ -19,9 +37,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Drag previews now follow the task checkbox shape, checked state, and alignment used by the real task.
 - Refined reorder-mode controls and hover, focus, and touch feedback.
 - Improved calendar side-dock expand and collapse animation in list-style views so its contents keep a stable layout during the transition.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.4
 
