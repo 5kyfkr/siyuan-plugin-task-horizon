@@ -13,6 +13,8 @@ async function run() {
             window.sideReceipts = [];
             window.sideOccurrenceWrites = [];
             window.sideRefreshes = [];
+            window.__sideHostBackCalls = 0;
+            window.goBack = () => { window.__sideHostBackCalls += 1; };
             window.tmIsTaskDone = id => window.sideTasks[id] === true;
             window.tmGetTaskRepeatRule = async () => ({ enabled: false, type: 'none' });
             window.tmSetDone = async (id, done, _event, options) => {
@@ -150,8 +152,19 @@ async function run() {
         assert.equal(await page.evaluate(() => __railHosts.state.sideDay.calendar
             .getEventById('popup-date').extendedProps.__tmTaskDone), true,
         'the popup writes the confirmed task state to the side calendar EventApi');
-        await page.mouse.click(5, 5);
+        const recurringPopupCard = popover.locator('.tm-proto-more-popover-event[data-tm-proto-event="recurring-date"]');
+        await recurringPopupCard.locator('.tm-proto-event-check').click();
+        await page.waitForFunction(() => window.sideRefreshes.length === 3);
+        assert.equal(await recurringPopupCard.locator('.tm-proto-event-check').isChecked(), true,
+            'the side-dock +N popover advances a recurring task and keeps its completed occurrence checked');
+        await recurringPopupCard.locator('.tm-proto-event-check').click();
+        await page.waitForFunction(() => window.sideRefreshes.length === 4);
+        assert.equal(await recurringPopupCard.locator('.tm-proto-event-check').isChecked(), false,
+            'the recurring task occurrence can be restored while the +N popover remains open');
+        await page.evaluate(() => window.goBack());
         await popover.waitFor({ state: 'detached' });
+        assert.equal(await page.evaluate(() => window.__sideHostBackCalls), 0,
+            'Android Back closes the side-dock +N popover without navigating the host');
         await surface.locator('[data-tm-side-day-action="toggleAllDay"]').click();
         const expandedPopupCard = surface.locator('[data-tm-proto-event="popup-date"]');
         await expandedPopupCard.waitFor();

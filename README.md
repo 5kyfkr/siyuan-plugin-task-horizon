@@ -6,6 +6,17 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.7
+
+**Calendar**
+
+- Fixed task completion in `+N` popovers across day, week, all-day, month, calendar sidebar, and mobile Dock views. Checking a recurring or standard task now completes the selected card, updates its checkbox, and supports undo.
+- Direct taps on checkboxes in calendar cards and `+N` popovers are now handled reliably.
+- Fixed calendar date pickers, schedule editors, and `+N` popovers remaining on screen after the Android system Back gesture. Back now closes the active calendar layer before passing navigation back to SiYuan.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.6
 
 **Document deletion protection**
@@ -20,9 +31,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Settings**
 
 - The note about creating a completed-task heading appears only when heading-based archiving is selected.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.5
 

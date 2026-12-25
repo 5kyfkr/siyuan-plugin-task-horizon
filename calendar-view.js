@@ -6249,6 +6249,15 @@
         const x = Number(evt?.clientX);
         const y = Number(evt?.clientY);
         const preferredEventEl = options?.preferredEventEl instanceof Element ? options.preferredEventEl : null;
+        const directCheckbox = target instanceof Element
+            ? target.closest('.tm-cal-task-event-check, .tm-proto-event-check')
+            : null;
+        if (directCheckbox instanceof HTMLInputElement && directCheckbox.type === 'checkbox') {
+            const eventEl = directCheckbox.closest?.('[data-tm-cal-event-id], [data-tm-proto-event], .tm-legacy-calendar-event')
+                || preferredEventEl
+                || directCheckbox;
+            return { kind: 'checkbox', eventEl, checkboxEl: directCheckbox };
+        }
         const candidates = collectCalendarEventHitCandidates(target, x, y, preferredEventEl);
         const fallbackEventEl = candidates[0] || (preferredEventEl instanceof Element ? preferredEventEl : null);
         for (const eventEl of candidates) {
@@ -7329,6 +7338,79 @@
         return `<button type="button" class="${classes}" ${actionAttr}="${esc(action)}" aria-expanded="${collapsed ? 'false' : 'true'}" aria-label="${esc(label)}" title="${esc(label)}"><span>${__tmT("calendar.allDay")}</span></button>`;
     }
 
+    let __tmCalendarBackBridgeWrapper = null;
+    let __tmCalendarBackBridgeOriginal = null;
+
+    function closeCalendarBackLayer() {
+        if (state.deviceScheduleModalEl) {
+            closeDeviceScheduleDialog();
+            return true;
+        }
+        if (state.modalEl) {
+            closeModal();
+            return true;
+        }
+        const eventPopover = state.__tmPrototypeEventPopover;
+        if (eventPopover) {
+            if (typeof eventPopover.onBack === 'function') {
+                try {
+                    eventPopover.onBack();
+                    return true;
+                } catch (e) {}
+            }
+            closeTrackedPrototypeEventPopover();
+            return true;
+        }
+        const morePopover = state.__tmPrototypeMorePopover;
+        if (morePopover) {
+            if (typeof morePopover.onBack === 'function') {
+                try {
+                    morePopover.onBack();
+                    return true;
+                } catch (e) {}
+            }
+            closeTrackedPrototypeMorePopover();
+            return true;
+        }
+        return false;
+    }
+
+    function ensureCalendarBackNavigationBridge() {
+        const hostGoBack = globalThis.goBack;
+        if (typeof hostGoBack !== 'function') return false;
+        if (hostGoBack === __tmCalendarBackBridgeWrapper) return true;
+        // The host assigns window.goBack during startup. Wrap the current
+        // implementation lazily so plugin load order and any later host
+        // wrappers remain intact while our portaled layers can consume Back.
+        const wrapper = function (...args) {
+            if (closeCalendarBackLayer()) return;
+            return hostGoBack.apply(this, args);
+        };
+        wrapper.__tmTaskHorizonCalendarBackBridge = true;
+        try {
+            globalThis.goBack = wrapper;
+            __tmCalendarBackBridgeWrapper = wrapper;
+            __tmCalendarBackBridgeOriginal = hostGoBack;
+            return globalThis.goBack === wrapper;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function disposeCalendarBackNavigationBridge() {
+        const wrapper = __tmCalendarBackBridgeWrapper;
+        const original = __tmCalendarBackBridgeOriginal;
+        __tmCalendarBackBridgeWrapper = null;
+        __tmCalendarBackBridgeOriginal = null;
+        if (!wrapper || globalThis.goBack !== wrapper) return false;
+        try {
+            globalThis.goBack = original;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function closeTrackedPrototypeMorePopover() {
         const current = state.__tmPrototypeMorePopover;
         if (!current) return false;
@@ -7627,6 +7709,31 @@
         return anchor;
     }
 
+    function handlePrototypeMorePopoverCheckboxClick(activeCalendar, eventEl, jsEvent) {
+        const checkbox = jsEvent?.target instanceof HTMLInputElement && jsEvent.target.type === 'checkbox'
+            ? jsEvent.target
+            : null;
+        if (!checkbox) return false;
+        try { jsEvent.stopPropagation?.(); } catch (e) {}
+        const cardEl = checkbox.closest?.('[data-tm-proto-event]') || eventEl;
+        const eventId = getCalendarEventIdFromElement(cardEl) || getCalendarEventIdFromElement(eventEl);
+        if (!eventId) return false;
+        const eventApi = getCalendarEventById(activeCalendar, eventId)
+            || getCalendarEvents(activeCalendar).find((item) => String(item?.id || '') === eventId)
+            || null;
+        if (!eventApi) return false;
+        const ext = eventApi.extendedProps || {};
+        const taskId = String(ext.__tmTaskId || ext.__tmBlockId || ext.__tmReminderBlockId || '').trim();
+        const titleEl = cardEl?.querySelector?.('.tm-proto-event-title, .tm-proto-span-title, .tm-cal-task-event-title-text, .tm-cal-task-event-title') || cardEl;
+        void handleCalendarEventCheckboxToggle(checkbox, cardEl || checkbox, titleEl, ext, taskId, {
+            jsEvent,
+            allDay: eventApi.allDay === true,
+            viewType: String(getCalendarView(activeCalendar)?.type || '').trim(),
+            eventApi,
+        }).catch(() => {});
+        return true;
+    }
+
     // Shared +N popover entry point. Main and docked timelines can use
     // different CalendarEngine instances, so the caller supplies the active
     // calendar while the markup and dismissal behavior stay identical.
@@ -7635,6 +7742,7 @@
         const date = dayKey ? new Date(`${dayKey}T00:00:00`) : null;
         if (!(date instanceof Date) || Number.isNaN(date.getTime())) return false;
         const activeCalendar = calendarOverride || state.calendar || state.sideDay?.calendar;
+        try { ensureCalendarBackNavigationBridge(); } catch (e) {}
         const settings = getSettings();
         const viewType = String(getCalendarView(activeCalendar)?.type || '').trim();
         const events = mergeCalendarAllDayReminders(getCalendarEvents(activeCalendar).filter((eventApi) => {
@@ -7679,8 +7787,7 @@
         pop.querySelectorAll('[data-tm-proto-event]').forEach((eventEl) => {
             eventEl.addEventListener('click', (event) => {
                 if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
-                    event.stopPropagation();
-                    callCalendarAdapter(activeCalendar, 'dispatchEventClick', getCalendarEventIdFromElement(eventEl), event, eventEl);
+                    handlePrototypeMorePopoverCheckboxClick(activeCalendar, eventEl, event);
                     return;
                 }
                 event.preventDefault();
@@ -7698,7 +7805,12 @@
             if (target && (pop.contains(target) || anchorEl.contains(target))) return;
             closeTrackedPrototypeMorePopover();
         };
-        state.__tmPrototypeMorePopover = { el: pop, onDocumentClick, cleanupDrag: bindPrototypeMorePopoverDrag(pop, anchorEl, activeCalendar) };
+        state.__tmPrototypeMorePopover = {
+            el: pop,
+            onDocumentClick,
+            cleanupDrag: bindPrototypeMorePopoverDrag(pop, anchorEl, activeCalendar),
+            onBack: closeTrackedPrototypeMorePopover,
+        };
         document.addEventListener('click', onDocumentClick, true);
         return true;
     }
@@ -28479,6 +28591,7 @@
 
     function showScheduleDeviceScheduleDialog(item, options) {
         closeDeviceScheduleDialog();
+        try { ensureCalendarBackNavigationBridge(); } catch (e) {}
         const opts = (options && typeof options === 'object') ? options : {};
         let currentItem = (item && typeof item === 'object') ? { ...item } : {};
         const scheduleId = String(currentItem?.id || '').trim();
@@ -29121,6 +29234,7 @@
     function openRecordModal(eventApi, options = {}) {
         if (eventApi?.extendedProps?.__tmRunning) return;
         closeModal();
+        try { ensureCalendarBackNavigationBridge(); } catch (e) {}
         const creating = options.create === true;
         const historyApi = globalThis.__dockTomato?.history;
         const editableMetadata = creating || historyApi?.supportsRecordMetadataEdit === true;
@@ -32073,6 +32187,7 @@
             if (!(anchorEl instanceof Element)) return;
             const date = dayKey ? new Date(`${dayKey}T00:00:00`) : null;
             if (!(date instanceof Date) || Number.isNaN(date.getTime())) return;
+            try { ensureCalendarBackNavigationBridge(); } catch (e) {}
             closePrototypeMorePopover();
             const activeCalendar = calendarOverride || state.calendar || calendar;
             const settings = getSettings();
@@ -32149,8 +32264,7 @@
             pop.querySelectorAll('[data-tm-proto-event]').forEach((eventEl) => {
                 eventEl.addEventListener('click', (event) => {
                     if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
-                        event.stopPropagation();
-                        callCalendarAdapter(activeCalendar, 'dispatchEventClick', getCalendarEventIdFromElement(eventEl), event, eventEl);
+                        handlePrototypeMorePopoverCheckboxClick(activeCalendar, eventEl, event);
                         return;
                     }
                     event.preventDefault();
@@ -32168,7 +32282,12 @@
                 if (target && (pop.contains(target) || anchorEl.contains(target))) return;
                 closePrototypeMorePopover();
             };
-            state.__tmPrototypeMorePopover = { el: pop, onDocumentClick, cleanupDrag: bindPrototypeMorePopoverDrag(pop, anchorEl, activeCalendar) };
+            state.__tmPrototypeMorePopover = {
+                el: pop,
+                onDocumentClick,
+                cleanupDrag: bindPrototypeMorePopoverDrag(pop, anchorEl, activeCalendar),
+                onBack: closePrototypeMorePopover,
+            };
             document.addEventListener('click', onDocumentClick, true);
         };
         // The docked day panel is rendered by a separate surface listener,
@@ -37585,6 +37704,7 @@
             return { left, right, top, bottom, width: right - left, height: bottom - top };
         };
         const showPrototypeScheduleEditorCard = (eventApi, anchorEl, options = {}) => {
+            try { ensureCalendarBackNavigationBridge(); } catch (e) {}
             const ext = eventApi?.extendedProps || {};
             const isNew = options?.isNew === true;
             const isMobileFullscreen = isNew && options?.fromDraftCard === true
@@ -39123,6 +39243,13 @@
                 onPopoverPointerDownAt,
                 onPopoverPointerEndAt,
                 onPopoverPointerDispose: disposePopoverGestureState,
+                onBack: () => {
+                    if (timeHub instanceof HTMLElement) {
+                        closeTimeHub();
+                        return;
+                    }
+                    dismiss();
+                },
             };
             highlightCalendarTomatoRelations(eventApi, anchorEl);
             document.addEventListener('pointerdown', onDocumentPointerDown, true);
@@ -39227,6 +39354,7 @@
         state.openPrototypeNewScheduleCard = openPrototypeNewScheduleCard;
         const showPrototypeEventPopover = (eventApi, anchorEl) => {
             if (!eventApi || !(anchorEl instanceof Element)) return;
+            try { ensureCalendarBackNavigationBridge(); } catch (e) {}
             const eventId = String(eventApi.id || '').trim();
             const surfaceEl = anchorEl.closest?.('[data-tm-cal-surface], [data-tm-side-proto-surface], .tm-calendar-surface, .tm-proto-side-surface') || null;
             const current = state.__tmPrototypeEventPopover;
@@ -39468,7 +39596,16 @@
             const onVisualViewportChange = onViewportChange;
             window.addEventListener('resize', onViewportChange, { passive: true });
             try { window.visualViewport?.addEventListener('resize', onVisualViewportChange, { passive: true }); window.visualViewport?.addEventListener('scroll', onVisualViewportChange, { passive: true }); } catch (e) {}
-            state.__tmPrototypeEventPopover = { el: pop, eventId, anchorEl, surfaceEl, onDocumentClick, onViewportChange, onVisualViewportChange };
+            state.__tmPrototypeEventPopover = {
+                el: pop,
+                eventId,
+                anchorEl,
+                surfaceEl,
+                onDocumentClick,
+                onViewportChange,
+                onVisualViewportChange,
+                onBack: close,
+            };
             highlightCalendarTomatoRelations(eventApi, anchorEl);
             document.addEventListener('click', onDocumentClick, true);
         };
@@ -45179,6 +45316,7 @@
         try { __tmCalendarModuleLifecycleAbort.abort(); } catch (e) {}
         unmountSideDayTimeline();
         unmount();
+        try { disposeCalendarBackNavigationBridge(); } catch (e) {}
         try { unbindScheduleReminderEngine(); } catch (e) {}
         try { unbindCalendarSubscriptionPublisher(); } catch (e) {}
         try { globalThis.__taskHorizonSyncCalendarSubscriptionTopBar?.({ enabled: false, running: false }); } catch (e) {}
