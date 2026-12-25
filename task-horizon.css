@@ -14542,6 +14542,140 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     background: transparent;
 }
 
+.tm-task-detail-subtask-reorder-btn.is-active {
+    color: var(--tm-primary-color);
+    border-color: color-mix(in srgb, var(--tm-primary-color) 45%, var(--tm-border-color));
+    background: color-mix(in srgb, var(--tm-primary-color) 10%, transparent);
+}
+
+.tm-task-detail-subtask-reorder-btn:not(.is-active),
+.tm-task-detail-subtask-reorder-btn:not(.is-active):hover {
+    color: var(--tm-secondary-text);
+    border-color: var(--tm-border-color);
+    background: color-mix(in srgb, var(--tm-bg-color) 92%, var(--tm-input-bg));
+}
+
+.tm-task-detail-subtask-reorder-btn:not(.is-active):focus-visible {
+    color: var(--tm-secondary-text);
+    border-color: color-mix(in srgb, var(--tm-primary-color) 28%, var(--tm-border-color));
+    background: color-mix(in srgb, var(--tm-bg-color) 86%, var(--tm-input-bg));
+    box-shadow: 0 0 0 1px var(--tm-primary-color);
+}
+
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle],
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:hover,
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:focus-visible {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: var(--tm-secondary-text);
+    transition: none;
+    cursor: grab;
+    touch-action: none;
+    -webkit-touch-callout: none;
+    user-select: none;
+}
+
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:focus-visible {
+    outline: 1px solid var(--tm-primary-color);
+    outline-offset: -4px;
+}
+
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:hover {
+    color: var(--tm-text-color);
+}
+
+/* Keep reorder handles visually prominent for the entire active mode,
+   including completed rows whose title is intentionally muted. */
+[data-tm-detail-subtask-reorder] .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle],
+[data-tm-detail-subtask-reorder] .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:focus-visible {
+    color: var(--tm-primary-color);
+    opacity: 1;
+}
+
+[data-tm-detail-subtask-reorder] .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:hover {
+    color: var(--tm-text-color);
+    opacity: 1;
+}
+
+[data-tm-detail-subtask-reorder] .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--tm-primary-color) 72%, transparent);
+    outline-offset: -3px;
+}
+
+.tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:disabled {
+    cursor: default;
+    opacity: .4;
+}
+
+[data-tm-detail-subtask-reorder] .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:disabled {
+    color: color-mix(in srgb, var(--tm-primary-color) 55%, var(--tm-secondary-text));
+    opacity: .55;
+}
+
+.is-subtask-reordering .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle],
+.is-subtask-reordering .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:hover,
+.is-subtask-reordering .tm-task-detail-subtask-action[data-tm-detail-subtask-reorder-handle]:focus-visible {
+    color: inherit;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    outline: none;
+}
+
+.is-subtask-reordering,
+.is-subtask-reordering * {
+    cursor: grabbing !important;
+    user-select: none !important;
+}
+
+.tm-task-detail-subtask.is-subtask-dragging {
+    opacity: .45;
+}
+
+.tm-task-detail-subtask-ghost {
+    position: fixed !important;
+    z-index: 2147483647 !important;
+    display: flex !important;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--tm-primary-color) 48%, var(--tm-border-color));
+    border-radius: calc(var(--radius) - 2px);
+    background: var(--tm-card-bg, var(--tm-bg-color, #fff));
+    color: var(--tm-text-color);
+    opacity: .52;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, .24), 0 2px 7px rgba(15, 23, 42, .14);
+    pointer-events: none !important;
+    transform: scale(1.015);
+    transform-origin: top left;
+    will-change: left, top;
+}
+
+.tm-task-detail-subtask-ghost .tm-task-detail-subtask-main input.tm-task-checkbox {
+    position: relative !important;
+    top: auto !important;
+    align-self: flex-start !important;
+    margin: var(--tm-task-detail-subtask-checkbox-offset) 0 0 0 !important;
+    transform: none !important;
+    vertical-align: top !important;
+}
+
+.tm-task-detail-subtask.is-subtask-drop-before::after,
+.tm-task-detail-subtask.is-subtask-drop-after::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--tm-primary-color);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.tm-task-detail-subtask.is-subtask-drop-before::after { top: -2px; }
+.tm-task-detail-subtask.is-subtask-drop-after::after { bottom: -2px; }
+
 .tm-task-detail-subtask-footer {
     display: flex;
     align-items: center;

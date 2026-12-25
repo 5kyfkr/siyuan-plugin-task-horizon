@@ -1388,6 +1388,7 @@
             replaceAttrValue(el, 'data-tm-detail-id');
             replaceAttrValue(el, 'data-tm-detail-subtask-content');
             replaceAttrValue(el, 'data-tm-detail-open-child');
+            replaceAttrValue(el, 'data-tm-detail-subtask-action');
             replaceAttrValue(el, 'data-tm-detail-subtask-menu');
             replaceAttrValue(el, 'data-tm-task-id');
             replaceAttrValue(el, 'data-parent-task-id');
@@ -1404,7 +1405,7 @@
         };
         try {
             document.querySelectorAll(
-                `[data-id="${escTmp}"], [data-task-id="${escTmp}"], [data-tm-detail-task-id="${escTmp}"], [data-tm-detail-id="${escTmp}"], [data-tm-detail-subtask-content="${escTmp}"], [data-tm-detail-open-child="${escTmp}"], [data-tm-detail-subtask-menu="${escTmp}"], [data-tm-task-id="${escTmp}"], [data-parent-task-id="${escTmp}"], [data-tm-parent-task-id="${escTmp}"]`
+                `[data-id="${escTmp}"], [data-task-id="${escTmp}"], [data-tm-detail-task-id="${escTmp}"], [data-tm-detail-id="${escTmp}"], [data-tm-detail-subtask-content="${escTmp}"], [data-tm-detail-open-child="${escTmp}"], [data-tm-detail-subtask-action="${escTmp}"], [data-tm-detail-subtask-menu="${escTmp}"], [data-tm-task-id="${escTmp}"], [data-parent-task-id="${escTmp}"], [data-tm-parent-task-id="${escTmp}"]`
             ).forEach((el) => {
                 replaceElementTaskRefs(el);
             });

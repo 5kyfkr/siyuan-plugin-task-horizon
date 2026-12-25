@@ -19563,6 +19563,10 @@ return Number(state.contextInteractionQuietUntil || 0);
         if (!(sheet instanceof HTMLElement)) {
             return;
         }
+        if (sheet.hasAttribute?.('data-tm-detail-subtask-reorder-sheet')
+            || sheet.querySelector?.('[data-tm-detail-subtask-reorder]')) {
+            return;
+        }
         const target = ev?.target;
         if (!(target instanceof Element)) {
             return;
@@ -20437,6 +20441,7 @@ return Number(state.contextInteractionQuietUntil || 0);
     }
 
     const __tmPhosphorBoldPaths = {
+        'grip-vertical': 'M104,64a12,12,0,1,1-24,0a12,12,0,0,1,24,0ZM176,64a12,12,0,1,1-24,0a12,12,0,0,1,24,0ZM104,128a12,12,0,1,1-24,0a12,12,0,0,1,24,0ZM176,128a12,12,0,1,1-24,0a12,12,0,0,1,24,0ZM104,192a12,12,0,1,1-24,0a12,12,0,0,1,24,0ZM176,192a12,12,0,1,1-24,0a12,12,0,0,1,24,0Z',
         'arrow-up-right': 'M204,64V168a12,12,0,0,1-24,0V93L72.49,200.49a12,12,0,0,1-17-17L163,76H88a12,12,0,0,1,0-24H192A12,12,0,0,1,204,64Z',
         'pencil-simple': 'M230.14,70.54,185.46,25.85a20,20,0,0,0-28.29,0L33.86,149.17A19.85,19.85,0,0,0,28,163.31V208a20,20,0,0,0,20,20H92.69a19.86,19.86,0,0,0,14.14-5.86L230.14,98.82a20,20,0,0,0,0-28.28ZM91,204H52V165l84-84,39,39ZM192,103,153,64l18.34-18.34,39,39Z',
         'alarm-clock': 'M128,36A100,100,0,1,0,228,136,100.11,100.11,0,0,0,128,36Zm0,176a76,76,0,1,1,76-76A76.08,76.08,0,0,1,128,212ZM32.49,72.49a12,12,0,1,1-17-17l32-32a12,12,0,1,1,17,17Zm208,0a12,12,0,0,1-17,0l-32-32a12,12,0,1,1,17-17l32,32A12,12,0,0,1,240.49,72.49ZM176,124a12,12,0,0,1,0,24H128a12,12,0,0,1-12-12V88a12,12,0,0,1,24,0v36Z',

@@ -12652,14 +12652,14 @@ return false;
         return text ? `${icon}<span class="tm-task-detail-core-chip__text">${esc(text)}</span>` : icon;
     }
 
-    function __tmBuildTaskDetailSubtasksHtml(task) {
+    function __tmBuildTaskDetailSubtasksHtml(task, options = {}) {
         const allChildren = Array.isArray(task?.children)
             ? task.children.slice()
             : [];
         if (!allChildren.length) {
             return '';
         }
-        const showCompletedSubtasks = __tmShouldShowCompletedSubtasksForTask(task?.id);
+        const showCompletedSubtasks = options.showCompletedSubtasks === true || __tmShouldShowCompletedSubtasksForTask(task?.id);
         const children = __tmBuildTaskDetailSubtaskTree(allChildren, showCompletedSubtasks);
         if (!children.length) {
             return `<div class="tm-task-detail-empty">${__tmT("task.completedSubtasksUnderThisParentAreHidden")}</div>`;
@@ -12695,7 +12695,7 @@ return false;
                         <div class="tm-task-detail-subtask-trailing">
                             ${childStatsHtml}
                             <div class="tm-task-detail-subtask-actions">
-                                <button type="button" class="bc-btn bc-btn--sm tm-task-detail-subtask-action" data-tm-detail-open-child="${esc(tid)}"${__tmBuildTooltipAttrs(__tmT("task.openSubtaskDetails"), { side: 'bottom' })}>${__tmRenderLucideIcon('chevron-right')}</button>
+                                <button type="button" class="bc-btn bc-btn--sm tm-task-detail-subtask-action" data-tm-detail-subtask-action="${esc(tid)}" data-tm-detail-open-child="${esc(tid)}"${__tmBuildTooltipAttrs(__tmT("task.openSubtaskDetails"), { side: 'bottom' })}>${__tmRenderLucideIcon('chevron-right')}</button>
                             </div>
                         </div>
                     </div>

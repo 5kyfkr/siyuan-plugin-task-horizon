@@ -3193,6 +3193,12 @@
         try { root.__tmTaskDetailFocusAbortController?.abort?.(); } catch (e) {}
         try { root.__tmTaskDetailAbortController?.abort?.(); } catch (e) {}
         root.__tmTaskDetailUnstack?.();
+        delete root.dataset.tmDetailSubtaskReorder;
+        const detailSheet = root.closest?.('#tmTaskDetailSheet');
+        if (detailSheet instanceof HTMLElement) {
+            detailSheet.removeAttribute('data-tm-detail-subtask-reorder-sheet');
+            detailSheet.classList.remove('tm-task-detail-sheet--subtask-reordering');
+        }
         delete root.__tmTaskDetailUnstack;
         __tmTaskDetailFocusRoots.delete(root);
         try { delete root.__tmTaskDetailAbortController; } catch (e) {}
@@ -3919,6 +3925,374 @@
         return Number.isInteger(index) && index >= 0 && index < paths.length ? index : -1;
     }
 
+    function __tmResolveTaskDetailSubtaskReorder(owner, sourceId, targetId, mode) {
+        if (!sourceId || !targetId || sourceId === targetId || !['before', 'after'].includes(mode)) return null;
+        let source = null;
+        let target = null;
+        const visit = (parent) => {
+            const siblings = Array.isArray(parent?.children) ? parent.children : [];
+            siblings.forEach((task, index) => {
+                const parentId = __tmResolveTaskDetailParentTaskId(task) || String(parent.id || '').trim();
+                // Validate model parent IDs as well as the rendered tree membership.
+                if (parentId === String(parent.id || '').trim()) {
+                    const entry = { task, parentId, siblings, index };
+                    if (task.id === sourceId) source = entry;
+                    if (task.id === targetId) target = entry;
+                }
+                if (!source || !target) visit(task);
+            });
+        };
+        visit(owner);
+        if (!source || !target || source.parentId !== target.parentId || source.siblings !== target.siblings) return null;
+        if (!__tmTaskSupportsRowDrop(source.task) || !__tmTaskSupportsRowDrop(target.task)) return null;
+        if (source.index === target.index + (mode === 'before' ? -1 : 1)) return null;
+        return { sourceTask: source.task, parentTaskId: source.parentId };
+    }
+
+    function __tmBindTaskDetailSubtaskReorder(root, { getTask, on, signal }) {
+        const ownerId = String(getTask()?.id || '').trim();
+        let enabled = root.dataset.tmDetailSubtaskReorder === ownerId;
+        let pending = false;
+        let drag = null;
+        let touchFallbackActive = false;
+        const isActive = () => !signal.aborted && String(getTask()?.id || '').trim() === ownerId;
+        const getDetailSheet = () => root.closest?.('#tmTaskDetailSheet');
+        const syncDetailSheetReorderLock = () => {
+            const sheet = getDetailSheet();
+            if (!(sheet instanceof HTMLElement)) return;
+            sheet.toggleAttribute('data-tm-detail-subtask-reorder-sheet', enabled);
+            sheet.classList.toggle('tm-task-detail-sheet--subtask-reordering', enabled);
+        };
+        const sync = () => {
+            if (!isActive()) return;
+            const count = root.querySelector('.tm-task-detail-section--subtasks .tm-task-detail-section-count');
+            const tools = count?.closest('.tm-task-detail-section-tools');
+            let toggle = root.querySelector('[data-tm-detail-toggle-subtask-reorder]');
+            if (tools) {
+                if (!toggle) {
+                    toggle = document.createElement('button');
+                    toggle.type = 'button';
+                    toggle.className = 'bc-btn bc-btn--sm tm-task-detail-subtask-visibility-btn tm-task-detail-subtask-reorder-btn';
+                    toggle.setAttribute('data-tm-detail-toggle-subtask-reorder', '');
+                    toggle.innerHTML = __tmRenderLucideIcon('grip-vertical');
+                }
+                const visibility = tools.querySelector('[data-tm-detail-toggle-completed-subtasks]');
+                tools.insertBefore(toggle, visibility || count);
+                toggle.disabled = false;
+                toggle.classList.toggle('is-active', enabled);
+                toggle.setAttribute('aria-pressed', String(enabled));
+                const label = __tmT(enabled ? 'task.exitSubtaskReorderMode' : 'task.enterSubtaskReorderMode');
+                __tmApplyTooltipAttrsToElement(toggle, label, { side: 'bottom' });
+                toggle.setAttribute('aria-label', label);
+            } else {
+                toggle?.remove();
+                enabled = false;
+            }
+            if (enabled) root.dataset.tmDetailSubtaskReorder = ownerId;
+            else delete root.dataset.tmDetailSubtaskReorder;
+            syncDetailSheetReorderLock();
+            const visibility = root.querySelector('[data-tm-detail-toggle-completed-subtasks]');
+            if (visibility) visibility.disabled = enabled;
+            root.querySelectorAll('[data-tm-detail-subtask-action]').forEach((button) => {
+                const id = button.getAttribute('data-tm-detail-subtask-action');
+                const wasHandle = button.hasAttribute('data-tm-detail-subtask-reorder-handle');
+                button.toggleAttribute('data-tm-detail-subtask-reorder-handle', enabled);
+                if (enabled) button.removeAttribute('data-tm-detail-open-child');
+                else button.setAttribute('data-tm-detail-open-child', id);
+                const task = globalThis.__tmTaskBoundary?.getTask?.(id);
+                button.disabled = enabled && (pending || !task || !__tmTaskSupportsRowDrop(task));
+                if (enabled !== wasHandle) {
+                    button.innerHTML = __tmRenderLucideIcon(enabled ? 'grip-vertical' : 'chevron-right');
+                    const label = __tmT(enabled ? 'task.dragToReorderSubtask' : 'task.openSubtaskDetails');
+                    __tmApplyTooltipAttrsToElement(button, label, { side: 'bottom' });
+                    button.setAttribute('aria-label', label);
+                }
+            });
+        };
+        const createDragGhost = () => {
+            if (!drag || drag.ghost || !drag.source?.isConnected) return;
+            const sourceRow = drag.source.querySelector(':scope > .tm-task-detail-subtask-row');
+            if (!(sourceRow instanceof HTMLElement)) return;
+            const rect = sourceRow.getBoundingClientRect();
+            const ghost = sourceRow.cloneNode(true);
+            ghost.classList.add('tm-task-detail-subtask-ghost');
+            const styleScope = drag.source.closest('.tm-modal--task-checkbox-circle, .tm-task-detail--task-checkbox-circle');
+            ['tm-modal--task-checkbox-circle', 'tm-task-detail--task-checkbox-circle'].forEach((className) => {
+                if (styleScope?.classList.contains(className)) ghost.classList.add(className);
+            });
+            ghost.setAttribute('aria-hidden', 'true');
+            ghost.removeAttribute('data-tm-detail-subtask-menu');
+            ghost.removeAttribute('tabindex');
+            ghost.querySelectorAll('*').forEach((node) => {
+                Array.from(node.attributes).forEach((attribute) => {
+                    if (attribute.name.startsWith('data-tm-') || attribute.name === 'tabindex' || attribute.name.startsWith('on')) {
+                        node.removeAttribute(attribute.name);
+                    }
+                });
+                node.setAttribute('aria-hidden', 'true');
+            });
+            const sourceCheckboxes = sourceRow.querySelectorAll('input.tm-task-checkbox');
+            const ghostCheckboxes = ghost.querySelectorAll('input.tm-task-checkbox');
+            sourceCheckboxes.forEach((sourceCheckbox, index) => {
+                const ghostCheckbox = ghostCheckboxes[index];
+                if (!(ghostCheckbox instanceof HTMLInputElement)) return;
+                const computed = getComputedStyle(sourceCheckbox);
+                try {
+                    ghostCheckbox.checked = sourceCheckbox.checked;
+                    ghostCheckbox.indeterminate = sourceCheckbox.indeterminate;
+                    ghostCheckbox.disabled = sourceCheckbox.disabled;
+                } catch (e) {}
+                ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height', 'border-radius',
+                    'border-width', 'border-style', 'border-color', 'background', 'background-color',
+                    'background-image', 'box-sizing', 'margin', 'position', 'top', 'right', 'bottom', 'left',
+                    'display', 'flex', 'flex-basis', 'align-self', 'opacity', 'box-shadow', 'transform',
+                    'transform-origin', 'vertical-align', 'appearance', '-webkit-appearance', '-webkit-mask',
+                    'mask', '-webkit-mask-image', 'mask-image', '-webkit-mask-repeat', 'mask-repeat',
+                    '-webkit-mask-size', 'mask-size'].forEach((property) => {
+                    const value = computed.getPropertyValue(property);
+                    if (value) ghostCheckbox.style.setProperty(property, value, 'important');
+                });
+            });
+            ghost.style.width = `${Math.max(1, rect.width)}px`;
+            ghost.style.left = '0px';
+            ghost.style.top = '0px';
+            document.body.appendChild(ghost);
+            drag.ghost = ghost;
+            drag.ghostOffsetX = Math.max(0, Math.min(rect.width, drag.startX - rect.left));
+            drag.ghostOffsetY = Math.max(0, Math.min(rect.height, drag.startY - rect.top));
+            updateGhostPosition();
+        };
+        const updateGhostPosition = () => {
+            if (!drag?.ghost) return;
+            drag.ghost.style.left = `${Math.round(drag.x - (drag.ghostOffsetX || 0))}px`;
+            drag.ghost.style.top = `${Math.round(drag.y - (drag.ghostOffsetY || 0))}px`;
+        };
+        const clearDrag = () => {
+            if (!drag) return;
+            const previous = drag;
+            drag = null;
+            cancelAnimationFrame(previous.frame);
+            previous.source.classList.remove('is-subtask-dragging');
+            previous.target?.classList.remove('is-subtask-drop-before', 'is-subtask-drop-after');
+            try { previous.ghost?.remove(); } catch (e) {}
+            root.classList.remove('is-subtask-reordering');
+            try { previous.handle.releasePointerCapture(previous.pointerId); } catch (e) {}
+        };
+        const commit = async (sourceId, targetId, mode) => {
+            if (!enabled || pending || !isActive() || !__tmResolveTaskDetailSubtaskReorder(getTask(), sourceId, targetId, mode)) return;
+            pending = true;
+            sync();
+            try {
+                if (await root.__tmTaskDetailFlushSave?.({ waitForCommit: true, showHint: false, preserveFocus: true, skipRerender: true }) === false) return;
+                if (!enabled || !isActive()) return;
+                const plan = __tmResolveTaskDetailSubtaskReorder(getTask(), sourceId, targetId, mode);
+                if (!plan || !__tmEnsureEditableTaskLike(plan.sourceTask, __tmT('task.dragMove'))) return;
+                const payload = await __tmBuildTaskRowMovePayload(sourceId, targetId, mode);
+                if (!enabled || !isActive() || !__tmResolveTaskDetailSubtaskReorder(getTask(), sourceId, targetId, mode)) return;
+                if (String(payload.targetParentTaskId || '').trim() !== plan.parentTaskId) return;
+                const moveTask = globalThis.__tmRequireTaskMutation?.('moveTask');
+                if (typeof moveTask !== 'function') throw new Error(__tmT('task.taskWriteQueueIsNotReadyMovetask'));
+                await moveTask(sourceId, { ...payload, preserveRenderWindow: true, preserveTargetCollapse: true }, { wait: true, showErrorHint: false });
+            } catch (error) {
+                if (isActive()) hint(__tmT('task.moveFailed', { message: error?.message || error }), 'error');
+            } finally {
+                pending = false;
+                sync();
+            }
+        };
+        const updateTarget = () => {
+            if (!drag || !drag.started) return;
+            drag.target?.classList.remove('is-subtask-drop-before', 'is-subtask-drop-after');
+            drag.target = null;
+            const row = document.elementFromPoint(drag.x, drag.y)?.closest('[data-tm-detail-subtask-menu]');
+            if (!row || !root.contains(row) || drag.source.contains(row)) return;
+            const targetId = String(row.getAttribute('data-tm-detail-subtask-menu') || '').trim();
+            const rect = row.getBoundingClientRect();
+            const mode = drag.y < rect.top + rect.height / 2 ? 'before' : 'after';
+            if (!__tmResolveTaskDetailSubtaskReorder(getTask(), drag.sourceId, targetId, mode)) return;
+            drag.target = row.closest('.tm-task-detail-subtask');
+            drag.targetId = targetId;
+            drag.mode = mode;
+            drag.target.classList.add(`is-subtask-drop-${mode}`);
+        };
+        const scrollDrag = () => {
+            if (!drag) return;
+            if (!isActive() || !drag.source.isConnected) { clearDrag(); return; }
+            const rect = drag.scroller.getBoundingClientRect();
+            const top = Math.max(0, rect.top);
+            const bottom = Math.min(window.innerHeight, rect.bottom);
+            if (drag.y >= top && drag.y <= bottom) {
+                const delta = drag.y < top + 36 ? -10 : (drag.y > bottom - 36 ? 10 : 0);
+                if (delta) { drag.scroller.scrollTop += delta; updateTarget(); }
+            }
+            drag.frame = requestAnimationFrame(scrollDrag);
+        };
+        const readTouchPoint = (event, identifier = null) => {
+            const activeTouches = event?.touches?.length
+                ? Array.from(event.touches)
+                : Array.from(event?.changedTouches || []);
+            const touch = activeTouches.find((item) => identifier == null || item.identifier === identifier) || activeTouches[0];
+            if (!touch) return null;
+            return {
+                identifier: touch.identifier,
+                x: Number(touch.clientX) || 0,
+                y: Number(touch.clientY) || 0,
+            };
+        };
+        const startDrag = ({ handle, pointerId, x, y, inputType, event }) => {
+            if (!enabled || pending || !isActive() || !(handle instanceof HTMLElement) || handle.disabled) return false;
+            if (root.querySelector('[data-composing="true"]')) return false;
+            const sourceId = String(handle.getAttribute('data-tm-detail-subtask-action') || '').trim();
+            if (!sourceId || !__tmEnsureEditableTaskLike(sourceId, __tmT('task.dragMove'))) return false;
+            try { if (typeof __tmHideFloatingTooltip === 'function') __tmHideFloatingTooltip(); } catch (e) {}
+            event?.preventDefault?.();
+            event?.stopPropagation?.();
+            clearDrag();
+            const source = handle.closest('.tm-task-detail-subtask');
+            if (!(source instanceof HTMLElement)) return false;
+            let scroller = source.parentElement;
+            while (scroller !== root && scroller instanceof HTMLElement && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+                scroller = scroller.parentElement;
+            }
+            if (!(scroller instanceof HTMLElement)) scroller = root;
+            drag = {
+                sourceId,
+                source,
+                handle,
+                pointerId,
+                inputType,
+                x,
+                y,
+                startX: x,
+                startY: y,
+                scroller,
+                frame: 0,
+                started: false,
+                target: null,
+                ghost: null,
+            };
+            if (inputType === 'pointer') {
+                try { handle.setPointerCapture(pointerId); } catch (e) {}
+            }
+            createDragGhost();
+            drag.source.classList.add('is-subtask-dragging');
+            root.classList.add('is-subtask-reordering');
+            return true;
+        };
+        const moveDrag = (x, y, event) => {
+            if (!drag) return;
+            event?.preventDefault?.();
+            drag.x = x;
+            drag.y = y;
+            updateGhostPosition();
+            if (!drag.started) {
+                if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 5) return;
+                drag.started = true;
+                try { if (typeof __tmHideFloatingTooltip === 'function') __tmHideFloatingTooltip(); } catch (e) {}
+                drag.frame = requestAnimationFrame(scrollDrag);
+            }
+            updateTarget();
+        };
+        const finishDrag = () => {
+            if (!drag) return;
+            updateTarget();
+            const { sourceId, targetId, mode, target } = drag;
+            clearDrag();
+            if (target) void commit(sourceId, targetId, mode);
+        };
+        on(root, 'click', (event) => {
+            const toggle = event.target.closest?.('[data-tm-detail-toggle-subtask-reorder]');
+            const handle = event.target.closest?.('[data-tm-detail-subtask-reorder-handle]');
+            if (!toggle && !handle) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!toggle || !isActive()) return;
+            clearDrag();
+            enabled = !enabled;
+            sync();
+            if (isActive()) root.__tmTaskDetailProjectSubtasks?.();
+            sync();
+        });
+        const suppressReorderContextMenu = (event) => {
+            if (!enabled || !isActive()) return;
+            const target = event?.target instanceof Element ? event.target : null;
+            if (!(target && root.contains(target))) return;
+            try { event.preventDefault(); } catch (e) {}
+            try { event.stopPropagation(); } catch (e) {}
+            try { event.stopImmediatePropagation?.(); } catch (e) {}
+            try { if (typeof __tmHideFloatingTooltip === 'function') __tmHideFloatingTooltip(); } catch (e) {}
+        };
+        on(root, 'contextmenu', suppressReorderContextMenu, { capture: true });
+        on(document, 'contextmenu', suppressReorderContextMenu, { capture: true });
+        on(root, 'pointerdown', (event) => {
+            if (touchFallbackActive) return;
+            const handle = event.target.closest?.('[data-tm-detail-subtask-reorder-handle]');
+            if (!enabled || pending || !isActive() || !handle || handle.disabled || event.button !== 0 || event.isPrimary === false) return;
+            startDrag({ handle, pointerId: event.pointerId, x: event.clientX, y: event.clientY, inputType: 'pointer', event });
+        });
+        on(root, 'touchstart', (event) => {
+            const handle = event.target.closest?.('[data-tm-detail-subtask-reorder-handle]');
+            const point = readTouchPoint(event);
+            if (!handle || !point) return;
+            if (startDrag({ handle, pointerId: `touch:${point.identifier}`, x: point.x, y: point.y, inputType: 'touch', event })) {
+                touchFallbackActive = true;
+            }
+        }, { capture: true, passive: false });
+        on(document, 'pointermove', (event) => {
+            if (!drag || drag.inputType !== 'pointer' || drag.pointerId !== event.pointerId) return;
+            moveDrag(event.clientX, event.clientY, event);
+        }, { capture: true, passive: false });
+        on(document, 'pointerup', (event) => {
+            if (!drag || drag.inputType !== 'pointer' || drag.pointerId !== event.pointerId) return;
+            finishDrag();
+        }, { capture: true });
+        on(document, 'touchmove', (event) => {
+            if (!drag || drag.inputType !== 'touch') return;
+            const identifier = Number(String(drag.pointerId).replace(/^touch:/, ''));
+            const point = readTouchPoint(event, identifier);
+            if (!point) return;
+            moveDrag(point.x, point.y, event);
+        }, { capture: true, passive: false });
+        on(document, 'touchend', (event) => {
+            if (!drag || drag.inputType !== 'touch') {
+                touchFallbackActive = false;
+                return;
+            }
+            const identifier = Number(String(drag.pointerId).replace(/^touch:/, ''));
+            const point = readTouchPoint(event, identifier);
+            if (point) {
+                drag.x = point.x;
+                drag.y = point.y;
+            }
+            finishDrag();
+            touchFallbackActive = false;
+        }, { capture: true });
+        on(document, 'touchcancel', () => {
+            touchFallbackActive = false;
+            if (drag?.inputType === 'touch') clearDrag();
+        }, { capture: true });
+        on(document, 'pointercancel', (event) => {
+            if (!drag || drag.inputType !== 'pointer' || drag.pointerId !== event.pointerId) return;
+            clearDrag();
+        }, { capture: true });
+        on(root, 'lostpointercapture', (event) => {
+            if (drag?.inputType === 'pointer' && drag.pointerId === event.pointerId) clearDrag();
+        });
+        on(window, 'blur', () => { touchFallbackActive = false; clearDrag(); });
+        on(document, 'keydown', (event) => {
+            if (event.key === 'Escape' && drag) { event.preventDefault(); clearDrag(); }
+        });
+        signal.addEventListener('abort', () => {
+            clearDrag();
+            const sheet = getDetailSheet();
+            if (sheet instanceof HTMLElement) {
+                sheet.removeAttribute('data-tm-detail-subtask-reorder-sheet');
+                sheet.classList.remove('tm-task-detail-sheet--subtask-reordering');
+            }
+        }, { once: true });
+        return { sync };
+    }
+
     function __tmBindTaskDetailEditor(root, taskId, options = {}) {
         if (!(root instanceof Element)) return;
         const opts = (options && typeof options === 'object') ? options : {};
@@ -4434,11 +4808,12 @@
             let btn = root.querySelector('[data-tm-detail-toggle-completed-subtasks]');
             if (!children.length || !(count instanceof HTMLElement) || !(tools instanceof HTMLElement)) {
                 try { btn?.remove?.(); } catch (e) {}
+                subtaskReorder.sync();
                 return false;
             }
-            const showCompletedSubtasks = typeof __tmShouldShowCompletedSubtasksForTask === 'function'
+            const showCompletedSubtasks = root.dataset.tmDetailSubtaskReorder === String(task?.id || '').trim() || (typeof __tmShouldShowCompletedSubtasksForTask === 'function'
                 ? __tmShouldShowCompletedSubtasksForTask(getBoundTaskId() || taskId)
-                : true;
+                : true);
             const action = showCompletedSubtasks ? __tmT("task.hideCompletedTasks") : __tmT("task.showCompletedTasks");
             if (!(btn instanceof HTMLButtonElement)) {
                 btn = document.createElement('button');
@@ -4452,8 +4827,10 @@
             btn.innerHTML = __tmRenderLucideIcon(showCompletedSubtasks ? 'check-circle-2' : 'circle');
             try { __tmApplyTooltipAttrsToElement(btn, action, { side: 'bottom' }); } catch (e) {}
             try { btn.setAttribute('aria-label', action); } catch (e) {}
+            subtaskReorder.sync();
             return true;
         };
+        const subtaskReorder = __tmBindTaskDetailSubtaskReorder(root, { getTask: getBoundTask, on, signal: abortController.signal });
         let activeInlinePopover = null;
         let activeInlinePopoverTrigger = null;
         let activeInlinePopoverTriggerRect = null;
@@ -8523,9 +8900,9 @@
             });
         };
         const buildSubtaskProjectionSignature = (task) => {
-            const showCompletedSubtasks = typeof __tmShouldShowCompletedSubtasksForTask === 'function'
+            const showCompletedSubtasks = root.dataset.tmDetailSubtaskReorder === String(task?.id || '').trim() || (typeof __tmShouldShowCompletedSubtasksForTask === 'function'
                 ? __tmShouldShowCompletedSubtasksForTask(task?.id)
-                : true;
+                : true);
             const children = typeof __tmBuildTaskDetailSubtaskTree === 'function'
                 ? __tmBuildTaskDetailSubtaskTree(Array.isArray(task?.children) ? task.children : [], showCompletedSubtasks)
                 : (Array.isArray(task?.children) ? task.children : []);
@@ -8632,7 +9009,7 @@
             const scrollTop = Number(root.scrollTop || 0);
             const draftRow = list.querySelector(':scope > [data-tm-detail-subtask-draft]');
             const template = document.createElement('template');
-            template.innerHTML = __tmBuildTaskDetailSubtasksHtml(task);
+            template.innerHTML = __tmBuildTaskDetailSubtasksHtml(task, { showCompletedSubtasks: root.dataset.tmDetailSubtaskReorder === boundId });
             const nextElements = Array.from(template.content.children)
                 .filter((node) => node instanceof HTMLElement);
             const nextTaskNodes = nextElements
@@ -8682,6 +9059,7 @@
                 if (section instanceof HTMLElement) section.classList.remove('tm-task-detail-section--subtasks-empty');
             }
             try { root.scrollTop = scrollTop; } catch (e) {}
+            subtaskReorder.sync();
             return true;
         };
         try { root.__tmTaskDetailProjectSubtasks = projectSubtasksInPlace; } catch (e) {}
@@ -10054,6 +10432,7 @@
         bindCustomFieldEditors();
         bindSubtaskEditors();
         syncSubtaskVisibilityToggle();
+        if (root.dataset.tmDetailSubtaskReorder === getBoundTaskId()) projectSubtasksInPlace();
         try { syncWhiteboardOutline(); } catch (e) {}
         try { __tmBindFloatingTooltips(root); } catch (e) {}
         on(window, 'tm:calendar-schedule-updated', () => {

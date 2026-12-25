@@ -6,6 +6,22 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.8.5
+
+**Task details**
+
+- Added a subtask reorder mode next to **Show or hide completed subtasks**. Drag the icon-only handle to reorder sibling subtasks at any depth, including nested subtasks. The new order is saved to the note.
+- Reorder mode temporarily shows completed subtasks and restores their previous visibility when you leave it.
+- Added desktop and touch dragging with an immediate translucent preview and drop indicator. The task-details drawer stays fixed while dragging, and context menus and tooltips stay out of the way.
+
+**Polish and fixes**
+
+- Drag previews now follow the task checkbox shape, checked state, and alignment used by the real task.
+- Refined reorder-mode controls and hover, focus, and touch feedback.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.4
 
 **Whiteboard**
@@ -26,9 +42,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Task synchronization**
 
 - Improved recurring completion history and parent date rollups during asynchronous refreshes and temporary read-only snapshots.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.3
 

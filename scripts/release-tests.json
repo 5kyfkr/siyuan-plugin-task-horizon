@@ -163,6 +163,7 @@
     "doc-group-title-browser.test.js",
     "taskless-doc-headings-browser.test.js",
     "task-detail-location-layout-browser.test.js",
+    "task-detail-subtask-reorder-browser.test.js",
     "kanban-appearance-browser.test.js",
     "settings-v2-browser.test.js",
     "settings-sync-load-race-browser.test.js",
