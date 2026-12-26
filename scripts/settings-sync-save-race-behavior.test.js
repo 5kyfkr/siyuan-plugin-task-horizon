@@ -14,7 +14,9 @@ const slice = (source, a, b) => {
     return source.slice(start, end);
 };
 const method = name => {
-    const start = storeSource.indexOf(`        async ${name}(`, storeSource.indexOf('    const SettingsStore ='));
+    const pattern = new RegExp(`        (?:async )?${name}\\(`);
+    const storeStart = storeSource.indexOf('    const SettingsStore =');
+    const start = storeStart + pattern.exec(storeSource.slice(storeStart)).index;
     const end = storeSource.indexOf('\n        },', start);
     assert.ok(start >= 0 && end > start, name);
     return storeSource.slice(start, end + 11);
@@ -118,6 +120,7 @@ async function run({ downloadedBeforeSave = false, downloadDuringSave = false, d
     };
     store.loadedDocGroupFingerprint = context.__tmBuildDocGroupSyncFingerprint(oldData);
     const flush = method('flushSave').replace('            } catch (e) {\n            } finally {', '            } catch (e) { probeErrors.push(String(e.stack));\n            } finally {');
+    store.save = vm.runInContext(`({${method('save')}}).save`, context);
     store.flushSave = vm.runInContext(`({${flush}}).flushSave`, context);
     await store.flushSave();
     assert.deepEqual(failures, [], 'the production save must not swallow a fixture error');
@@ -171,5 +174,13 @@ test('sync aborts a settings write that has not reached the file API yet', async
     assert.equal(h.written.length, 0, 'the invalidated request must not write its stale payload');
     assert.equal(h.disk.docGroups.length, 2);
     assert.equal(h.disk.docGroups[0].name, 'Renamed');
+});
+
+test('an aborted pre-sync request cannot mark a newer save as failed', async () => {
+    const h = await run({ downloadDuringWrite: true, newerSaveRunning: true });
+    assert.equal(h.written.length, 0);
+    assert.equal(h.store.saving, true);
+    assert.equal(h.store.saveDirty, true);
+    assert.deepEqual(h.store.lastSaveResult, { owner: 'new-save' });
 });
 

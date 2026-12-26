@@ -530,14 +530,9 @@
                     return value;
                 };
                 const failure = (error) => {
+                    try { globalThis.__tmMarkSettingsSaveFailureHandled?.(error); } catch (e) {}
                     if (!inSettings) throw error;
-                    let job = __tmSettingsSaveJobs.get(key);
-                    if (!job) {
-                        job = { pending: null, running: false, promise: null, failed: null, timer: null };
-                        __tmSettingsSaveJobs.set(key, job);
-                    }
-                    job.failed = { snapshot: null, write: () => original.apply(this, args) };
-                    __tmSettingsSaveFeedback(key, __tmT("settings.notApplied", { value1: String(error?.message || error) }));
+                    __tmRegisterSettingsSaveFailure(key, error, () => original.apply(this, args));
                     return false;
                 };
                 try {
@@ -639,13 +634,40 @@
     const __tmSettingsSaveJobs = new Map();
     const __tmSettingsSaveChains = new Map();
     const __tmSettingsSaveErrors = new Map();
+    const __tmHandledSettingsSaveFailures = new Set();
     const __tmSettingsClone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
+    globalThis.__tmMarkSettingsSaveFailureHandled = (error) => {
+        const operationId = Number(error?.settingsSaveOperationId) || 0;
+        if (operationId) __tmHandledSettingsSaveFailures.add(operationId);
+    };
     function __tmSettingsSaveFeedback(key, message = '') {
         if (message) __tmSettingsSaveErrors.set(key, message);
         else __tmSettingsSaveErrors.delete(key);
         __tmRenderSettingsSaveFeedback();
         if (!state.settingsModal && message) hint(message, 'error');
     }
+    function __tmRegisterSettingsSaveFailure(key, error, write) {
+        let job = __tmSettingsSaveJobs.get(key);
+        if (!job) {
+            job = { pending: null, running: false, promise: null, failed: null, timer: null };
+            __tmSettingsSaveJobs.set(key, job);
+        }
+        job.failed = { snapshot: null, write };
+        __tmSettingsSaveFeedback(key, __tmT("settings.notApplied", { value1: String(error?.message || error) }));
+    }
+    // Store-level fallback covers new controls and legacy handlers that ignore or swallow save failures.
+    window.addEventListener('tm:settings-save-failed', (event) => {
+        const detail = event?.detail || {};
+        const error = detail.error instanceof Error ? detail.error : new Error(String(detail.error?.message || detail.error || __tmT("plugin.unknownError")));
+        const operationId = Number(detail.operationId || error.settingsSaveOperationId) || 0;
+        if (operationId && __tmHandledSettingsSaveFailures.delete(operationId)) return;
+        const key = `store:${operationId || Date.now()}`;
+        __tmRegisterSettingsSaveFailure(key, error, () => SettingsStore.saveNow());
+        if (!state.settingsModal) {
+            __tmSettingsSaveErrors.delete(key);
+            __tmSettingsSaveJobs.delete(key);
+        }
+    });
     function __tmRenderSettingsSaveFeedback() {
         const root = state.settingsModal;
         if (!root) return;
@@ -706,6 +728,7 @@
                         job.failed = null;
                         __tmSettingsSaveFeedback(key);
                     } catch (error) {
+                        try { globalThis.__tmMarkSettingsSaveFailureHandled?.(error); } catch (e) {}
                         job.failed = error?.code === 'STALE_REVISION' ? null : next;
                         __tmSettingsSaveFeedback(key, __tmT("settings.notApplied", { value1: String(error?.message || error) }));
                     }

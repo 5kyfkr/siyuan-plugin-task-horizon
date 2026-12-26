@@ -10329,6 +10329,23 @@
         return changed;
     }
 
+    function __tmEmitSettingsSaveFailure(error, operationId) {
+        if (!(error instanceof Error)) return;
+        const id = Number(operationId) || 0;
+        if (id) error.settingsSaveOperationId = id;
+        const emit = () => {
+            try {
+                window.dispatchEvent(new CustomEvent('tm:settings-save-failed', {
+                    detail: { error, operationId: id },
+                }));
+            } catch (e) {}
+        };
+        try {
+            if (typeof queueMicrotask === 'function') queueMicrotask(emit);
+            else setTimeout(emit, 0);
+        } catch (e) { emit(); }
+    }
+
     // 设置存储（使用云端同步存储，支持跨设备同步）
     const SettingsStore = {
         data: {
@@ -10879,6 +10896,8 @@
         savePromise: null,
         savePromiseResolve: null,
         savePromiseReject: null,
+        saveRetryCount: 0,
+        saveOperationId: 0,
         loadError: '',
         suppressMobileCloseSyncDirty: false,
         loadedWhiteboardStateVersion: 0,
@@ -13198,50 +13217,70 @@
             this.data.whiteboardGlobalBoardsByGroup = __tmNormalizeWhiteboardGlobalBoardsByGroupMap(this.data.whiteboardGlobalBoardsByGroup);
         },
 
-        async save(options = {}) {
-            if (globalThis.__tmSuppressStorageWrites === true) return;
+        save(options = {}) {
+            if (globalThis.__tmSuppressStorageWrites === true) return Promise.resolve();
             // 设置读取失败时内存里是默认值，禁止落盘覆盖磁盘上的真实设置。
-            if (this.loadError) return;
+            if (this.loadError) {
+                const error = new Error(`settings-read-failed: ${this.loadError}`);
+                this.lastSaveResult = { ok: false, codeOk: false, error: error.message };
+                const operationId = ++this.saveOperationId;
+                const failed = this.savePromise || Promise.reject(error);
+                this.savePromiseReject?.(error);
+                failed.catch(() => {});
+                __tmEmitSettingsSaveFailure(error, operationId);
+                try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
+                this.saveTimer = null;
+                this.saveDirty = false;
+                this.savePromise = null;
+                this.savePromiseResolve = null;
+                this.savePromiseReject = null;
+                this.saveRetryCount = 0;
+                return failed;
+            }
             try { globalThis.__tmTaskCountBadge?.configure?.(); } catch (e) {}
             const opts = (options && typeof options === 'object') ? options : {};
             if (opts.suppressMobileCloseSyncDirty === true) this.suppressMobileCloseSyncDirty = true;
             this.saveDirty = true;
-            try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
             if (!this.savePromise) {
+                this.saveRetryCount = 0;
+                this.saveOperationId += 1;
                 this.savePromise = new Promise((resolve, reject) => {
                     this.savePromiseResolve = resolve;
                     this.savePromiseReject = reject;
                 });
+                // Background callers may ignore this shared promise. Awaiting callers still receive failures.
+                this.savePromise.catch(() => {});
             }
+            if (this.saving || (this.saveRetryCount > 0 && this.saveTimer)) return this.savePromise;
+            try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
             this.saveTimer = setTimeout(() => {
                 this.saveTimer = null;
-                this.flushSave();
+                void this.flushSave().catch(() => {});
             }, 350);
             return this.savePromise;
         },
 
-        async saveNow() {
-            if (globalThis.__tmSuppressStorageWrites === true) return;
+        saveNow() {
+            if (globalThis.__tmSuppressStorageWrites === true) return Promise.resolve();
+            if (this.loadError) return this.save();
+            const pending = this.savePromise || (this.saveDirty ? this.save() : Promise.resolve());
             try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
             this.saveTimer = null;
-            if (this.saving) return this.savePromise || undefined;
-            if (!this.saveDirty) return this.savePromise || undefined;
-            return this.flushSave();
+            if (!this.saving && this.saveDirty) void this.flushSave().catch(() => {});
+            return pending;
         },
 
         async flushSave() {
             if (globalThis.__tmSuppressStorageWrites === true) return;
             if (this.loadError) {
                 // 读取失败后不再重试写入，避免把默认值快照写进设置文件。
-                this.saveDirty = false;
-                try { this.savePromiseResolve?.(); } catch (e) {}
-                this.savePromise = null;
-                this.savePromiseResolve = null;
-                this.savePromiseReject = null;
-                return;
+                return this.save();
             }
             if (this.saving) return this.savePromise || undefined;
             if (!this.saveDirty) return this.savePromise || undefined;
+            if (!this.savePromise) this.save();
+            try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
+            this.saveTimer = null;
             this.saving = true;
             this.saveDirty = false;
             const saveGeneration = Number(this.reloadGeneration) || 0;
@@ -13252,6 +13291,9 @@
             const suppressMobileCloseSyncDirty = !!this.suppressMobileCloseSyncDirty;
             this.suppressMobileCloseSyncDirty = false;
             let settingsPersisted = false;
+            let saveError = null;
+            let requestTimer = null;
+            let requestTimedOut = false;
             try {
                 const prevWhiteboardFingerprint = String(this.lastWhiteboardFingerprint || '');
                 const whiteboardChangedLocal = __tmGetWhiteboardSettingsFingerprint(this.data) !== prevWhiteboardFingerprint;
@@ -13310,26 +13352,51 @@
                 formDir.append('path', PLUGIN_STORAGE_DIR);
                 formDir.append('isDir', 'true');
                 globalThis.__tmHost?.appendStorageRequestApp?.(formDir);
-                await fetch('/api/file/putFile', {
-                    method: 'POST', body: formDir, ...(saveAbortController ? { signal: saveAbortController.signal } : {}),
-                }).catch(() => null);
-                if (!isSaveCurrent()) return;
-
                 const formData = new FormData();
                 formData.append('path', SETTINGS_FILE_PATH);
                 formData.append('isDir', 'false');
                 formData.append('file', new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
                 globalThis.__tmHost?.appendStorageRequestApp?.(formData);
 
-                const settingsPutRes = await fetch('/api/file/putFile', {
-                    method: 'POST', body: formData, ...(saveAbortController ? { signal: saveAbortController.signal } : {}),
-                }).catch(() => null);
-                const settingsPutBody = settingsPutRes?.ok ? await settingsPutRes.json().catch(() => null) : null;
+                // Bound directory creation, the write, and response parsing by one request deadline.
+                const write = (async () => {
+                    await fetch('/api/file/putFile', {
+                        method: 'POST', body: formDir, ...(saveAbortController ? { signal: saveAbortController.signal } : {}),
+                    }).catch(() => null);
+                    if (!isSaveCurrent() || requestTimedOut) return;
+                    const res = await fetch('/api/file/putFile', {
+                        method: 'POST', body: formData, ...(saveAbortController ? { signal: saveAbortController.signal } : {}),
+                    });
+                    if (!res?.ok) {
+                        const error = new Error(`settings-save-failed (HTTP ${res?.status || 0})`);
+                        error.retryable = res?.status === 408 || res?.status === 429 || res?.status >= 500;
+                        throw error;
+                    }
+                    try { return await res.json(); }
+                    catch (e) {
+                        const error = new Error('settings-save-invalid-response');
+                        error.retryable = false;
+                        throw error;
+                    }
+                })();
+                const settingsPutBody = await Promise.race([write, new Promise((_, reject) => {
+                    requestTimer = setTimeout(() => {
+                        requestTimedOut = true;
+                        reject(new Error('settings-save-timeout (10000ms)'));
+                        try { saveAbortController?.abort(); } catch (e) {}
+                    }, 10000);
+                })]);
+                clearTimeout(requestTimer);
+                requestTimer = null;
                 if (!isSaveCurrent()) return;
-                const settingsPutOk = !!settingsPutRes?.ok;
-                const settingsPutCodeOk = settingsPutBody == null || settingsPutBody.code === 0;
-                this.lastSaveResult = { ok: settingsPutOk, codeOk: settingsPutCodeOk, taskTemplateFingerprint: JSON.stringify(payload.taskTemplateLibrary) };
-                if (!settingsPutOk || !settingsPutCodeOk) throw new Error('settings-save-failed');
+                if (settingsPutBody?.code !== 0) {
+                    const error = new Error(typeof settingsPutBody?.code === 'number'
+                        ? `settings-save-failed (${settingsPutBody.code}): ${String(settingsPutBody.msg || '')}`
+                        : 'settings-save-invalid-response');
+                    error.retryable = false;
+                    throw error;
+                }
+                this.lastSaveResult = { ok: true, codeOk: true, taskTemplateFingerprint: JSON.stringify(payload.taskTemplateLibrary) };
                 settingsPersisted = true;
                 this.loadedSharedSettingsFingerprint = payloadFingerprint;
                 if (!suppressMobileCloseSyncDirty) {
@@ -13347,8 +13414,10 @@
                     } catch (e) {}
                 }
             } catch (e) {
+                if (!isSaveCurrent()) return;
                 if (!settingsPersisted) {
                     this.saveDirty = true;
+                    saveError = e instanceof Error ? e : new Error(String(e?.message || e));
                     this.lastSaveResult = {
                         ok: false,
                         codeOk: false,
@@ -13356,25 +13425,40 @@
                     };
                 }
             } finally {
+                if (requestTimer) clearTimeout(requestTimer);
                 if (!isSaveCurrent()) return;
                 if (this.activeSaveAbortController === saveAbortController) this.activeSaveAbortController = null;
                 this.saving = false;
-                this.loadedWhiteboardStateVersion = __tmParseVersionNumber(this.data.whiteboardStateVersion);
-                this.lastWhiteboardFingerprint = __tmGetWhiteboardSettingsFingerprint(this.data);
-                this.refreshDocGroupSyncState(this.data.docGroupSettingsUpdatedAt);
-                this.refreshCustomFieldSyncState();
-                this.refreshCollapsedStateSyncState();
+                if (!saveError) {
+                    this.loadedWhiteboardStateVersion = __tmParseVersionNumber(this.data.whiteboardStateVersion);
+                    this.lastWhiteboardFingerprint = __tmGetWhiteboardSettingsFingerprint(this.data);
+                    this.refreshDocGroupSyncState(this.data.docGroupSettingsUpdatedAt);
+                    this.refreshCustomFieldSyncState();
+                    this.refreshCollapsedStateSyncState();
+                }
+                if (saveError && (saveError.retryable === false || this.saveRetryCount >= 2)) {
+                    this.savePromiseReject?.(saveError);
+                    __tmEmitSettingsSaveFailure(saveError, this.saveOperationId);
+                    this.savePromise = null;
+                    this.savePromiseResolve = null;
+                    this.savePromiseReject = null;
+                    this.saveRetryCount = 0;
+                    throw saveError;
+                }
                 if (this.saveDirty) {
+                    const delay = saveError ? 500 * (2 ** this.saveRetryCount++) : 50;
                     try { if (this.saveTimer) clearTimeout(this.saveTimer); } catch (e) {}
                     this.saveTimer = setTimeout(() => {
                         this.saveTimer = null;
-                        this.flushSave();
-                    }, 50);
-                    return;
+                        void this.flushSave().catch(() => {});
+                    }, delay);
+                    return this.savePromise;
                 }
                 try { this.savePromiseResolve?.(); } catch (e) {}
                 this.savePromise = null;
                 this.savePromiseResolve = null;
+                this.savePromiseReject = null;
+                this.saveRetryCount = 0;
             }
         },
 

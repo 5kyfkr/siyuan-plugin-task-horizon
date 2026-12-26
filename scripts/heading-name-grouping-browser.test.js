@@ -18,6 +18,20 @@ const html = fixture.replace(boot, `
     Object.assign(window.shortcutTest, {
         menu:__tmBuildGroupModeMenuOptions, model:__tmBuildTaskRowModel, plan:__tmBuildTaskEnhanceLoadPlan,
         table:renderTaskList,
+        addCompletions() {
+            const recurring = rows[2];
+            recurring.repeatRule = { enabled:true, type:'daily', interval:1 };
+            const previous = __tmBuildRecurringInstanceTask(recurring, { id:'prev', completedAt:'2026-10-12 08:00' });
+            const older = __tmBuildRecurringInstanceTask(recurring, { id:'older', completedAt:'2026-10-10 08:00', h2:'阅读', h2Id:'old-heading' });
+            rows.push(previous, older, { ...rows[0], id:'finished', done:true, taskCompleteAt:'2026-10-11 08:00' });
+            state.showCompletedTasks = true;
+            Object.assign(SettingsStore.data, { completedTasksInlineInGroups:false, completedTasksTodayOnly:false,
+                completedTasksGroupBy:'date', kanbanShowDoneColumn:true });
+            state.expandedCompletedGroups = new Set([__tmBuildCompletedRootGroupKey()]);
+            load();
+            applyFilters();
+            return { previous:previous.id, older:older.id, current:recurring.id };
+        },
         selectGroup:__tmBuildDocTabCustomGroupActiveId,
         board(mode) {
             state.viewMode = 'kanban';
@@ -143,7 +157,42 @@ const html = fixture.replace(boot, `
             return { custom, doc, all:t.groupMode() };
         });
         assert.deepEqual(scoped, { custom:'headingName', doc:'doc', all:'doc' });
+        const completed = await page.evaluate(async () => {
+            const t = shortcutTest;
+            await tmSwitchGroupMode('headingName');
+            const ids = t.addCompletions();
+            const model = t.model();
+            const done = model.filter(r => r.inCompletedRootGroup);
+            const headingOf = (rows, id) => {
+                const index = rows.findIndex(r => r.id === id);
+                return index < 0 ? null : rows.slice(0, index).findLast(r => r.type === 'group')?.label;
+            };
+            const body = document.createElement('tbody');
+            body.innerHTML = t.table();
+            const doneLane = t.board('heading').querySelector('[data-status="__done__"]');
+            t.state.viewMode = 'checklist';
+            t.SettingsStore.data.completedTasksInlineInGroups = true;
+            const inline = t.model();
+            return {
+                ids, active:headingOf(model.filter(r => !r.inCompletedRootGroup), ids.current),
+                inline:[ids.current, ids.previous, 'finished', ids.older].map(id => headingOf(inline, id)),
+                done:done.map(r => r.type === 'group' ? [r.kind, r.label, r.count] : r.id),
+                table:body.querySelectorAll('.tm-group-row--completed-subgroup[data-group-key*="heading_name_"]').length,
+                lanes:[...doneLane.querySelectorAll('.tm-kanban-group--completed-subgroup')]
+                    .map(el => el.querySelectorAll('.tm-kanban-card[data-id]').length),
+                saved:t.SettingsStore.data.completedTasksGroupBy,
+            };
+        });
+        assert.deepEqual(completed.done, [
+            ['done-h2', '工作', 2], completed.ids.previous, 'finished',
+            ['done-h2', '阅读', 1], completed.ids.older,
+        ], 'completed occurrences use their historical heading, falling back to the current source heading');
+        assert.equal(completed.active, '工作');
+        assert.deepEqual(completed.inline, ['工作', '工作', '工作', '阅读']);
+        assert.equal(completed.table, 2);
+        assert.deepEqual(completed.lanes, [2,1]);
+        assert.equal(completed.saved, 'date');
         assert.deepEqual(errors, []);
-        console.log('Heading grouping: toolbar, tabs, daily notes, kanban and shortcut restore passed.');
+        console.log('Heading grouping: tabs, kanban, shortcuts, completed tasks and recurring occurrences passed.');
     } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

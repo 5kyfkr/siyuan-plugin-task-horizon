@@ -11750,7 +11750,6 @@ return false;
     }
 
     function __tmBuildCompletedTaskGroups(tasks, options = {}) {
-        const mode = __tmNormalizeCompletedTasksGroupBy(SettingsStore?.data?.completedTasksGroupBy);
         const parentKey = String(options.parentKey || __tmBuildCompletedRootGroupKey());
         const compare = (a, b) => __tmCompareCompletedTasksRecentFirst(a, b, options.fallbackCompare);
         const source = (Array.isArray(tasks) ? tasks : []).slice().sort(compare);
@@ -11759,7 +11758,13 @@ return false;
             key: `completed_tasks_subgroup::${parentKey}::${identity}`,
             ...extra,
         });
-        if (mode === 'date') {
+        // “全部”按标题汇总时，已完成任务（含循环历史）沿用同一标题规则，折叠状态仍独立。
+        const groupByHeadingName = options.groupByHeadingName ?? (state.groupByHeadingName && __tmIsHeadingMergeTab());
+        if (groupByHeadingName) {
+            return __tmBuildDocHeadingNameBuckets(source).map(({ key, label, items, headingLevel }) =>
+                makeGroup('done-h2', key, label, items, 1, { headingLevel }));
+        }
+        if (__tmNormalizeCompletedTasksGroupBy(SettingsStore?.data?.completedTasksGroupBy) === 'date') {
             const byDate = new Map();
             source.forEach((task) => {
                 const date = __tmGetTaskCompletedAtDateKey(task) || '';

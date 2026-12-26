@@ -234,17 +234,19 @@ test('a settings request that fails without a response keeps the file untouched'
     await page.waitForFunction(() => groupProbe.SettingsStore.loadError !== '');
     const result = await page.evaluate(async ({ settingsPath }) => {
         const fileBefore = JSON.stringify(groupProbe.files.get(settingsPath));
-        await groupProbe.SettingsStore.save();
+        const saveError = await groupProbe.SettingsStore.save().then(() => '', error => error.message);
         await new Promise(resolve => setTimeout(resolve, 600));
         return {
             loaded: groupProbe.SettingsStore.loaded,
             loadError: String(groupProbe.SettingsStore.loadError || ''),
+            saveError,
             fileKept: JSON.stringify(groupProbe.files.get(settingsPath)) === fileBefore,
             writes: groupProbe.writes.slice(),
         };
     }, { settingsPath });
     assert.equal(result.loaded, false);
     assert.ok(result.loadError);
+    assert.match(result.saveError, /settings-read-failed/);
     assert.equal(result.fileKept, true);
     assert.deepEqual(result.writes, []);
 }));
@@ -258,11 +260,12 @@ test('a failed settings read keeps the file and local cache instead of writing d
         const fileBefore = JSON.stringify(groupProbe.files.get(settingsPath));
         const cacheBefore = localStorage.getItem('tm_kanban_appearance');
         groupProbe.SettingsStore.data.kanbanAppearance = 'classic';
-        await groupProbe.SettingsStore.save();
+        const saveError = await groupProbe.SettingsStore.save().then(() => '', error => error.message);
         await new Promise(resolve => setTimeout(resolve, 600));
         return {
             loaded: groupProbe.SettingsStore.loaded,
             loadError: String(groupProbe.SettingsStore.loadError || ''),
+            saveError,
             fileKept: JSON.stringify(groupProbe.files.get(settingsPath)) === fileBefore,
             cacheKept: localStorage.getItem('tm_kanban_appearance') === cacheBefore,
             writes: groupProbe.writes.slice(),
@@ -270,6 +273,7 @@ test('a failed settings read keeps the file and local cache instead of writing d
     }, { settingsPath });
     assert.equal(result.loaded, false);
     assert.match(result.loadError, /500/);
+    assert.match(result.saveError, /settings-read-failed.*500/);
     assert.equal(result.fileKept, true);
     assert.equal(result.cacheKept, true);
     assert.deepEqual(result.writes, []);

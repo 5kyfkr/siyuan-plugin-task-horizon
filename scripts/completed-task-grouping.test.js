@@ -19,6 +19,7 @@ const context = vm.createContext({
     SettingsStore: { data: { taskHeadingLevel: 'h2', currentGroupId: 'all' } },
     __tmNormalizeHeadingText: (value) => String(value || '').trim(),
     __tmNormalizeHeadingLevel: (value) => value,
+    __tmGetTaskHeadingColumnLabel: () => '二级标题',
     __tmCompareTasksByDocFlow: (a, b) => (a.h2Rank ?? 999) - (b.h2Rank ?? 999),
     __tmNormalizeDateOnly: (value) => value instanceof Date
         ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
@@ -72,6 +73,26 @@ context.state.activeDocId = 'a';
 assert.deepEqual(plain(build(tasks.filter((t) => t.root_id === 'a'))).map((g) => g.kind), ['done-h2', 'done-h2']);
 context.state.activeDocId = 'tabs:custom';
 assert.equal(build()[0].kind, 'done-doc');
+context.state.groupByHeadingName = true;
+for (const mode of ['title', 'date']) {
+    context.SettingsStore.data.completedTasksGroupBy = mode;
+    for (const activeDocId of ['all', 'tabs:custom']) {
+        context.state.activeDocId = activeDocId;
+        const merged = plain(build());
+        assert.deepEqual(merged.map(g => [g.kind, g.depth, g.items.map(t => t.id)]), [
+            ['done-h2', 1, ['b-task', 'new', 'old']], ['done-h2', 1, ['unknown-date']],
+        ]);
+        assert.ok(merged[0].key.startsWith('completed_tasks_subgroup::'));
+        assert.notEqual(merged[0].key, context.__tmGetHeadingNameKey(tasks[0]));
+        assert.equal(context.__tmBuildCompletedTaskGroups(tasks, { parentKey:'board', groupByHeadingName:false })[0].kind,
+            mode === 'date' ? 'done-date' : 'done-doc', 'combination boards keep their own grouping');
+    }
+    context.state.activeDocId = 'a';
+    assert.equal(build(tasks.filter(t => t.root_id === 'a'))[0].kind, mode === 'date' ? 'done-date' : 'done-h2');
+}
+delete context.state.groupByHeadingName;
+context.state.activeDocId = 'all';
+assert.deepEqual(plain(build()), defaultDate, 'leaving heading mode restores the saved completed grouping');
 assert.equal(JSON.stringify(tasks), original, 'grouping does not mutate tasks, their dates or placement');
 const engine = context.__tmTaskProjectionEngine;
 assert.equal(engine.analyzePatch({ h2Id: 'new-heading' }, { groupMode: 'none', completedTasksGroupBy: 'title' }).group, true,

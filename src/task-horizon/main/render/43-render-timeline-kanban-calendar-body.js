@@ -1820,7 +1820,7 @@
             const completedGroupsCache = new Map();
             const getCompletedGroups = (items, options) => {
                 if (!completedGroupsCache.has(options.parentKey)) completedGroupsCache.set(options.parentKey,
-                    __tmBuildCompletedTaskGroups(items, options));
+                    __tmBuildCompletedTaskGroups(items, { ...options, groupByHeadingName }));
                 return completedGroupsCache.get(options.parentKey);
             };
 
