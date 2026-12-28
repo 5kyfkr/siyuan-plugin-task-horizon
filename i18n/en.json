@@ -6580,6 +6580,7 @@
   "builtin.rule.urgent-not-important": "Not important & urgent",
   "builtin.rule.not-urgent-not-important": "Not important & not urgent",
   "taskTemplate.menu": "Task templates",
+  "taskTemplate.addFromTask": "Add as task template",
   "taskTemplate.manage": "Manage templates",
   "taskTemplate.templates": "Templates",
   "taskTemplate.moveUp": "Move {name} up",

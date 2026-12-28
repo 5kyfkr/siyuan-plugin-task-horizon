@@ -6580,6 +6580,7 @@
   "builtin.rule.urgent-not-important": "不重要紧急",
   "builtin.rule.not-urgent-not-important": "不重要不紧急",
   "taskTemplate.menu": "任务模板",
+  "taskTemplate.addFromTask": "添加为任务模板",
   "taskTemplate.manage": "模板管理",
   "taskTemplate.templates": "模板",
   "taskTemplate.moveUp": "上移模板：{name}",

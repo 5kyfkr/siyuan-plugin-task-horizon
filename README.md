@@ -6,16 +6,19 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
-## What's new in 3.8.8
+## What's new in 3.8.9
 
-**Checklist, table, and Kanban**
+**Task templates**
 
-- Fixed completed tasks and recurring task history staying outside the matching heading groups when **By heading** is selected. Completed items now follow the same heading-name grouping as active tasks, including historical headings on recurring occurrences.
+- Added **Add as task template** to the task details More menu. It opens the template manager with the selected task and its subtasks prefilled for review and saving as a reusable template.
 
-**Settings**
+**Task details**
 
-- Improved settings persistence with explicit handling for network errors, HTTP and API failures, invalid responses, read failures, and timeouts.
-- Failed saves keep the edited values pending, retry transient failures with a bounded backoff, and show a retry action in the settings page.
+- Grouped AI actions under an AI submenu to keep the More menu compact.
+
+**Document focus statistics**
+
+- Fixed focus duration from tasks in embedded blocks missing from the containing document's title marker. Embedded tasks are now read from the document body and combined with the host document duration.
 
 <details>
 <summary>Previous releases</summary>

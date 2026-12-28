@@ -5165,6 +5165,32 @@ html.tm-task-horizon-mobile-dismiss-drag .tm-checklist-detail-card {
     padding-right: 8px;
 }
 
+.tm-task-detail-more-menu .tm-multi-bulkbar__menu-item {
+    color: var(--b3-theme-on-surface);
+    color: color-mix(in srgb, var(--b3-theme-on-background) 86%, var(--b3-theme-background) 14%);
+    font-style: normal;
+    opacity: 1;
+}
+
+.tm-task-detail-more-menu__submenu-menu .tm-multi-bulkbar__menu-item {
+    color: var(--b3-theme-on-background) !important;
+    opacity: 1 !important;
+}
+
+.tm-task-detail-more-menu .tm-multi-bulkbar__menu-item > span:not(.tm-task-detail-more-menu__submenu-arrow),
+.tm-task-detail-more-menu .tm-multi-bulkbar__menu-item > span:not(.tm-task-detail-more-menu__submenu-arrow) span {
+    color: inherit !important;
+    font: inherit;
+    font-style: inherit;
+    font-weight: inherit;
+    opacity: 1;
+}
+
+.tm-task-detail-more-menu .tm-task-detail-more-menu__submenu-trigger > span:first-child,
+.tm-task-detail-more-menu__submenu-menu .tm-multi-bulkbar__menu-item > span:first-child {
+    gap: 6px !important;
+}
+
 .tm-task-detail-more-menu__submenu.is-open > .tm-task-detail-more-menu__submenu-trigger {
     background: var(--b3-theme-surface);
 }

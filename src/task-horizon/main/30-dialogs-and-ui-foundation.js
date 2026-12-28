@@ -8533,6 +8533,20 @@ return Number(state.contextInteractionQuietUntil || 0);
             }
         };
         actions.push({
+            label: __tmT("taskTemplate.addFromTask"),
+            icon: 'stack-simple',
+            run: async () => {
+                try {
+                    await window.tmOpenTaskTemplateFromTask?.(tid, {
+                        sourceTask: task,
+                        returnFocusEl: opts.returnFocusEl,
+                    });
+                } catch (error) {
+                    hint(error?.message || __tmT('taskTemplate.invalid'), 'warning');
+                }
+            },
+        });
+        actions.push({
             label: __tmT("task.copy"),
             icon: 'clipboard-list',
             labelHtml: __tmRenderContextMenuLabel('clipboard-list', __tmT("task.copy")),
@@ -8591,43 +8605,53 @@ return Number(state.contextInteractionQuietUntil || 0);
         }
 
         if (aiEnabled) {
-            actions.push({ separator: true });
             actions.push({
-                label: __tmT("task.sendToAi"),
-                icon: 'sparkle',
-                run: async () => {
-                    return await window.tmOpenAiSidebar({
-                        selectedTaskIds: [tid],
-                        draft: __tmT("task.continueWorkingWithThisSelectedTask"),
-                    });
-                }
-            });
-            actions.push({
-                label: __tmT("ai.aiOptimizeTaskName"),
+                label: 'AI',
                 icon: 'bot',
-                run: async () => {
-                    if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-optimize-task-name', __tmT("ai.aiOptimizeTaskName"))) return;
-                    if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
-                    try { await globalThis.tmAiOptimizeTaskName?.(tid); } catch (e) {}
-                }
-            });
-            actions.push({
-                label: __tmT("ai.aiEditFields"),
-                icon: 'bot',
-                run: async () => {
-                    if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-edit-task-fields', __tmT("ai.aiEditFields"))) return;
-                    if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
-                    try { await globalThis.tmAiEditTask?.(tid); } catch (e) {}
-                }
-            });
-            actions.push({
-                label: __tmT("task.aiSchedule"),
-                icon: 'bot',
-                run: async () => {
-                    if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-plan-task-schedule', __tmT("task.aiSchedule"))) return;
-                    if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
-                    try { await globalThis.tmAiPlanTaskSchedule?.(tid); } catch (e) {}
-                }
+                labelHtml: __tmRenderContextMenuLabel('bot', 'AI'),
+                submenu: [
+                    {
+                        label: __tmT("task.sendToAi"),
+                        icon: 'sparkle',
+                        labelHtml: __tmRenderContextMenuLabel('sparkle', __tmT("task.sendToAi")),
+                        run: async () => {
+                            return await window.tmOpenAiSidebar({
+                                selectedTaskIds: [tid],
+                                draft: __tmT("task.continueWorkingWithThisSelectedTask"),
+                            });
+                        },
+                    },
+                    {
+                        label: __tmT("task.optimizeTaskName"),
+                        icon: 'bot',
+                        labelHtml: __tmRenderContextMenuLabel('bot', __tmT("task.optimizeTaskName")),
+                        run: async () => {
+                            if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-optimize-task-name', __tmT("ai.aiOptimizeTaskName"))) return;
+                            if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
+                            try { await globalThis.tmAiOptimizeTaskName?.(tid); } catch (e) {}
+                        },
+                    },
+                    {
+                        label: __tmT("task.editFields"),
+                        icon: 'bot',
+                        labelHtml: __tmRenderContextMenuLabel('bot', __tmT("task.editFields")),
+                        run: async () => {
+                            if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-edit-task-fields', __tmT("ai.aiEditFields"))) return;
+                            if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
+                            try { await globalThis.tmAiEditTask?.(tid); } catch (e) {}
+                        },
+                    },
+                    {
+                        label: __tmT("task.schedule2"),
+                        icon: 'bot',
+                        labelHtml: __tmRenderContextMenuLabel('bot', __tmT("task.schedule2")),
+                        run: async () => {
+                            if (typeof window.tmRequireFullFeature === 'function' && !window.tmRequireFullFeature('ai-plan-task-schedule', __tmT("task.aiSchedule"))) return;
+                            if (typeof __tmEnsureAiRuntimeLoaded === 'function' && !await __tmEnsureAiRuntimeLoaded()) return;
+                            try { await globalThis.tmAiPlanTaskSchedule?.(tid); } catch (e) {}
+                        },
+                    },
+                ],
             });
         }
 
@@ -8704,7 +8728,10 @@ return Number(state.contextInteractionQuietUntil || 0);
         const task = globalThis.__tmTaskBoundary?.getTask?.(tid)
             || globalThis.__tmCalendarGetTaskSnapshot?.(tid)
             || null;
-        const actions = __tmBuildTaskDetailMoreActions(tid, options);
+        const actions = __tmBuildTaskDetailMoreActions(tid, {
+            ...options,
+            returnFocusEl: options.returnFocusEl || anchor,
+        });
         const timerSection = __tmBuildTaskDetailMoreTimerSection(tid);
         if (!timerSection && !actions.length) return;
 

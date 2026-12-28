@@ -275,6 +275,79 @@
         return true;
     };
 
+    function __tmTemplateTaskTitle(task) {
+        let title = '';
+        try {
+            if (typeof __tmGetTaskTitleMarkdown === 'function') title = __tmGetTaskTitleMarkdown(task);
+        } catch (e) {}
+        if (!title) title = String(task?.content || task?.raw_content || task?.title || '').trim();
+        return String(title || '').trim().slice(0, 500);
+    }
+
+    function __tmTemplateTaskChildren(task) {
+        try {
+            if (typeof __tmGetTaskDetailProjectedDirectChildren === 'function') {
+                const children = __tmGetTaskDetailProjectedDirectChildren(task);
+                if (Array.isArray(children)) return children;
+            }
+        } catch (e) {}
+        return Array.isArray(task?.children) ? task.children : [];
+    }
+
+    function __tmBuildTaskTemplateSeed(task) {
+        if (!task || typeof task !== 'object') throw new Error(__tmT('taskTemplate.invalid'));
+        const seen = new Set();
+        const seenObjects = new WeakSet();
+        let count = 0;
+        const visit = (source, depth) => {
+            if (!source || typeof source !== 'object') return null;
+            if (depth > 16) throw new Error(__tmT('taskTemplate.limit'));
+            if (seenObjects.has(source)) return null;
+            seenObjects.add(source);
+            const sourceId = String(source.id || source.blockId || '').trim();
+            if (sourceId && seen.has(sourceId)) return null;
+            if (sourceId) seen.add(sourceId);
+            count += 1;
+            if (count > 500) throw new Error(__tmT('taskTemplate.limit'));
+            const children = [];
+            for (const child of __tmTemplateTaskChildren(source)) {
+                const node = visit(child, depth + 1);
+                if (node) children.push(node);
+            }
+            return {
+                id: __tmTemplateId(),
+                title: __tmTemplateTaskTitle(source) || __tmT('taskTemplate.newTask'),
+                children,
+            };
+        };
+        const root = visit(task, 0);
+        if (!root) throw new Error(__tmT('taskTemplate.invalid'));
+        const name = String(root.title || '').trim().slice(0, 80) || __tmT('taskTemplate.untitled');
+        return { id: __tmTemplateId(), name, defaultTopic: '', revision: 1, nodes: [root] };
+    }
+
+    window.tmOpenTaskTemplateFromTask = function(taskId, options = {}) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const id = String(taskId || '').trim();
+        let task = null;
+        if (id) {
+            try {
+                task = globalThis.__tmTaskBoundary?.getTask?.(id, { includePending: true, preferPending: true }) || null;
+            } catch (e) {}
+        }
+        if (!task && opts.sourceTask && typeof opts.sourceTask === 'object') task = opts.sourceTask;
+        if (!task && id) {
+            try { task = globalThis.__tmCalendarGetTaskSnapshot?.(id) || null; } catch (e) {}
+        }
+        if (!task) throw new Error(__tmT('taskTemplate.invalid'));
+        const seedTemplate = __tmBuildTaskTemplateSeed(task);
+        return window.tmOpenTaskTemplateManager({
+            source: 'task-detail',
+            seedTemplate,
+            returnFocusEl: opts.returnFocusEl,
+        });
+    };
+
     let __tmTaskTemplateManager = null;
 
     function __tmCloseTaskTemplateManager(force = false) {
@@ -288,27 +361,49 @@
         manager.unstack?.();
         manager.cleanup?.();
         manager.dialog.remove();
-        manager.modal.hidden = manager.wasHidden;
-        manager.modal.inert = manager.wasInert;
+        if (manager.modal) {
+            manager.modal.hidden = manager.wasHidden;
+            manager.modal.inert = manager.wasInert;
+        }
         __tmTaskTemplateManager = null;
-        document.getElementById('tmQuickAddMoreBtn')?.focus({ preventScroll: true });
+        const fallback = manager.modal ? document.getElementById('tmQuickAddMoreBtn') : null;
+        const returnFocusEl = manager.returnFocusEl && document.contains(manager.returnFocusEl)
+            ? manager.returnFocusEl : fallback;
+        returnFocusEl?.focus({ preventScroll: true });
         return true;
     }
 
-    window.tmOpenTaskTemplateManager = function() {
-        const modal = state.quickAddModal;
-        if (!modal || __tmTaskTemplateManager || state.quickAdd?.templateSubmitting) return;
+    window.tmOpenTaskTemplateManager = function(options = {}) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const isElement = value => typeof Element !== 'undefined' && value instanceof Element;
+        const modal = isElement(opts.hostModal)
+            ? opts.hostModal
+            : opts.source === 'task-detail' ? null : (isElement(state.quickAddModal) ? state.quickAddModal : null);
+        if (__tmTaskTemplateManager || state.quickAdd?.templateSubmitting) return false;
         const library = __tmTaskTemplateLibrary();
+        const baseline = JSON.stringify(library);
+        let seedTemplate = null;
+        if (opts.seedTemplate && typeof opts.seedTemplate === 'object') {
+            seedTemplate = __tmNormalizeTaskTemplateLibrary({ items: [opts.seedTemplate] }).items[0] || null;
+            if (seedTemplate) {
+                while (library.items.some(item => item.id === seedTemplate.id)) seedTemplate.id = __tmTemplateId();
+                library.items.push(seedTemplate);
+            }
+        }
         const dialog = document.createElement('div');
         dialog.className = 'tm-task-template-modal';
         dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
         dialog.setAttribute('aria-label', __tmT("taskTemplate.manage"));
         dialog.innerHTML = `<div class="tm-task-template-manager"><header><h2>${__tmT("taskTemplate.manage")}</h2><button type="button" class="tm-task-template-icon" data-template-close aria-label="${esc(__tmT("taskTemplate.close"))}">${__tmRenderLucideIcon('x')}</button></header><div class="tm-task-template-manager-body"><aside><div class="tm-task-template-library-head"><span>${__tmT("taskTemplate.templates")}</span><button type="button" data-template-new>${__tmT("taskTemplate.new")}</button></div><select data-template-mobile-list aria-label="${esc(__tmT("taskTemplate.templates"))}"></select><div class="tm-task-template-mobile-order" role="group" aria-label="${esc(__tmT("taskTemplate.templates"))}"><button type="button" class="tm-task-template-icon" data-template-order-mobile="up" disabled>${__tmRenderLucideIcon('arrow-up')}</button><button type="button" class="tm-task-template-icon" data-template-order-mobile="down" disabled>${__tmRenderLucideIcon('arrow-down')}</button></div><div data-template-list></div></aside><section data-template-editor></section></div><p class="tm-task-template-error" data-template-manager-error role="alert" hidden></p><div class="tm-task-template-discard" data-template-discard hidden><span>${__tmT("taskTemplate.discardQuestion")}</span><button type="button" data-template-keep>${__tmT("taskTemplate.keepEditing")}</button><button type="button" data-template-discard-confirm>${__tmT("taskTemplate.discard")}</button></div><footer><small data-template-save-status></small><div><button type="button" class="tm-btn tm-btn-secondary" data-template-close>${__tmT("common.cancel")}</button><button type="button" class="tm-btn tm-btn-primary" data-template-save disabled>${__tmT("common.save")}</button></div></footer></div>`;
-        const manager = { dialog, modal, wasHidden: modal.hidden, wasInert: modal.inert, library,
-            baseline: JSON.stringify(library), activeId: library.items.find(item => item.id === state.quickAdd?.templateInstance?.templateId)?.id || library.items[0]?.id || '',
-            dirty: false, saving: false, undo: [], collapsed: new Set() };
+        const manager = { dialog, modal, wasHidden: modal?.hidden, wasInert: modal?.inert, library,
+            baseline, returnFocusEl: isElement(opts.returnFocusEl) ? opts.returnFocusEl : (modal ? document.getElementById('tmQuickAddMoreBtn') : null),
+            activeId: seedTemplate?.id || library.items.find(item => item.id === state.quickAdd?.templateInstance?.templateId)?.id || library.items[0]?.id || '',
+            dirty: !!seedTemplate, saving: false, undo: [], collapsed: new Set() };
         __tmTaskTemplateManager = manager;
-        modal.hidden = true; modal.inert = true;
+        if (modal) {
+            modal.hidden = true;
+            modal.inert = true;
+        }
         document.body.appendChild(dialog);
         const syncViewport = () => {
             const viewport = window.visualViewport;
@@ -498,6 +593,10 @@
             }
         });
         renderEditor();
+        if (manager.dirty) {
+            dialog.querySelector('[data-template-save]').disabled = false;
+            dialog.querySelector('[data-template-save-status]').textContent = __tmT('taskTemplate.unsaved');
+        }
         dialog.querySelector('[data-template-close]').focus({ preventScroll: true });
     };
 

@@ -682,7 +682,7 @@
         return Math.max(0, Number(__tmDocTitleMarkerFocusRevisionByDoc.get(String(docId || '').trim()) || 0) || 0);
     }
 
-    function __tmFormatDocTitleFocusDuration(tasks, mode = 'minutes') {
+    function __tmGetDocTitleFocusDurationValue(tasks, mode = 'minutes') {
         const list = Array.isArray(tasks) ? tasks : [];
         const useHours = String(mode || '').trim() === 'hours';
         let total = 0;
@@ -692,8 +692,19 @@
             const amount = typeof __tmParseNumber === 'function' ? __tmParseNumber(value) : Number(value);
             if (Number.isFinite(amount) && amount > 0) total += amount;
         });
+        return total;
+    }
+
+    function __tmFormatDocTitleFocusDurationValue(value, mode = 'minutes') {
+        const total = Number(value);
+        if (!(Number.isFinite(total) && total > 0)) return '';
+        const useHours = String(mode || '').trim() === 'hours';
         if (useHours) return String(__tmFormatSpentHours(total) || '').trim();
         return String(__tmFormatSpentMinutes(total) || '').trim();
+    }
+
+    function __tmFormatDocTitleFocusDuration(tasks, mode = 'minutes') {
+        return __tmFormatDocTitleFocusDurationValue(__tmGetDocTitleFocusDurationValue(tasks, mode), mode);
     }
 
     function __tmRefreshDocTitleMarkerControllers(docIds = null, options = {}) {
@@ -881,7 +892,7 @@
                     }
                     const hasTasks = await __tmDocHasTaskBlocks(docId);
                     if (!hasTasks) {
-                        resolve({ text: '', hasTasks: false });
+                        resolve({ text: '', durationValue: 0, hasTasks: false });
                         return;
                     }
                     if (isStale()) {
@@ -899,6 +910,7 @@
                     const mode = String(SettingsStore.data.tomatoSpentAttrMode || 'minutes').trim() === 'hours' ? 'hours' : 'minutes';
                     resolve({
                         text: tasks.length > 0 ? __tmFormatDocTitleFocusDuration(tasks, mode) : '',
+                        durationValue: __tmGetDocTitleFocusDurationValue(tasks, mode),
                         hasTasks: tasks.length > 0,
                     });
                 } catch (e) {
@@ -929,6 +941,22 @@
 
     function __tmIsDocTitleGroupFocusEnabled() {
         return SettingsStore.data.docTitleGroupFocusEnabled !== false;
+    }
+
+    function __tmResolveDocTitleEmbeddedRoot(protyle) {
+        if (!(protyle instanceof HTMLElement)) return null;
+        const directCandidates = Array.from(protyle.querySelectorAll('.protyle-content > .protyle-wysiwyg'));
+        const documentBody = directCandidates.find((candidate) => candidate instanceof HTMLElement
+            && String(candidate.getAttribute('data-doc-type') || '').trim() === 'NodeDocument');
+        if (documentBody) return documentBody;
+        const isBodyCandidate = (candidate) => {
+            if (!(candidate instanceof HTMLElement)) return false;
+            if (candidate.closest('.protyle-top')) return false;
+            return !candidate.querySelector('.protyle-title__input');
+        };
+        const directBody = directCandidates.find(isBodyCandidate);
+        if (directBody) return directBody;
+        return Array.from(protyle.querySelectorAll('.protyle-wysiwyg')).find(isBodyCandidate) || null;
     }
 
     function __tmCollectDocTitleEmbeddedBlockIds(controller) {
@@ -990,7 +1018,7 @@
             __tmResetDocTitleEmbeddedFocusController(controller);
             return false;
         }
-        const root = context?.protyle?.querySelector?.('.protyle-wysiwyg');
+        const root = __tmResolveDocTitleEmbeddedRoot(context?.protyle);
         if (!(root instanceof HTMLElement)) {
             __tmResetDocTitleEmbeddedFocusController(controller);
             return false;
@@ -1040,7 +1068,7 @@
         if (controller.embeddedFocus?.signature === signature && controller.embeddedFocus?.revision === revision) return;
         if (controller.embeddedInFlight?.signature === signature && controller.embeddedInFlight?.revision === revision) return;
         if (!taskIds.length) {
-            controller.embeddedFocus = { signature, revision, text: '', hasTasks: false };
+            controller.embeddedFocus = { signature, revision, text: '', durationValue: 0, hasTasks: false };
             return;
         }
         const requestToken = Math.max(0, Number(controller.embeddedRequestToken || 0));
@@ -1075,15 +1103,17 @@
                     const sourceDocIds = Array.from(new Set(managedTasks
                         .map((task) => String(task?.root_id || task?.docId || '').trim()).filter(Boolean)));
                     const mode = String(SettingsStore.data.tomatoSpentAttrMode || 'minutes').trim() === 'hours' ? 'hours' : 'minutes';
+                    const durationValue = __tmGetDocTitleFocusDurationValue(managedTasks, mode);
                     resolve({
                         signature,
                         revision,
-                        text: managedTasks.length ? __tmFormatDocTitleFocusDuration(managedTasks, mode) : '',
+                        text: __tmFormatDocTitleFocusDurationValue(durationValue, mode),
+                        durationValue,
                         hasTasks: managedTasks.length > 0,
                         sourceDocIds,
                     });
                 } catch (e) {
-                    resolve({ signature, revision, text: '', hasTasks: false, sourceDocIds: [] });
+                    resolve({ signature, revision, text: '', durationValue: 0, hasTasks: false, sourceDocIds: [] });
                 }
             }, 900);
         }).then((result) => {
@@ -1130,15 +1160,19 @@
             return;
         }
         const target = __tmDocTitleMarkerMembershipCache.get(membershipKey);
-        if (!target?.groupId) {
-            if (!__tmObserveDocTitleEmbeddedTasks(controller, context)) {
-                __tmRemoveDocTitleMarker(controller);
-                return;
-            }
-            const embeddedTaskIds = __tmPrepareDocTitleEmbeddedCandidates(controller);
-            const embeddedFocus = controller.embeddedFocus;
-            const embeddedSignature = __tmGetDocTitleEmbeddedFocusSignature(controller);
-            if (embeddedFocus?.hasTasks === true && embeddedFocus?.signature === embeddedSignature) {
+        const embeddedEnabled = __tmIsDocTitleEmbeddedTaskFocusEnabled();
+        const observingEmbeddedTasks = embeddedEnabled && __tmObserveDocTitleEmbeddedTasks(controller, context);
+        if (!embeddedEnabled) __tmResetDocTitleEmbeddedFocusController(controller);
+        const embeddedTaskIds = observingEmbeddedTasks
+            ? __tmPrepareDocTitleEmbeddedCandidates(controller)
+            : [];
+        const embeddedFocus = controller.embeddedFocus;
+        const embeddedSignature = __tmGetDocTitleEmbeddedFocusSignature(controller);
+        const hasCurrentEmbeddedFocus = observingEmbeddedTasks
+            && embeddedFocus?.signature === embeddedSignature
+            && embeddedFocus?.revision === Math.max(0, Number(controller.embeddedFocusRevision || 0));
+        if (!target?.groupId || !__tmIsDocTitleGroupFocusEnabled()) {
+            if (hasCurrentEmbeddedFocus && embeddedFocus?.hasTasks === true) {
                 __tmRenderDocTitleMarker(controller, {
                     groupId: 'all',
                     group: null,
@@ -1147,23 +1181,22 @@
             } else {
                 __tmRemoveDocTitleMarker(controller);
             }
-            __tmRequestDocTitleEmbeddedFocus(controller, embeddedTaskIds);
+            if (observingEmbeddedTasks) __tmRequestDocTitleEmbeddedFocus(controller, embeddedTaskIds);
             return;
         }
-        if (!__tmIsDocTitleGroupFocusEnabled()) {
-            __tmResetDocTitleEmbeddedFocusController(controller);
-            __tmRemoveDocTitleMarker(controller);
-            return;
-        }
-        __tmResetDocTitleEmbeddedFocusController(controller);
         const focus = __tmDocTitleMarkerFocusCache.get(context.docId);
         const focusSignature = __tmGetDocTitleMarkerFocusSignature();
         const durationText = SettingsStore.data.enableTomatoIntegration
-            && focus?.signature === focusSignature
-            ? String(focus.text || '').trim()
+            && (focus?.signature === focusSignature || hasCurrentEmbeddedFocus)
+            ? __tmFormatDocTitleFocusDurationValue(
+                (focus?.signature === focusSignature ? Number(focus?.durationValue || 0) : 0)
+                    + (hasCurrentEmbeddedFocus ? Number(embeddedFocus?.durationValue || 0) : 0),
+                String(SettingsStore.data.tomatoSpentAttrMode || 'minutes').trim() === 'hours' ? 'hours' : 'minutes',
+            )
             : '';
         __tmRenderDocTitleMarker(controller, target, durationText);
         __tmRequestDocTitleMarkerFocus(controller);
+        if (observingEmbeddedTasks) __tmRequestDocTitleEmbeddedFocus(controller, embeddedTaskIds);
     }
 
     function __tmScheduleDocTitleMarkerSync(controller) {

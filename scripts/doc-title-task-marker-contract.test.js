@@ -149,7 +149,55 @@ const embeddedGate = segment(
 );
 assert.match(embeddedGate, /enableTomatoIntegration[\s\S]*docTitleEmbeddedTaskFocusEnabled/, 'embedded aggregation must require both feature switches');
 assert.match(hooks, /function __tmIsDocTitleGroupFocusEnabled\(\)[\s\S]*docTitleGroupFocusEnabled !== false/, 'group marker visibility must default to enabled for legacy settings');
-assert.match(markerSync, /if \(!__tmIsDocTitleGroupFocusEnabled\(\)\)[\s\S]*__tmRemoveDocTitleMarker\(controller\)/, 'disabling group markers must remove managed document markers');
+assert.match(embeddedGate, /function __tmResolveDocTitleEmbeddedRoot\(protyle\)/, 'embedded aggregation must resolve the document body container explicitly');
+assert.match(embeddedGate, /\.protyle-content > \.protyle-wysiwyg/, 'embedded aggregation must prefer the body protyle-wysiwyg over the title editor');
+assert.match(embeddedGate, /data-doc-type[\s\S]*NodeDocument/, 'embedded aggregation must prefer the document body marker when SiYuan adds a title editor sibling');
+assert.doesNotMatch(embeddedGate, /protyle\?\.querySelector\?\.\('\.protyle-wysiwyg'\)/, 'embedded aggregation must not blindly select the first protyle-wysiwyg');
+
+const embeddedRootResolver = segment(
+    hooks,
+    'function __tmResolveDocTitleEmbeddedRoot(protyle)',
+    'function __tmCollectDocTitleEmbeddedBlockIds',
+);
+class FakeElement {
+    constructor(options = {}) {
+        this.directCandidates = options.directCandidates || [];
+        this.wysiwygs = options.wysiwygs || [];
+        this.inTop = options.inTop === true;
+        this.hasTitleInput = options.hasTitleInput === true;
+        this.dataDocType = options.dataDocType || '';
+    }
+
+    getAttribute(name) {
+        return name === 'data-doc-type' ? this.dataDocType : null;
+    }
+
+    closest(selector) {
+        return selector === '.protyle-top' && this.inTop ? {} : null;
+    }
+
+    querySelector(selector) {
+        if (selector === '.protyle-title__input') return this.hasTitleInput ? {} : null;
+        return null;
+    }
+
+    querySelectorAll(selector) {
+        if (selector === '.protyle-content > .protyle-wysiwyg') return this.directCandidates;
+        return selector === '.protyle-wysiwyg' ? this.wysiwygs : [];
+    }
+}
+const rootResolverContext = { HTMLElement: FakeElement };
+vm.createContext(rootResolverContext);
+vm.runInContext(`${embeddedRootResolver}\nthis.resolveRoot = __tmResolveDocTitleEmbeddedRoot;`, rootResolverContext);
+const titleRoot = new FakeElement({ hasTitleInput: true });
+const bodyRoot = new FakeElement({ dataDocType: 'NodeDocument' });
+const protyleWithBody = new FakeElement({ directCandidates: [titleRoot, bodyRoot], wysiwygs: [titleRoot, bodyRoot] });
+const legacyBodyRoot = new FakeElement();
+const legacyProtyle = new FakeElement({ directCandidates: [titleRoot, legacyBodyRoot], wysiwygs: [titleRoot, legacyBodyRoot] });
+const titleOnlyProtyle = new FakeElement({ directCandidates: [titleRoot], wysiwygs: [titleRoot] });
+assert.equal(rootResolverContext.resolveRoot(protyleWithBody), bodyRoot, 'a title protyle-wysiwyg must never shadow the body container');
+assert.equal(rootResolverContext.resolveRoot(legacyProtyle), legacyBodyRoot, 'the body fallback must skip title editor containers');
+assert.equal(rootResolverContext.resolveRoot(titleOnlyProtyle), null, 'a title editor must never be treated as document body');
 
 const embeddedCollector = segment(
     hooks,
@@ -167,6 +215,7 @@ const embeddedObserver = segment(
     'function __tmPrepareDocTitleEmbeddedCandidates',
 );
 assert.match(embeddedObserver, /__tmIsDocTitleEmbeddedTaskFocusEnabled\(\)/, 'the embed observer must be gated before it is attached');
+assert.match(embeddedObserver, /__tmResolveDocTitleEmbeddedRoot\(context\?\.protyle\)/, 'the embed observer must target the document body container');
 assert.match(embeddedObserver, /__tmDoesDocTitleEmbedMutationAffectResults\(records\)/, 'ordinary document mutations must be ignored');
 assert.match(embeddedObserver, /250/, 'embed result changes must be debounced');
 assert.match(embeddedObserver, /\{ childList: true, subtree: true \}/, 'the separate embed observer must see asynchronously rendered results');
@@ -179,16 +228,21 @@ const embeddedRequest = segment(
 assert.match(embeddedRequest, /API\.getTasksByIds\(taskIds\)/, 'embedded aggregation must use the batch task API');
 assert.match(embeddedRequest, /resolveDocIdsFromGroups\(\{ groupId: 'all', includeQuickAddDoc: true \}\)/, 'embedded tasks must be filtered through the complete managed document scope');
 assert.match(embeddedRequest, /managedSet\.has\(sourceDocId\)/, 'out-of-scope embedded tasks must be excluded');
-assert.match(embeddedRequest, /__tmFormatDocTitleFocusDuration\(managedTasks, mode\)/, 'qualifying embedded tasks must reuse the existing duration formatter');
+assert.match(embeddedRequest, /__tmGetDocTitleFocusDurationValue\(managedTasks, mode\)/, 'qualifying embedded tasks must retain their raw duration for aggregation');
+assert.match(embeddedRequest, /durationValue,/, 'embedded focus results must expose the raw duration value');
 
-assert.match(markerSync, /if \(!target\?\.groupId\)[\s\S]*__tmObserveDocTitleEmbeddedTasks\(controller, context\)/, 'only unmanaged host documents may enter embedded aggregation');
-assert.match(markerSync, /__tmResetDocTitleEmbeddedFocusController\(controller\)[\s\S]*__tmDocTitleMarkerFocusCache/, 'managed host documents must retain their existing focus aggregation path');
+assert.match(markerSync, /const embeddedEnabled = __tmIsDocTitleEmbeddedTaskFocusEnabled\(\)/, 'embedded aggregation must be evaluated for managed and unmanaged host documents');
+assert.match(markerSync, /const observingEmbeddedTasks = embeddedEnabled && __tmObserveDocTitleEmbeddedTasks\(controller, context\)/, 'managed host documents must attach the embedded task observer when enabled');
+assert.match(markerSync, /if \(!target\?\.groupId \|\| !__tmIsDocTitleGroupFocusEnabled\(\)\)[\s\S]*matchedBy: 'embedded'/, 'embedded-only markers must remain available when group markers are hidden');
+assert.match(markerSync, /focus\?\.signature === focusSignature \|\| hasCurrentEmbeddedFocus/, 'managed host focus and embedded task focus must be combined');
+assert.match(markerSync, /Number\(focus\?\.durationValue \|\| 0\)[\s\S]*Number\(embeddedFocus\?\.durationValue \|\| 0\)/, 'combined host and embedded durations must use raw numeric values');
+assert.match(markerSync, /if \(observingEmbeddedTasks\) __tmRequestDocTitleEmbeddedFocus\(controller, embeddedTaskIds\)/, 'embedded focus must be requested for managed documents as well');
 assert.match(markerRender, /openAll:\s*marker\?\.dataset\?\.embeddedOnly === '1'/, 'embedded-only markers must open All Documents');
 assert.match(services, /const openAll = opts\.openAll === true[\s\S]*groupId: 'all'[\s\S]*matchedBy: 'embedded'/, 'the document marker locator must support the embedded All Documents target');
 
 const formatterSource = segment(
     hooks,
-    'function __tmFormatDocTitleFocusDuration(tasks, mode = \'minutes\')',
+    'function __tmGetDocTitleFocusDurationValue(tasks, mode = \'minutes\')',
     'function __tmRefreshDocTitleMarkerControllers',
 );
 const formatterContext = {
@@ -215,7 +269,7 @@ const formatterContext = {
     },
 };
 vm.createContext(formatterContext);
-vm.runInContext(`${formatterSource}\nthis.formatDuration = __tmFormatDocTitleFocusDuration;`, formatterContext);
+vm.runInContext(`${formatterSource}\nthis.formatDuration = __tmFormatDocTitleFocusDuration; this.durationValue = __tmGetDocTitleFocusDurationValue; this.formatDurationValue = __tmFormatDocTitleFocusDurationValue;`, formatterContext);
 assert.equal(formatterContext.formatDuration([
     { tomatoMinutes: '35' },
     { tomato_minutes: '45' },
@@ -225,6 +279,11 @@ assert.equal(formatterContext.formatDuration([
     { tomatoHours: '1.25' },
     { tomato_hours: '0.5' },
 ], 'hours'), '1.75h');
+assert.equal(formatterContext.durationValue([
+    { tomatoMinutes: '13.84' },
+    { tomato_minutes: '26.16' },
+], 'minutes'), 40, 'combined host and embedded durations must retain precision until final formatting');
+assert.equal(formatterContext.formatDurationValue(40, 'minutes'), '40m');
 assert.equal(formatterContext.formatDuration([], 'minutes'), '', 'documents without focus data must omit duration text');
 
 console.log('document title task marker contract tests passed');
