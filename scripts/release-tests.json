@@ -143,6 +143,7 @@
     "calendar-caldav-browser.test.js",
     "calendar-recurring-layer-browser.test.js",
     "calendar-side-drop-repaint-browser.test.js",
+    "calendar-timeline-task-drag-browser.test.js",
     "i18n-ui-browser.test.js",
     "task-attachment-document-create-browser.test.js",
     "semantic-date-confirmation-browser.test.js",

@@ -28361,6 +28361,7 @@ return true;
         };
 
         const timelineTreeGuideCache = new Map();
+        const rowDragAttrs = __tmBuildTableTaskDragAttrs();
         const renderTaskRow = (row) => {
             const rowId = String(row?.id || '').trim();
             const task = globalThis.__tmTaskBoundary?.getTask?.(rowId) || null;
@@ -28428,7 +28429,7 @@ return true;
                         <span class="tm-task-content-clickable" onclick="tmTaskTitleClick('${task.id}', event, { surface: 'table' })"${__tmBuildTooltipAttrs(API.getTaskTitlePresentation(task.markdown, task.content || __tmT("kernel.noContent")).text, { side: 'bottom', ariaLabel: false })} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}">${API.renderTaskContentHtml(task.markdown, task.content || '')}${__tmRenderGlobalCollectDocTaskInlineIcon(task)}${completedTodayBadgeHtml}${__tmRenderRecurringTaskInlineIcon(task)}${__tmRenderRecurringInstanceBadge(task, { className: 'tm-recurring-instance-badge--inline' })}</span>
                     </span>
                 </div>`;
-            return `<tr class="tm-timeline-row ${finalRowClass}" data-id="${task.id}" data-depth="${row.depth}" onclick="tmRowClick(event, '${task.id}')" oncontextmenu="tmShowTaskContextMenu(event, '${task.id}')">${__tmRenderTimelineTaskCellsHtml(task, {
+            return `<tr class="tm-timeline-row ${finalRowClass}" data-id="${task.id}" data-depth="${row.depth}" ${rowDragAttrs} onclick="tmRowClick(event, '${task.id}')" oncontextmenu="tmShowTaskContextMenu(event, '${task.id}')">${__tmRenderTimelineTaskCellsHtml(task, {
                 columnOrder: timelineColumnOrder,
                 customColumnsByKey: timelineCustomColumnsByKey,
                 getCellStyle: getTimelineCellStyle,

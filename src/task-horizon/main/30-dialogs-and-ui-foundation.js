@@ -18162,22 +18162,24 @@ return Number(state.contextInteractionQuietUntil || 0);
             __tmConsumeDockPointerSuppressedClick(ev);
         }, { capture: true, signal: abort.signal });
 
-        modal.addEventListener('dragstart', (ev) => {
-            if (!__tmDockPointerTaskDragIsEnabled()) return;
-            const source = __tmResolveDockPointerTaskDragSource(ev?.target);
-            if (!source) return;
+        const resolveDragSource = (target) => {
+            const source = __tmResolveDockPointerTaskDragSource(target);
+            if (!source) return null;
             if (
                 __tmIsMultiSelectActive()
                 && !(source.sourceType === 'kanban' && __tmIsTaskMultiSelected(source.taskId))
             ) {
-                return;
+                return null;
             }
-            if (__tmShouldLetCalendarEngineHandleExternalDrag(source.sourceEl)) {
-                return;
-            }
-            if (ev?.target instanceof Element && ev.target.closest('.tm-checklist-title-button, .tm-task-content-clickable, .tm-cal-task-title')) {
-                return;
-            }
+            if (__tmShouldLetCalendarEngineHandleExternalDrag(source.sourceEl)) return null;
+            // The compact timeline has no native title drag. Its row handles movement past the click threshold.
+            if (!source.sourceEl.classList.contains('tm-timeline-row')
+                && target.closest('.tm-checklist-title-button, .tm-task-content-clickable, .tm-cal-task-title')) return null;
+            return source;
+        };
+
+        modal.addEventListener('dragstart', (ev) => {
+            if (!__tmDockPointerTaskDragIsEnabled() || !resolveDragSource(ev.target)) return;
             try { ev.preventDefault(); } catch (e) {}
             try { ev.stopPropagation(); } catch (e) {}
         }, { capture: true, signal: abort.signal });
@@ -18197,20 +18199,8 @@ return Number(state.contextInteractionQuietUntil || 0);
             if (ev && typeof ev.button === 'number' && ev.button !== 0) return;
             const pointerType = String(ev?.pointerType || '').trim().toLowerCase();
             if (pointerType === 'touch' || pointerType === 'pen') return;
-            const source = __tmResolveDockPointerTaskDragSource(ev?.target);
+            const source = resolveDragSource(ev.target);
             if (!source) return;
-            if (
-                __tmIsMultiSelectActive()
-                && !(source.sourceType === 'kanban' && __tmIsTaskMultiSelected(source.taskId))
-            ) {
-                return;
-            }
-            if (__tmShouldLetCalendarEngineHandleExternalDrag(source.sourceEl)) {
-                return;
-            }
-            if (ev?.target instanceof Element && ev.target.closest('.tm-checklist-title-button, .tm-task-content-clickable, .tm-cal-task-title')) {
-                return;
-            }
 
             try { state.dockTaskPointerGestureCleanup?.(); } catch (e) {}
 

@@ -565,6 +565,71 @@ runtime = runtime.slice(0, startup) + `
         assert.equal(first.total, 180);
         assert.ok(first.cards > 0 && first.cards <= 40, 'initial render must bound cards rather than create all repeated occurrences: ' + JSON.stringify(first));
         console.log('combination-board initial paint:', first);
+        await page.evaluate(() => {
+            comboTest.SettingsStore.data.customBoardSets[0].boards[3].hideWhenEmpty = true;
+            tmOpenCustomBoardSetManager();
+        });
+        const dedup = page.locator('#tmCustomBoardManager [data-field="deduplicateTaskTrees"]');
+        const editPriority = page.locator('#tmCustomBoardManager .tm-custom-board-tree-controls button');
+        const follow = page.locator('#tmCustomBoardPriority [data-field="followBoardOrder"]');
+        const priorityNames = page.locator('#tmCustomBoardPriority .tm-custom-board-manager-row__main strong');
+        const savePriority = page.locator('#tmCustomBoardPriority [data-action="save"]');
+        const counts = () => page.locator('.tm-body--custom-board .tm-kanban-col-header-actions > .tm-badge').allTextContents();
+        assert.equal(await dedup.isChecked(), false);
+        await dedup.check();
+        assert.deepEqual(await counts(), ['180', '0', '0'], 'hide empty columns and count each task only on its owner');
+        assert.equal(await page.locator('[data-col-key="custom:b"] .tm-kanban-empty').count(), 1, 'a genuinely empty board keeps its empty state');
+        await editPriority.click();
+        assert.equal(await follow.isChecked(), true);
+        await follow.uncheck();
+        await page.locator('#tmCustomBoardPriority [data-index="1"][data-move="-1"]').click();
+        assert.deepEqual(await priorityNames.allTextContents(), ['B', 'A', 'C', 'D']);
+        await savePriority.click();
+        assert.deepEqual(await counts(), ['0', '180', '0']);
+        assert.deepEqual(await page.evaluate(() => comboTest.state.customBoardProjection.map(col => col.id)),
+            ['a', 'b', 'c', 'd'], 'a priority move must not move a column');
+        assert.equal(await page.locator('[data-col-key="custom:a"] .tm-kanban-card').count(), 0);
+        assert.ok(await page.locator('[data-col-key="custom:b"] .tm-kanban-card').count() > 0);
+        await page.setViewportSize({ width: 390, height: 740 });
+        await editPriority.click();
+        assert.equal(await follow.isChecked(), false);
+        assert.equal(await priorityNames.first().textContent(), 'B');
+        await follow.check();
+        await page.locator('#tmCustomBoardPriority .tm-prompt-btn-secondary').click();
+        assert.deepEqual(await counts(), ['0', '180', '0'], 'cancel leaves the saved priority intact');
+        await page.setViewportSize({ width: 320, height: 568 });
+        const manager = page.locator('#tmCustomBoardManager .tm-custom-board-manager');
+        assert.ok(await manager.evaluate(el => el.clientWidth <= innerWidth
+            && el.querySelector('.tm-custom-board-manager__list').clientHeight > 0), 'small screens must retain the board list');
+        await editPriority.click();
+        await follow.check();
+        await savePriority.click();
+        assert.deepEqual(await counts(), ['180', '0', '0']);
+        await dedup.uncheck();
+        await page.locator('#tmCustomBoardManager .tm-custom-board-manager__header button').click();
+        const deferredBoard = await page.evaluate(() => {
+            comboTest.project();
+            comboTest.render();
+            const { modal, __tmProgressiveViewRender: job } = comboTest.state;
+            const body = modal.querySelector('[data-col-key="custom:d"] .tm-kanban-col-body');
+            const before = {
+                deferred: !!body.querySelector(':scope > .tm-kanban-deferred'),
+                empty: !!body.querySelector('.tm-kanban-empty'),
+            };
+            job.columns.find(c => c.key === 'custom:d').loadNextBatch(modal);
+            return { before, cards: body.querySelectorAll('.tm-kanban-card').length,
+                leftover: !!body.querySelector('.tm-kanban-empty, .tm-kanban-deferred') };
+        });
+        assert.deepEqual(deferredBoard.before, { deferred: true, empty: false }, 'offscreen tasks are pending, not empty');
+        assert.ok(deferredBoard.cards > 0 && !deferredBoard.leftover, 'the first batch must clear the placeholder without a refresh');
+        await page.setViewportSize({ width: 1100, height: 850 });
+        assert.deepEqual(await counts(), ['180', '180', '172', '180'], 'turning off dedup restores independent matches');
+        assert.equal(await page.evaluate(() => comboTest.fullLoads), 0, 'changing priority reuses the loaded documents');
+        await page.evaluate(() => {
+            comboTest.SettingsStore.data.customBoardSets[0].boards[3].hideWhenEmpty = false;
+            comboTest.project();
+            comboTest.render();
+        });
         for (const scenario of ['interleave', 'doc-flow']) {
             const result = await page.evaluate(s => comboTest.checkOrderPatch('kanban', s), scenario);
             assert.equal(result.kept, true, scenario);

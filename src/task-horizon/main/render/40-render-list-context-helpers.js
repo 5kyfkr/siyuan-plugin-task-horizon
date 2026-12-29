@@ -23,6 +23,14 @@ function __tmRenderTableHeadingContent(value) {
     return __tmRenderHeadingContentHtml(__tmNormalizeHeadingText(value) || __tmT('common.none'));
 }
 
+function __tmBuildTableTaskDragAttrs() {
+    const nativeDrag = __tmShouldUseDesktopTaskDragLogic()
+        ? 'draggable="true" ondragstart="tmDragTaskStart(event, this.dataset.id)" ondragend="tmDragTaskEnd(event)"'
+        : 'draggable="false"';
+    const touchDrag = __tmShouldUseCustomTouchTaskDrag() ? ' data-tm-pointerdown-action="task-drag"' : '';
+    return nativeDrag + touchDrag;
+}
+
 function __tmResolveTimeGroupQuickAddDate(groupLike = null) {
     const group = (groupLike && typeof groupLike === 'object') ? groupLike : {};
     const sortValue = Number(group.sortValue);

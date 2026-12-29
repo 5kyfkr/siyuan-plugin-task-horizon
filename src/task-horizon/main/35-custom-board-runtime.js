@@ -127,10 +127,21 @@
                 });
                 return items;
             }, []);
+            const priorityIds = new Set();
+            if (Array.isArray(rawSet.treePriorityOrder)) {
+                for (const value of rawSet.treePriorityOrder) {
+                    const boardId = String(value || '').trim();
+                    if (seenBoardIds.has(boardId)) priorityIds.add(boardId);
+                }
+            }
+            // An empty order follows the layout. Custom orders append newly added boards.
+            if (priorityIds.size) seenBoardIds.forEach(boardId => priorityIds.add(boardId));
             sets.push({
                 id,
                 name: String(rawSet.name || '').trim() || __tmT("task.untitledBoardSet"),
                 ...(typeof rawSet.showCompletedTasks === 'boolean' ? { showCompletedTasks: rawSet.showCompletedTasks } : {}),
+                deduplicateTaskTrees: rawSet.deduplicateTaskTrees === true,
+                treePriorityOrder: Array.from(priorityIds),
                 boards,
             });
             return sets;
@@ -283,6 +294,11 @@
         const canUseMultiple = __tmGetCustomBoardSetLicenseGate().canUseMultiple;
         const activeSet = __tmGetActiveCustomBoardSet();
         const activeId = String(activeSet?.id || '').trim();
+        const priorityRanks = new Map();
+        if (activeSet?.deduplicateTaskTrees) {
+            __tmCustomBoardsInPriorityOrder(activeSet.boards, activeSet.treePriorityOrder)
+                .forEach((board, index) => priorityRanks.set(board.id, index + 1));
+        }
         const rules = (Array.isArray(state.filterRules) ? state.filterRules : [])
             .filter((rule) => rule && rule.enabled !== false);
         const boardRows = (activeSet?.boards || []).map((board, index) => {
@@ -290,9 +306,11 @@
             const ruleLabel = rule ? __tmGetCustomBoardRuleName(rule) : (board.ruleId ? __tmT("task.boardRuleMissing") : __tmGetCustomBoardRuleName(null));
             const groupLabel = __tmGetGroupModeLabel(__tmNormalizeCustomBoardGroupMode(board.groupMode));
             const color = __tmNormalizeHexColor(board.color, '') || 'var(--tm-primary-color)';
+            const rank = priorityRanks.get(board.id);
+            const rankLabel = rank ? esc(__tmT("task.treePriorityRank", { rank })) + ' · ' : '';
             return `<div class="tm-custom-board-manager-row">
                 <span class="tm-custom-board-manager-swatch" style="--tm-custom-board-color:${esc(color)};"></span>
-                <span class="tm-custom-board-manager-row__main"><strong>${esc(board.name)}</strong><small>${esc(ruleLabel)} · ${esc(groupLabel)} · ${esc(__tmCustomBoardScopeLabel(board.scope))}</small></span>
+                <span class="tm-custom-board-manager-row__main"><strong>${esc(board.name)}</strong><small>${rankLabel}${esc(ruleLabel)} · ${esc(groupLabel)} · ${esc(__tmCustomBoardScopeLabel(board.scope))}</small></span>
                 <span class="tm-custom-board-manager-row__actions">
                     <button type="button" class="bc-btn bc-btn--sm bc-btn--ghost tm-custom-board-manager-icon-btn" onclick="tmEditCustomBoard('${escSq(board.id)}')" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("common.edit")}"${__tmBuildTooltipAttrs(__tmT("common.edit"), { side: 'top', ariaLabel: false })}>${__tmRenderLucideIcon('square-pen', '', { size: 14 })}</button>
                     <button type="button" class="bc-btn bc-btn--sm bc-btn--ghost tm-custom-board-manager-icon-btn" onclick="tmMoveCustomBoard('${escSq(board.id)}', -1)" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("settings.moveUp3")}"${__tmBuildTooltipAttrs(__tmT("settings.moveUp3"), { side: 'top', ariaLabel: false })} ${index === 0 ? 'disabled' : ''}>${__tmRenderLucideIcon('arrow-up', '', { size: 14 })}</button>
@@ -346,6 +364,11 @@
                                     <button type="button" class="bc-btn bc-btn--sm bc-btn--ghost tm-custom-board-manager-icon-btn tm-custom-board-manager-icon-btn--danger" onclick="tmDeleteCustomBoardSet()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.deleteBoardSet")}"${__tmBuildTooltipAttrs(__tmT("task.deleteBoardSet"), { side: 'top', ariaLabel: false })}>${__tmRenderLucideIcon('trash-2', '', { size: 14 })}<span class="tm-custom-board-manager__delete-set-label">${__tmT("task.deleteBoardSet")}</span></button>
                                 </div>
                             </div>
+                            <div class="tm-custom-board-tree-controls">
+                                <label class="tm-custom-board-check"><input type="checkbox" data-field="deduplicateTaskTrees" ${activeSet.deduplicateTaskTrees ? 'checked' : ''} onchange="tmToggleCustomBoardTreeDedup(this.checked)"><span>${__tmT("task.deduplicateTaskTrees")}</span></label>
+                                ${activeSet.deduplicateTaskTrees ? `<button type="button" class="bc-btn bc-btn--sm bc-btn--ghost" onclick="tmEditCustomBoardTreePriority()" ${activeSet.boards.length < 2 ? 'disabled' : ''}>${__tmRenderLucideIcon('list-numbers', '', { size: 14 })}<span>${__tmT("task.treePriority")}</span></button>` : ''}
+                            </div>
+                            ${activeSet.deduplicateTaskTrees ? `<p class="tm-custom-board-tree-hint">${__tmT("task.deduplicateTaskTreesHint")}</p>` : ''}
                             <div class="tm-custom-board-manager__subboard-head">
                                 <div><strong>${__tmT("task.subBoards")}</strong><small>${__tmT("task.subBoardsCount", { count: activeSet.boards.length })}</small></div>
                                 <button type="button" class="bc-btn bc-btn--sm bc-btn--primary" onclick="tmEditCustomBoard('')">${__tmRenderLucideIcon('plus', '', { size: 14 })}<span>${__tmT("task.addSubBoard")}</span></button>
@@ -1062,6 +1085,80 @@
         __tmShowCustomBoardDialog(__tmRenderCustomBoardSetManager());
     };
 
+    async function __tmSaveCustomBoardTreeSettings() {
+        SettingsStore.data.customBoardSets = __tmGetCustomBoardSets();
+        const saving = SettingsStore.save();
+        __tmRefreshCustomBoardSetManagerInPlace();
+        try {
+            if (state.viewMode !== __TM_CUSTOM_BOARD_VIEW_MODE || state.__tmCustomBoardLoading) return;
+            const sourceDocIdsByBoard = state.__tmCustomBoardSourceDocIdsByBoard;
+            const docIds = __tmGetCachedCustomBoardSourceDocIds({ sourceDocIdsByBoard });
+            if (state.__tmBoardSnapshotPreview || !sourceDocIdsByBoard
+                || !__tmCustomBoardScopeIsLoaded(new Set(docIds))) {
+                return await __tmReloadCustomBoardTasks();
+            }
+            __tmBuildCustomBoardProjection();
+            render();
+        } finally {
+            await saving;
+        }
+    }
+
+    window.tmToggleCustomBoardTreeDedup = function(enabled) {
+        const set = __tmGetActiveCustomBoardSet();
+        if (!set) return;
+        set.deduplicateTaskTrees = enabled === true;
+        return __tmSaveCustomBoardTreeSettings();
+    };
+
+    window.tmEditCustomBoardTreePriority = function() {
+        const set = __tmGetActiveCustomBoardSet();
+        if (!set?.deduplicateTaskTrees) return;
+        const order = __tmCustomBoardsInPriorityOrder(set.boards, set.treePriorityOrder).slice();
+        const modal = __tmShowCustomBoardDialog(`<div class="tm-prompt-modal tm-custom-board-modal" id="tmCustomBoardPriority" role="dialog" aria-modal="true" aria-labelledby="tmCustomBoardPriorityTitle">
+            <div class="tm-prompt-box tm-custom-board-editor">
+                <div class="tm-prompt-title" id="tmCustomBoardPriorityTitle">${__tmT("task.treePriority")}</div>
+                <p class="tm-custom-board-tree-hint">${__tmT("task.treePriorityHint")}</p>
+                <label class="tm-custom-board-check"><input type="checkbox" data-field="followBoardOrder" ${set.treePriorityOrder.length ? '' : 'checked'}><span>${__tmT("task.treePriorityFollow")}</span></label>
+                <div class="tm-custom-board-manager__list"></div>
+                <div class="tm-prompt-buttons"><button type="button" class="tm-prompt-btn tm-prompt-btn-secondary" onclick="tmOpenCustomBoardSetManager()">${__tmT("common.cancel")}</button><button type="button" class="tm-prompt-btn tm-prompt-btn-primary" data-action="save">${__tmT("common.save")}</button></div>
+            </div>
+        </div>`);
+        const follow = modal.querySelector('[data-field="followBoardOrder"]');
+        const list = modal.querySelector('.tm-custom-board-manager__list');
+        const renderOrder = () => {
+            const boards = follow.checked ? set.boards : order;
+            list.innerHTML = boards.map((board, index) => `<div class="tm-custom-board-manager-row">
+                <span class="tm-badge tm-badge--count">${index + 1}</span>
+                <span class="tm-custom-board-manager-row__main"><strong>${esc(board.name)}</strong></span>
+                <span class="tm-custom-board-manager-row__actions">
+                    ${[-1, 1].map(delta => `<button type="button" class="bc-btn bc-btn--sm bc-btn--ghost tm-custom-board-manager-icon-btn" data-index="${index}" data-move="${delta}"
+                        aria-label="${__tmEscAttr(__tmT(delta < 0 ? 'settings.moveUp3' : 'settings.moveDown3') + ' ' + board.name)}" ${follow.checked || !boards[index + delta] ? 'disabled' : ''}>
+                        ${__tmRenderLucideIcon(delta < 0 ? 'arrow-up' : 'arrow-down', '', { size: 14 })}
+                    </button>`).join('')}
+                </span>
+            </div>`).join('');
+        };
+        follow.onchange = renderOrder;
+        list.onclick = event => {
+            const button = event.target.closest('button[data-move]');
+            if (!button || button.disabled) return;
+            const index = Number(button.dataset.index);
+            const next = index + Number(button.dataset.move);
+            [order[index], order[next]] = [order[next], order[index]];
+            renderOrder();
+            const row = list.children[next];
+            (row.querySelector(`[data-move="${button.dataset.move}"]:enabled`) || row.querySelector('button:enabled'))?.focus();
+        };
+        modal.querySelector('[data-action="save"]').onclick = () => {
+            const active = __tmGetActiveCustomBoardSet();
+            if (active?.id !== set.id) return window.tmOpenCustomBoardSetManager();
+            active.treePriorityOrder = follow.checked ? [] : order.map(board => board.id);
+            return __tmSaveCustomBoardTreeSettings();
+        };
+        renderOrder();
+    };
+
     function __tmRefreshCustomBoardSetManagerInPlace() {
         const modal = document.getElementById('tmCustomBoardManager');
         const currentBox = modal?.querySelector?.('.tm-custom-board-manager');
@@ -1685,6 +1782,66 @@
         return ids.filter((id) => visibleDocIds.has(id));
     }
 
+    function __tmCustomBoardsInPriorityOrder(boards, priorityOrder) {
+        if (!priorityOrder.length) return boards;
+        const byId = new Map(boards.map(board => [board.id, board]));
+        return priorityOrder.map(id => byId.get(id));
+    }
+
+    function __tmCreateCustomBoardRootLookup(tasksById) {
+        const roots = new Map();
+        return (id) => {
+            if (roots.has(id)) return roots.get(id);
+            let root = id;
+            const path = [];
+            while (!roots.has(root)) {
+                const task = tasksById.get(root);
+                const parent = String(task?.parentTaskId || task?.parent_task_id || '').trim();
+                roots.set(root, root); // Also stop on a cycle in an incomplete task snapshot.
+                if (!parent || !tasksById.has(parent)) break;
+                path.push(root);
+                root = parent;
+            }
+            root = roots.get(root);
+            for (const child of path) roots.set(child, root);
+            return root;
+        };
+    }
+
+    function __tmDeduplicateCustomBoardTrees(columns, priorityOrder, tasksById, scopes, applySequence) {
+        const rootOf = __tmCreateCustomBoardRootLookup(tasksById);
+        // Each root points at the winning board's shared set of task IDs.
+        const ownerByRoot = new Map();
+        const idsByBoard = new Map();
+        for (const column of __tmCustomBoardsInPriorityOrder(columns, priorityOrder)) {
+            if (!column.tasks.length) continue;
+            const ids = new Set();
+            idsByBoard.set(column.id, ids);
+            const { matchedIds } = scopes.get(column.id);
+            // Sequence filtering can leave just a parent or an unrelated sibling.
+            const visibleHits = matchedIds && new Set(column.tasks
+                .filter(task => matchedIds.has(task.id)).map(task => rootOf(task.id)));
+            for (const task of column.tasks) {
+                const root = rootOf(task.id);
+                if (visibleHits && !visibleHits.has(root)) continue;
+                if (!ownerByRoot.has(root)) ownerByRoot.set(root, ids);
+                ownerByRoot.get(root).add(task.id);
+            }
+        }
+        return columns.map(column => {
+            const ids = idsByBoard.get(column.id);
+            if (!ids?.size) return { ...column, tasks: [] };
+            // Only a board gaining branches needs another pass over its scope and sequence.
+            const retained = column.tasks.filter(task => ids.has(task.id));
+            if (retained.length === ids.size) return { ...column, tasks: retained };
+            // Read merged branches from the owner's eligible, sorted tree. Never import
+            // another column's task objects, completion policy or custom sibling order.
+            const ordered = scopes.get(column.id).ordered;
+            const tasks = ordered.filter(task => ids.has(task.id));
+            return { ...column, tasks: applySequence(column, tasks) };
+        });
+    }
+
     function __tmBuildCustomBoardProjection(options = {}) {
         try { __tmRefreshCustomBoardSetTopbarSelection(); } catch (e) {}
         const opts = options && typeof options === 'object' ? options : {};
@@ -1770,11 +1927,40 @@
                     childrenByParentId.get(parentId).push(task);
                 }
             }
-            const tree = { scopeById, childrenByParentId, roots };
+            const tree = { scopeById, childrenByParentId, roots, rootOf: __tmCreateCustomBoardRootLookup(scopeById) };
             scopeTrees.set(tasks, tree);
             return tree;
         };
-        const columns = (Array.isArray(set?.boards) ? set.boards : []).map((board) => {
+        const boards = Array.isArray(set?.boards) ? set.boards : [];
+        const mergeScopes = set?.deduplicateTaskTrees && boards.length > 1 ? new Map() : null;
+        const applySequence = (board, tasks) => {
+            if (typeof __tmApplyWhiteboardSequenceFilter !== 'function' || !SettingsStore?.data?.whiteboardSequenceMode) return tasks;
+            const boardSequenceScopes = sequenceScopesByBoard[board.id] || [];
+            if (String(SettingsStore.data.whiteboardSequenceScope || 'document').trim() === 'document' || !boardSequenceScopes.length) {
+                return __tmApplyWhiteboardSequenceFilter(tasks);
+            }
+            const sequenceSource = __tmNormalizeWhiteboardSequenceScope(SettingsStore.data.whiteboardSequenceScope);
+            const tabGroupSequenceScopes = boardSequenceScopes.filter((scope) => scope.kind === 'tabGroup');
+            const applicableSequenceScopes = sequenceSource === 'tabGroup' && tabGroupSequenceScopes.length
+                ? tabGroupSequenceScopes
+                : boardSequenceScopes.filter((scope) => scope.kind === 'docGroup');
+            const sequenced = new Set();
+            applicableSequenceScopes.forEach((scope) => {
+                const scopeDocIds = new Set(scope.docIds || []);
+                const scopeTasks = tasks.filter((task) => scopeDocIds.has(String(task?.root_id || task?.docId || '').trim()));
+                __tmApplyWhiteboardSequenceFilter(scopeTasks, {
+                    whiteboardScope: {
+                        kind: scope.kind,
+                        boardKey: scope.boardKey,
+                        docIds: scopeDocIds,
+                        docId: '',
+                        tabGroupId: scope.kind === 'tabGroup' ? String(scope.boardKey || '').replace(/^__tm_doc_tab_group__:/, '') : '',
+                    },
+                }).forEach((task) => sequenced.add(String(task?.id || '').trim()));
+            });
+            return tasks.filter((task) => sequenced.has(String(task?.id || '').trim()));
+        };
+        const candidates = boards.map((board) => {
             const activeDocIds = __tmFilterCustomBoardActiveDocIds(
                 board,
                 docIdsByBoard[board.id],
@@ -1847,27 +2033,11 @@
             const finishColumn = tasks => ({ ...board, rule, docIds: orderedDocIds, tasks });
             if (!matched.length) return finishColumn([]);
             const matchedIds = new Set(matched.map((task) => String(task?.id || '').trim()).filter(Boolean));
-            const { scopeById, childrenByParentId, roots } = getScopeTree(scopeTasks);
+            const { scopeById, childrenByParentId, roots, rootOf } = getScopeTree(scopeTasks);
             const keepWholeMatchedTaskSubtree = rule?.keepMatchedTaskSubtree === true;
-            const getScopeRootId = (task) => {
-                let currentId = String(task?.id || '').trim();
-                let parentId = String(task?.parentTaskId || task?.parent_task_id || '').trim();
-                const seen = new Set();
-                while (currentId && parentId && !seen.has(parentId)) {
-                    seen.add(parentId);
-                    const parent = scopeById.get(parentId);
-                    if (!parent) break;
-                    currentId = parentId;
-                    parentId = String(parent.parentTaskId || parent.parent_task_id || '').trim();
-                }
-                return currentId;
-            };
             const matchedRootIds = new Set();
             if (keepWholeMatchedTaskSubtree) {
-                matched.forEach((task) => {
-                    const rootId = getScopeRootId(task);
-                    if (rootId) matchedRootIds.add(rootId);
-                });
+                matchedIds.forEach(id => matchedRootIds.add(rootOf(id)));
             }
             const ancestorIds = new Set();
             matched.forEach((task) => {
@@ -1893,13 +2063,14 @@
                 return defaultSiblingOrder.get(items);
             };
             const tasks = [];
+            const ordered = mergeScopes ? [] : null;
             const visited = new Set();
             const traverse = (siblings, ancestorMatched = false, keepWholeRoot = false) => {
-                const ordered = sortSiblings(siblings);
-                ordered.forEach((task) => {
+                sortSiblings(siblings).forEach((task) => {
                     const id = String(task?.id || '').trim();
                     if (!id || visited.has(id)) return;
                     visited.add(id);
+                    if (ordered) ordered.push(task);
                     const isMatched = matchedIds.has(id);
                     const isMatchedRoot = keepWholeMatchedTaskSubtree && matchedRootIds.has(id);
                     const showWholeRoot = keepWholeRoot || isMatchedRoot;
@@ -1913,36 +2084,13 @@
             scopeTasks.forEach((task) => {
                 if (!visited.has(String(task?.id || '').trim())) traverse([task]);
             });
-            let sequenceTasks = tasks;
-            if (typeof __tmApplyWhiteboardSequenceFilter === 'function' && SettingsStore?.data?.whiteboardSequenceMode) {
-                const boardSequenceScopes = sequenceScopesByBoard[board.id] || [];
-                if (String(SettingsStore.data.whiteboardSequenceScope || 'document').trim() === 'document' || !boardSequenceScopes.length) {
-                    sequenceTasks = __tmApplyWhiteboardSequenceFilter(tasks);
-                } else {
-                    const sequenceSource = __tmNormalizeWhiteboardSequenceScope(SettingsStore.data.whiteboardSequenceScope);
-                    const tabGroupSequenceScopes = boardSequenceScopes.filter((scope) => scope.kind === 'tabGroup');
-                    const applicableSequenceScopes = sequenceSource === 'tabGroup' && tabGroupSequenceScopes.length
-                        ? tabGroupSequenceScopes
-                        : boardSequenceScopes.filter((scope) => scope.kind === 'docGroup');
-                    const sequenced = new Set();
-                    applicableSequenceScopes.forEach((scope) => {
-                        const scopeDocIds = new Set(scope.docIds || []);
-                        const scopeTasks = tasks.filter((task) => scopeDocIds.has(String(task?.root_id || task?.docId || '').trim()));
-                        __tmApplyWhiteboardSequenceFilter(scopeTasks, {
-                            whiteboardScope: {
-                                kind: scope.kind,
-                                boardKey: scope.boardKey,
-                                docIds: scopeDocIds,
-                                docId: '',
-                                tabGroupId: scope.kind === 'tabGroup' ? String(scope.boardKey || '').replace(/^__tm_doc_tab_group__:/, '') : '',
-                            },
-                        }).forEach((task) => sequenced.add(String(task?.id || '').trim()));
-                    });
-                    sequenceTasks = tasks.filter((task) => sequenced.has(String(task?.id || '').trim()));
-                }
-            }
+            const sequenceTasks = applySequence(board, tasks);
+            if (mergeScopes) mergeScopes.set(board.id, { ordered, matchedIds: sequenceTasks.length < tasks.length ? matchedIds : null });
             return finishColumn(sequenceTasks);
         });
+        const columns = mergeScopes
+            ? __tmDeduplicateCustomBoardTrees(candidates, set.treePriorityOrder, parentById, mergeScopes, applySequence)
+            : candidates;
         const allVisible = [];
         const seenTaskIds = new Set();
         columns.forEach((column) => column.tasks.forEach((task) => {

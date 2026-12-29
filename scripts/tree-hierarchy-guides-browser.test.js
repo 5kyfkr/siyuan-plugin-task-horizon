@@ -60,7 +60,7 @@ const runtime = source.slice(0, startup) + `
         },
         mountTable() {
             state.viewMode = 'list';
-            state.modal.innerHTML = '<div class="tm-body tm-body--list"><table class="tm-table"><tbody>' + renderTaskList({ colOrder: ['content'] }) + '</tbody></table></div>';
+            state.modal.innerHTML = '<div class="tm-body tm-body--list"><table id="tmTaskTable" class="tm-table"><tbody>' + renderTaskList({ colOrder: ['content'] }) + '</tbody></table></div>';
         },
     };
     treeTest.mount();
@@ -122,7 +122,7 @@ test('timeline table uses the same hierarchy guides through every render path', 
                 const rowBox = el.getBoundingClientRect();
                 return { top, checkboxBottom: checkbox.bottom, bottom: stemBox.bottom, rowBottom: rowBox.bottom, rowHeight: rowBox.height };
             });
-            assert.ok(geometry.top >= geometry.checkboxBottom && geometry.top - geometry.checkboxBottom <= 2, JSON.stringify(geometry));
+            assert.ok(geometry.top <= geometry.checkboxBottom && geometry.top >= geometry.checkboxBottom - 1.5, JSON.stringify(geometry));
             assert.ok(Math.abs(geometry.bottom - geometry.rowBottom) < 1, JSON.stringify(geometry));
             assert.equal(geometry.rowHeight, 32);
         }
@@ -131,6 +131,58 @@ test('timeline table uses the same hierarchy guides through every render path', 
             return [style.top, style.bottom];
         });
         assert.deepEqual(continuous, ['0px', '0px']);
+    });
+    await t.test('parent stems meet square and circular checkbox borders without a gap', async () => {
+        try {
+            for (const theme of ['light', 'dark']) {
+                for (const shape of ['square', 'circle']) {
+                    for (const wrap of [false, true]) {
+                        for (const height of [24, 31, 32, 42]) {
+                            for (const surface of ['timeline', 'list']) {
+                                await page.evaluate(({ theme, shape, wrap, height, surface }) => {
+                                    document.documentElement.dataset.themeMode = theme;
+                                    const modal = document.querySelector('main');
+                                    modal.classList.toggle('tm-modal--task-checkbox-circle', shape === 'circle');
+                                    modal.classList.toggle('tm-modal--task-wrap', wrap);
+                                    modal.style.setProperty('--tm-row-height', height + 'px');
+                                    treeTest.mount({ collapsed: [], hidden: [] });
+                                    if (surface === 'list') {
+                                        treeTest.mountTable();
+                                        const table = document.querySelector('#tmTaskTable');
+                                        table.style.cssText = 'width:200px;min-width:0;table-layout:fixed';
+                                        table.querySelectorAll('.tm-task-content-cell').forEach(cell => { cell.style.minWidth = '0'; cell.style.width = 'auto'; });
+                                    }
+                                }, { theme, shape, wrap, height, surface });
+                                const stems = await page.locator('.tm-tree-guide-line--start').evaluateAll(elements => elements.map(stem => {
+                                    const checkbox = stem.closest('tr').querySelector('.tm-task-checkbox').getBoundingClientRect();
+                                    const bounds = stem.getBoundingClientRect();
+                                    return { id: stem.closest('tr').dataset.id, gap: bounds.top + parseFloat(getComputedStyle(stem, '::before').top) - checkbox.bottom };
+                                }));
+                                const label = [theme, shape, wrap, height, surface].join(' ');
+                                assert.equal(stems.length, 6, label);
+                                stems.forEach(stem => assert.ok(stem.gap <= 0 && stem.gap >= -1.5, label + ' ' + JSON.stringify(stem)));
+                                if (height === 32 && wrap) {
+                                    if (surface === 'list') {
+                                        const titleHeight = await page.locator('tr[data-id="a"] .tm-task-text').evaluate(el => el.getBoundingClientRect().height);
+                                        assert.ok(titleHeight > 32, label + ' title wraps onto two lines');
+                                    }
+                                    await page.screenshot({ path: path.join(output, 'checkbox-' + surface + '-' + shape + '-' + theme + '.png'), fullPage: true });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            await page.evaluate(() => {
+                document.documentElement.dataset.themeMode = 'light';
+                const modal = document.querySelector('main');
+                modal.classList.add('tm-modal--task-checkbox-circle');
+                modal.classList.remove('tm-modal--task-wrap');
+                modal.style.setProperty('--tm-row-height', '32px');
+                treeTest.mount({ collapsed: [], hidden: [] });
+            });
+        }
     });
     await t.test('buttons fit to the left of the guide and click through native collapse handlers', async () => {
         for (const id of ['a', 'b', 'b1', 'c', 'c1']) {
@@ -284,7 +336,10 @@ test('rounded guides keep uniform color and 1.5px weight with translucent theme 
                         assert.deepEqual(sample.branchTop, sample.straight, label + ' upper overlap');
                         assert.deepEqual(sample.branchBottom, sample.straight, label + ' lower continuation');
                         assert.deepEqual(sample.lastTop, sample.straight, label + ' final upper stem');
-                        assert.deepEqual(sample.startBottom, sample.straight, label + ' parent stem');
+                        // Shorter masks can round an antialiased edge channel by one level.
+                        sample.startBottom.forEach((color, pixel) => color.forEach((value, channel) => {
+                            assert.ok(Math.abs(value - sample.straight[pixel][channel]) <= 1, label + ' parent stem');
+                        }));
                         sample.separatorCrossings.forEach(color => assert.deepEqual(color, sample.reference, label + ' separator does not tint a vertical guide'));
                         assert.deepEqual(sample.startCrossing, sample.reference, label + ' separator does not tint a parent stem');
                         assert.ok(sample.lastBottom.every(color => color.every((value, channel) => value === sample.background[channel])), label + ' final branch stops at its corner');

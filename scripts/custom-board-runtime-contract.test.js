@@ -668,6 +668,14 @@ context.SettingsStore.data.customBoardSets = [];
         'board sets must not retain a shared grouping value');
     assert.deepEqual(Array.from(normalized[0].boards[0].scope.groupIds), ['groupA', 'groupB']);
     assert.equal(normalized[0].boards[0].color, '#3b82f6');
+    assert.equal(normalized[0].deduplicateTaskTrees, false, 'existing sets must still allow duplicates');
+    assert.deepEqual(Array.from(normalized[0].treePriorityOrder), []);
+    const [prioritySet] = context.__tmNormalizeCustomBoardSets([{
+        id: 'priorities', deduplicateTaskTrees: true, treePriorityOrder: ['b', 'deleted', 'b', 'a'],
+        boards: [{ id: 'a' }, { id: 'b' }, { id: 'new' }],
+    }]);
+    assert.deepEqual(Array.from(prioritySet.treePriorityOrder), ['b', 'a', 'new'],
+        'drop deleted and duplicate IDs, then append new boards in layout order');
 
     const resolved = await vm.runInContext(`__tmResolveCustomBoardSetDocumentScopes({
         id: 'set-a',
@@ -797,6 +805,74 @@ context.SettingsStore.data.customBoardSets = [];
     context.state.filterRules.push({ id: 'rule-done', conditions: [{ field: 'done', operator: '=', value: true }] });
     const columnIds = () => Array.from(vm.runInContext('__tmBuildCustomBoardProjection()', context),
         column => Array.from(column.tasks, task => task.id));
+    {
+        const saved = context.SettingsStore.data.customBoardSets;
+        const rules = context.state.filterRules;
+        const scopes = context.state.__tmCustomBoardSourceDocIdsByBoard;
+        const settings = context.SettingsStore.data;
+        settings.customBoardSets = [{ id: 'set-projection', boards: ['a', 'b', 'all'].map(id => ({
+            id, ruleId: id === 'all' ? '' : id, scope: { mode: 'all' },
+        })) }];
+        context.state.__tmCustomBoardSourceDocIdsByBoard = { a: ['doc-a1'], b: ['doc-a1'], all: ['doc-a1'] };
+        const rule = (id, value) => ({ id, conditions: [{ field: 'content', value }] });
+        const a = rule('a', 'Nested sibling'), b = rule('b', 'needle');
+        context.state.filterRules = [a, b];
+        const set = () => settings.customBoardSets[0];
+        const whole = expected.slice(0, 4);
+        const nested = ['root-task', 'sibling-task', 'sibling-child'];
+        const single = ['root-task', 'matching-child'];
+        assert.deepEqual(columnIds(), [nested, single, expected]);
+        set().deduplicateTaskTrees = true;
+        assert.equal(context.__tmTryRestoreCachedCustomBoardProjection(), false, 'the toggle invalidates old columns');
+        assert.deepEqual(columnIds(), [whole, [], ['unrelated']], 'merge branches in owner order, not match order');
+        assert.deepEqual(Array.from(context.state.filteredTasks, t => t.id), expected);
+        set().treePriorityOrder = ['b', 'all', 'a'];
+        assert.equal(context.__tmTryRestoreCachedCustomBoardProjection(), false, 'priority invalidates the projection');
+        assert.deepEqual(columnIds(), [[], whole, ['unrelated']], 'priority is independent of the column layout');
+        assert.deepEqual(Array.from(context.state.customBoardProjection, col => col.id), ['a', 'b', 'all']);
+        context.state.__tmCustomBoardSourceDocIdsByBoard.all = [];
+        a.conditions[0].value = 'Sibling';
+        assert.deepEqual(columnIds(), [[], whole.slice(0, 3), []], 'do not include unmatched grandchildren');
+        a.conditions[0].value = 'needle';
+        assert.deepEqual(columnIds(), [[], single, []], 'deduplicate shared ancestors as well as a shared hit');
+        a.keepMatchedTaskSubtree = true;
+        assert.deepEqual(columnIds(), [[], whole, []], 'a lower full-tree rule contributes its siblings');
+        b.keepMatchedTaskSubtree = true;
+        assert.deepEqual(columnIds(), [[], whole, []], 'two whole trees appear only once');
+        a.keepMatchedTaskSubtree = false;
+        assert.deepEqual(columnIds(), [[], whole, []], 'a higher full-tree rule retains all branches');
+        b.keepMatchedTaskSubtree = false;
+        siblingChild.done = true;
+        a.conditions = [{ field: 'done', operator: '=', value: true }];
+        assert.deepEqual(columnIds(), [[], whole.slice(0, 3), []], 'the owner cannot import hidden completed tasks');
+        siblingChild.done = false;
+        a.conditions = [{ field: 'content', value: 'Nested sibling' }];
+        b.sort = [{ field: 'content' }];
+        context.RuleManager.applyRuleSort = tasks => tasks.reverse();
+        assert.deepEqual(columnIds(), [[], [...nested, 'matching-child'], []], 'use the winning sibling sort');
+        context.RuleManager.applyRuleSort = originalSort;
+        b.sort = [];
+        settings.whiteboardSequenceMode = true;
+        context.__tmApplyWhiteboardSequenceFilter = tasks => tasks.filter(t => t !== matchingChild);
+        assert.deepEqual(columnIds(), [nested, [], []], 'a filtered hit cannot claim a tree via its remaining parent');
+        settings.whiteboardSequenceScope = 'global';
+        context.state.__tmCustomBoardSequenceScopesByBoard = {
+            b: [{ kind: 'docGroup', boardKey: 'winner', docIds: ['doc-a1'] }],
+        };
+        context.__tmApplyWhiteboardSequenceFilter = (tasks, options) => options?.whiteboardScope?.boardKey === 'winner'
+            ? tasks.filter(t => t !== siblingChild)
+            : tasks;
+        assert.deepEqual(columnIds(), [[], whole.slice(0, 3), []], 'recheck merged branches against the owner whiteboard');
+        delete context.state.__tmCustomBoardSequenceScopesByBoard;
+        delete settings.whiteboardSequenceScope;
+        delete context.__tmApplyWhiteboardSequenceFilter;
+        delete settings.whiteboardSequenceMode;
+        b.conditions[0].value = 'absent';
+        assert.deepEqual(columnIds(), [nested, [], []], 'ownership transfers when the previous owner stops matching');
+        settings.customBoardSets = saved;
+        context.state.filterRules = rules;
+        context.state.__tmCustomBoardSourceDocIdsByBoard = scopes;
+    }
     rootTask.done = true;
     assert.deepEqual(columnIds(), [[], [], ['root-task']],
         'a completed parent hides its matching child only in columns hiding completed tasks');

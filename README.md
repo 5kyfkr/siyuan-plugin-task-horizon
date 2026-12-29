@@ -6,6 +6,22 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.9.0
+
+**Timeline**
+
+- Added drag-and-drop from the timeline's left task table. Drag a task to a date in the floating mini calendar or to the calendar side dock to schedule its date or time, using the same drag behavior as the table view.
+- Fixed small gaps between expanded parent checkboxes and hierarchy guides in table and timeline rows.
+
+**Board sets**
+
+- Added optional task-tree deduplication with display priority for sub-boards. When multiple sub-boards match the same task tree, only the highest-priority board displays it. Priority can follow sub-board order or use a custom order, while full parent trees and shared branches remain supported.
+- Improved progressive loading so a board set does not briefly show empty columns before task batches arrive.
+- Improved scrolling in the board set manager on small screens.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.8.9
 
 **Task templates**
@@ -19,9 +35,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Document focus statistics**
 
 - Fixed focus duration from tasks in embedded blocks missing from the containing document's title marker. Embedded tasks are now read from the document body and combined with the host document duration.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.7
 

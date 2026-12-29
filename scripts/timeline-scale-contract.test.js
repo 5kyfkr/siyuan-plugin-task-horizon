@@ -243,9 +243,11 @@ assert.doesNotMatch(calendarMobileDragSelector, /#tmTimelineLeftTable/, 'FullCal
 assert.match(render, /window\.tmKanbanCardPointerDown[\s\S]*const longPressMs = 1000/, 'kanban cards and table rows must share the 1000ms touch hold');
 assert.doesNotMatch(touchTaskDrag.slice(0, touchTaskDrag.indexOf('const id = source.taskId')), /preventDefault\(\)/, 'pending table presses must not prevent native scrolling');
 assert.match(touchTaskDrag, /rememberTouchDragStyle\(sourceEl\)[\s\S]*rememberTouchDragStyle\(activeEl\)/, 'touch-action must be disabled only after the long press activates dragging');
-assert.match(taskDetailLoader, /const rowDragAttrs = useDesktopTaskDragLogic[\s\S]*draggable="false"/, 'mobile table rows must disable native HTML5 dragging');
+for (const source of [taskDetailLoader, body, timelineLocalRerender]) {
+    assert.match(source, /const rowDragAttrs = __tmBuildTableTaskDragAttrs\(\)[\s\S]*?<tr [^\n]*\$\{rowDragAttrs\}/,
+        'table, initial timeline and refreshed timeline tasks must share mouse and touch drag bindings');
+}
 assert.match(checklistBody, /const itemDragAttrs = useDesktopTaskDragLogic[\s\S]*draggable="false"/, 'mobile checklist rows must disable native HTML5 dragging');
-assert.match(body, /tmTaskTouchDragStart\(event, '\$\{taskId\}'\)[\s\S]*draggable="false"/, 'timeline sidebar rows must use long-press touch drag and disable native dragging');
 const ganttGroupClick = segment(services, 'const onGroupClick = (ev) =>', 'const onGanttWheel');
 assert.match(ganttGroupClick, /data-tm-gantt-offscreen-nav[\s\S]*data-tm-group-range-trigger[\s\S]*button[\s\S]*return;/, 'date controls and offscreen locators must remain independent from group collapse');
 assert.doesNotMatch(ganttGroupClick, /\.tm-gantt-bar\s*,/, 'clicking a timeline group row or its card body must use the same collapse interaction as the sidebar row');

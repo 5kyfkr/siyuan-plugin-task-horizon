@@ -10587,6 +10587,7 @@ select.tm-btn-secondary {
 
 .tm-custom-board-modal > .tm-custom-board-manager {
     width: min(94vw, 840px);
+    min-width: 0;
     height: min(84vh, 760px);
     height: min(84dvh, 760px);
     padding: 0;
@@ -10799,6 +10800,31 @@ select.tm-btn-secondary {
 .tm-custom-board-manager__detail-head .tm-custom-board-manager__danger-row {
     margin: 0;
     flex: 0 0 auto;
+}
+
+.tm-custom-board-tree-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-bottom: 8px;
+}
+
+.tm-custom-board-tree-hint {
+    margin: 0 0 10px;
+    color: var(--tm-secondary-text);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+#tmCustomBoardPriority > .tm-prompt-box {
+    min-width: 0;
+}
+
+#tmCustomBoardPriority .tm-custom-board-manager__list {
+    margin: 8px 0 16px;
+    overscroll-behavior: contain;
 }
 
 .tm-custom-board-manager__subboard-head {
@@ -11015,6 +11041,32 @@ select.tm-btn-secondary {
     .tm-custom-board-manager > .tm-prompt-buttons {
         flex: 0 0 auto;
         padding: 10px 12px;
+    }
+}
+
+/* Keep the sub-board rows reachable when the settings are taller than the panel. */
+@media (max-height: 680px) {
+    .tm-custom-board-manager__header p {
+        display: none;
+    }
+
+    .tm-custom-board-manager__detail {
+        display: block;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+}
+
+@media (max-width: 680px) and (max-height: 680px) {
+    .tm-custom-board-manager__sets {
+        max-height: max(110px, 23dvh);
+    }
+}
+
+@media (max-width: 680px) and (max-height: 460px) {
+    .tm-custom-board-manager__layout {
+        display: block;
+        overflow-y: auto;
     }
 }
 
@@ -22064,10 +22116,10 @@ th[data-col] {
     mask-size: 1.5px calc(50% - 6px), 10px 6px;
 }
 
-/* Only expanded parents connect their checkbox to the first child row. */
+/* Extend expanded parent stems into the checkbox border to avoid fractional-pixel gaps. */
 .tm-body--list .tm-tree-guide-line--start::before,
 .tm-body--timeline .tm-tree-guide-line--start::before {
-    top: calc(50% + var(--tm-circle-checkbox-size, 14px) / 2 + 1px);
+    top: calc(50% + var(--tm-circle-checkbox-size, var(--tm-checkbox-size, 14px)) / 2 - 1px);
 }
 
 .tm-body--list .tm-task-content-cell:has(.tm-task-leading--collapsed) .tm-tree-guide-line--start,

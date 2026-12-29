@@ -313,6 +313,7 @@
             };
 
             const timelineTreeGuideCache = new Map();
+            const rowDragAttrs = __tmBuildTableTaskDragAttrs();
 
             const renderTaskRow = (row) => {
                 const rowId = String(row?.id || '').trim();
@@ -383,13 +384,7 @@
                         </span>
                     </div>`;
                 const taskId = String(task.id || '').trim();
-                const touchDragAttr = __tmShouldUseCustomTouchTaskDrag()
-                    ? ` onpointerdown="tmTaskTouchDragStart(event, '${taskId}')"`
-                    : '';
-                const dragAttrs = __tmShouldUseCustomTouchTaskDrag()
-                    ? ' draggable="false"'
-                    : '';
-                let taskRowHtml = `<tr class="tm-timeline-row ${finalRowClass}" data-id="${taskId}" ${globalThis.__tmTaskBackgroundAttrs(task)} data-depth="${row.depth}"${dragAttrs}${touchDragAttr} onclick="tmRowClick(event, '${taskId}')" oncontextmenu="tmShowTaskContextMenu(event, '${taskId}')">`;
+                let taskRowHtml = `<tr class="tm-timeline-row ${finalRowClass}" data-id="${taskId}" ${globalThis.__tmTaskBackgroundAttrs(task)} data-depth="${row.depth}" ${rowDragAttrs} onclick="tmRowClick(event, '${taskId}')" oncontextmenu="tmShowTaskContextMenu(event, '${taskId}')">`;
                 taskRowHtml += __tmRenderTimelineTaskCellsHtml(task, {
                     columnOrder: timelineColumnOrder,
                     customColumnsByKey: timelineCustomColumnsByKey,
@@ -1253,6 +1248,10 @@
             const nextBatchSize = key => Math.max(Number(kanbanProgressiveJob.batchSize) || 10,
                 kanbanProgressiveJob.scrolledColumns?.get(key)?.count || 0);
             const initialWindow = keys => __tmCreateKanbanInitialColumnWindow(kanbanColW, isCompact ? 50 : 56, keys, kanbanCollapsedColumnKeys);
+            // A column outside the viewport can have tasks before its first batch is mounted.
+            const initialColumnHtml = ({ html, hasMore }) => html || (progressiveKanbanRender && hasMore
+                ? '<div class="tm-kanban-deferred" aria-hidden="true"></div>'
+                : '');
             // Commit the visible prefix with the board. A tab selected during a read
             // may not be at its final scroll position yet (hidden empty columns).
             const initialLimit = (key, visible) => {
@@ -2218,7 +2217,7 @@
                         !columnPatch.mountedIdsByColumn?.get(columnKey)?.has(String(task.id))).length;
                     const initialColumnRender = renderThisColumn ? renderColumnListHtml(progressiveColumnLimit)
                         : { html: '', rendered: progressiveColumnLimit, hasMore: columnTasks.length > progressiveColumnLimit };
-                    const tasksHtml = initialColumnRender.html;
+                    const tasksHtml = initialColumnHtml(initialColumnRender);
                     if (renderThisColumn) treeWindow.commit();
                     if (progressiveKanbanRender && initialColumnRender.hasMore) {
                         __tmRegisterKanbanProgressiveColumn(kanbanProgressiveJob, {
@@ -2962,7 +2961,7 @@
                 const initialColumnRender = renderThisColumn
                     ? renderColumnListHtml(progressiveColumnLimit)
                     : { html: '', rendered: progressiveColumnLimit, hasMore: list0.length > 0 };
-                listHtml = initialColumnRender.html;
+                listHtml = initialColumnHtml(initialColumnRender);
                 if (renderThisColumn) treeWindow.commit();
                 if (progressiveKanbanRender && initialColumnRender.hasMore) {
                     __tmRegisterKanbanProgressiveColumn(kanbanProgressiveJob, {
@@ -3165,9 +3164,6 @@
                 const collapsedIconHtml = collapsedIconInnerHtml
                     ? `<span class="tm-kanban-col-collapsed-icon" aria-hidden="true">${collapsedIconInnerHtml}</span>`
                     : '';
-                const deferredColumnPlaceholder = progressiveKanbanRender && initialColumnRender.hasMore && !String(listHtml || '').trim()
-                    ? '<div class="tm-kanban-deferred" aria-hidden="true"></div>'
-                    : '';
                 return `
                     <div class="tm-kanban-col${isColumnCollapsed ? ' tm-kanban-col--collapsed' : ''}" ${dataAttrs} data-col-key="${esc(columnKey)}" style="${colStyle}" ondragover="tmKanbanDragOver(event)" ondragleave="tmKanbanDragLeave(event)" ondrop="tmKanbanDrop(event)">
                         ${progressBarHtml}
@@ -3198,7 +3194,7 @@
                             </button>
                         </div>
                         <div class="tm-kanban-col-body" data-tm-kanban-column-expanded-content${isColumnCollapsed ? ' hidden' : ''} ondragover="tmKanbanDragOver(event)" ondragleave="tmKanbanDragLeave(event)" ondrop="tmKanbanDrop(event)">
-                            ${listHtml || deferredColumnPlaceholder || `<div class="tm-kanban-empty">${__tmT("ai.empty")}</div>`}
+                            ${listHtml || `<div class="tm-kanban-empty">${__tmT("ai.empty")}</div>`}
                         </div>
                     </div>
                 `;

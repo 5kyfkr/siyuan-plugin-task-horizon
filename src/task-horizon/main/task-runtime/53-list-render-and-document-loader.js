@@ -55,8 +55,7 @@
         const statusOptions = Array.isArray(context.statusOptions) ? context.statusOptions : __tmGetStatusOptions(SettingsStore.data.customStatusOptions || []);
         const customFieldColumns = Array.isArray(context.customFieldColumns) ? context.customFieldColumns : [];
         const customFieldColumnsByKey = new Map(customFieldColumns.map((item) => [String(item?.colKey || '').trim(), item]).filter(([key]) => !!key));
-        const useCustomTouchTaskDrag = __tmShouldUseCustomTouchTaskDrag();
-        const useDesktopTaskDragLogic = __tmShouldUseDesktopTaskDragLogic();
+        const rowDragAttrs = __tmBuildTableTaskDragAttrs();
         const tomatoIntegrationEnabled = !!SettingsStore.data.enableTomatoIntegration;
         const tomatoSpentAttrMode = String(SettingsStore.data.tomatoSpentAttrMode || 'minutes').trim() || 'minutes';
         const useTomatoSpentHours = tomatoIntegrationEnabled && tomatoSpentAttrMode === 'hours';
@@ -316,13 +315,7 @@
                     : (tomatoFocusModeEnabled ? 'tm-timer-dim' : ''))
                 : '';
             const finalRowClass = [rowClass, isMultiSelected ? 'tm-task-row--multi-selected' : '', remarkSearchSnippetHtml ? 'tm-task-row--search-remark' : ''].filter(Boolean).join(' ');
-            const touchDragAttr = useCustomTouchTaskDrag
-                ? ' data-tm-pointerdown-action="task-drag"'
-                : '';
-            const rowDragAttrs = useDesktopTaskDragLogic
-                ? `draggable="true" ondragstart="tmDragTaskStart(event, '${taskId}')" ondragend="tmDragTaskEnd(event)"`
-                : 'draggable="false"';
-            let rowHtml = `<tr data-id="${taskId}" data-depth="${depth}" class="${finalRowClass}"${globalThis.__tmTaskBackgroundAttrs(task)} ${groupBg ? `style="background-color:${groupBg};"` : ''}${rowDragAttrs} ondragenter="tmTaskRowDragOver(event, '${taskId}')" ondragover="tmTaskRowDragOver(event, '${taskId}')" ondragleave="tmTaskRowDragLeave(event, '${taskId}')" ondrop="tmTaskRowDrop(event, '${taskId}')"${touchDragAttr} data-tm-click-action="table-row" data-tm-contextmenu-action="task">`;
+            let rowHtml = `<tr data-id="${taskId}" data-depth="${depth}" class="${finalRowClass}"${globalThis.__tmTaskBackgroundAttrs(task)} ${rowDragAttrs}${groupBg ? ` style="background-color:${groupBg};"` : ''} ondragenter="tmTaskRowDragOver(event, '${taskId}')" ondragover="tmTaskRowDragOver(event, '${taskId}')" ondragleave="tmTaskRowDragLeave(event, '${taskId}')" ondrop="tmTaskRowDrop(event, '${taskId}')" data-tm-click-action="table-row" data-tm-contextmenu-action="task">`;
             for (let i = 0; i < colOrder.length; i += 1) {
                 const col = colOrder[i];
                 switch (col) {
