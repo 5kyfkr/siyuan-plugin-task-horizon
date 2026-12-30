@@ -263,6 +263,7 @@
                 : '';
             const startDateText = hasStartDateCol ? __tmFormatTaskTime(startDate) : '';
             const completionTimeText = hasCompletionTimeCol ? __tmFormatTaskTime(completionTime) : '';
+            const dateModeClass = globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : '';
             const taskCompleteAtText = hasTaskCompleteAtCol ? __tmFormatTaskCompletedAtTime(__tmResolveTaskCompletedAtRaw(task)) : '';
             const tomatoSummaryText = colSet.has('tomatoSummary') ? __tmGetTaskTomatoSummaryText(task) : '';
             const tomatoSummaryHtml = colSet.has('tomatoSummary') ? __tmGetTaskTomatoSummaryHtml(task) : '';
@@ -373,11 +374,11 @@
                         break;
                     case 'startDate':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="startDate" style="${getTableCellStyle('startDate')}" data-tm-click-action="edit-cell" data-tm-edit-field="startDate">${startDateText}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell${dateModeClass}" data-tm-task-time-field="startDate" style="${getTableCellStyle('startDate')}" data-tm-click-action="edit-cell" data-tm-edit-field="startDate">${startDateText}</td>`;
                         break;
                     case 'completionTime':
                         rowHtml += `
-                    <td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="completionTime" style="${getTableCellStyle('completionTime')}" data-tm-click-action="edit-cell" data-tm-edit-field="completionTime">${completionTimeText}</td>`;
+                    <td class="tm-cell-editable tm-task-meta-cell${dateModeClass}" data-tm-task-time-field="completionTime" style="${getTableCellStyle('completionTime')}" data-tm-click-action="edit-cell" data-tm-edit-field="completionTime">${completionTimeText}</td>`;
                         break;
                     case 'taskCompleteAt':
                         rowHtml += `

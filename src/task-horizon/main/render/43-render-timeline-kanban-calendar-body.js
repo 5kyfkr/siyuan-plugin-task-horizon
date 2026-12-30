@@ -13,6 +13,7 @@
         const statusChipStyle = statusOption ? __tmBuildStatusChipStyle(statusOption.color) : '';
         const remainingInfo = columnOrder.includes('remainingTime') ? __tmGetTaskRemainingTimeInfo(task) : null;
         const remainingLabel = String(remainingInfo?.label || '').trim();
+        const dateModeClass = globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : '';
         const taskCompleteAtText = columnOrder.includes('taskCompleteAt')
             ? __tmFormatTaskCompletedAtTime(__tmResolveTaskCompletedAtRaw(task))
             : '';
@@ -43,10 +44,10 @@
                     html += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-field="priority" style="${getCellStyle('priority', 'text-align:center;')}" onclick="tmPickPriority('${task.id}', this, event)">${__tmRenderPriorityJira(task.priority, false)}</td>`;
                     break;
                 case 'startDate':
-                    html += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="startDate" style="${getCellStyle('startDate')}" onclick="tmBeginCellEdit('${task.id}','startDate',this,event)">${__tmFormatTaskDateFieldDisplayValue(task, 'startDate')}</td>`;
+                    html += `<td class="tm-cell-editable tm-task-meta-cell${dateModeClass}" data-tm-task-time-field="startDate" style="${getCellStyle('startDate')}" onclick="tmBeginCellEdit('${task.id}','startDate',this,event)">${__tmFormatTaskDateFieldDisplayValue(task, 'startDate')}</td>`;
                     break;
                 case 'completionTime':
-                    html += `<td class="tm-cell-editable tm-task-meta-cell" data-tm-task-time-field="completionTime" style="${getCellStyle('completionTime')}" onclick="tmBeginCellEdit('${task.id}','completionTime',this,event)">${__tmFormatTaskDateFieldDisplayValue(task, 'completionTime')}</td>`;
+                    html += `<td class="tm-cell-editable tm-task-meta-cell${dateModeClass}" data-tm-task-time-field="completionTime" style="${getCellStyle('completionTime')}" onclick="tmBeginCellEdit('${task.id}','completionTime',this,event)">${__tmFormatTaskDateFieldDisplayValue(task, 'completionTime')}</td>`;
                     break;
                 case 'taskCompleteAt':
                     html += `<td class="tm-task-meta-cell${taskCompleteAtEditable ? ' tm-cell-editable' : ''}" data-tm-task-time-field="taskCompleteAt" style="${getCellStyle('taskCompleteAt')}" title="${esc(taskCompleteAtText)}"${taskCompleteAtEditable ? ` onclick="tmBeginCellEdit('${task.id}','taskCompleteAt',this,event)"` : ''}>${esc(taskCompleteAtText)}</td>`;
@@ -1688,9 +1689,10 @@
                 const titleTooltip = __tmBuildTooltipAttrs(presentation.text, { side: 'bottom', ariaLabel: false });
                 const titleAttrs = `onclick="tmTaskTitleClick('${id}', event, { surface: 'kanban' })"${titleTooltip} style="${__tmBuildTaskTitleOpacityStyle(task, null, titleStyleBatch)}"`;
                 const parentTaskTitleCls = !isSub ? ' tm-parent-task-title' : '';
+                const dateModeClass = globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : '';
                 if (docChipHtml) metaParts.push(docChipHtml);
-                const cardMetaHtml = !isSub && metaParts.length ? `<div class="tm-kanban-card-meta">${metaParts.join('')}</div>` : '';
-                const subtaskMetaHtml = isSub && metaParts.length ? `<div class="tm-kanban-subtask-meta">${metaParts.join('')}</div>` : '';
+                const cardMetaHtml = !isSub && metaParts.length ? `<div class="tm-kanban-card-meta${dateModeClass}">${metaParts.join('')}</div>` : '';
+                const subtaskMetaHtml = isSub && metaParts.length ? `<div class="tm-kanban-subtask-meta${dateModeClass}">${metaParts.join('')}</div>` : '';
                 const hasSubtaskDisclosure = hasSubtasks || (isSub && hasVisibleChildren);
                 const subtaskToggleTitle = isChildrenCollapsed ? __tmT("calendar.expandSubtasks") : __tmT("calendar.collapseSubtasks");
                 const subtaskToggleAttrs = `type="button" data-tm-kanban-collapse-owner="${id}" aria-expanded="${!isChildrenCollapsed}" onclick="tmKanbanToggleCollapse('${id}', event)" title="${subtaskToggleTitle}"`;

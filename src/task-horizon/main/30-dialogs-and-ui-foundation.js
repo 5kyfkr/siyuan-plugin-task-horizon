@@ -7957,6 +7957,7 @@ return Number(state.contextInteractionQuietUntil || 0);
     let __tmTaskDetailMoreMenuCloseHandler = null;
 
     function __tmCloseTaskDetailMoreMenu() {
+        __tmTaskDetailMoreMenuEl?.__tmPickerUnstack?.();
         try {
             if (__tmTaskDetailMoreMenuCloseHandler) {
                 __tmClearOutsideCloseHandler(__tmTaskDetailMoreMenuCloseHandler);
@@ -8066,6 +8067,7 @@ return Number(state.contextInteractionQuietUntil || 0);
         }
         const arrow = document.createElement('span');
         arrow.className = 'tm-task-detail-more-menu__submenu-arrow';
+        arrow.setAttribute('aria-hidden', 'true');
         arrow.textContent = '›';
         btn.appendChild(arrow);
 
@@ -8081,6 +8083,22 @@ return Number(state.contextInteractionQuietUntil || 0);
         wrap.appendChild(submenu);
 
         let hideTimer = null;
+        const close = () => {
+            if (hideTimer) clearTimeout(hideTimer);
+            if (options.buildPicker) {
+                wrap.parentElement.__tmPickerUnstack?.();
+                wrap.parentElement.__tmPickerUnstack = null;
+            }
+            submenu.style.display = 'none';
+            wrap.classList.remove('is-open');
+            btn.setAttribute('aria-expanded', 'false');
+            if (wrap.classList.contains('is-inline-picker')) {
+                wrap.classList.remove('is-inline-picker');
+                const menu = wrap.parentElement;
+                menu.classList.remove('is-picking');
+                __tmClampFloatingMenuToViewport(menu, menu.offsetLeft, menu.offsetTop);
+            }
+        };
         const positionSubmenu = () => {
             submenu.style.left = 'calc(100% + 4px)';
             submenu.style.right = 'auto';
@@ -8111,18 +8129,31 @@ return Number(state.contextInteractionQuietUntil || 0);
                 clearTimeout(hideTimer);
                 hideTimer = null;
             }
+            if (options.buildPicker && !wrap.classList.contains('is-open')) {
+                const menu = wrap.parentElement;
+                const rect = menu.getBoundingClientRect();
+                const inline = __tmIsMobileDevice() || Math.max(rect.left, window.innerWidth - rect.right) < 280;
+                const back = () => { close(); btn.focus({ preventScroll: true }); };
+                menu.__tmPickerUnstack = __tmModalStackBind(back);
+                submenu.classList.add('tm-task-detail-more-menu__picker');
+                submenu.replaceChildren(options.buildPicker(inline ? back : null));
+                if (inline) {
+                    wrap.classList.add('is-inline-picker');
+                    menu.classList.add('is-picking');
+                }
+            }
             submenu.style.display = 'flex';
             wrap.classList.add('is-open');
             btn.setAttribute('aria-expanded', 'true');
-            positionSubmenu();
+            if (wrap.classList.contains('is-inline-picker')) {
+                const menu = wrap.parentElement;
+                __tmClampFloatingMenuToViewport(menu, menu.offsetLeft, menu.offsetTop);
+            } else positionSubmenu();
         };
         const hide = () => {
             if (hideTimer) clearTimeout(hideTimer);
-            hideTimer = setTimeout(() => {
-                submenu.style.display = 'none';
-                wrap.classList.remove('is-open');
-                btn.setAttribute('aria-expanded', 'false');
-            }, 120);
+            if (options.buildPicker && wrap.contains(document.activeElement)) return;
+            hideTimer = setTimeout(close, 120);
         };
         const canUseHover = () => {
             try {
@@ -8142,10 +8173,11 @@ return Number(state.contextInteractionQuietUntil || 0);
         btn.onclick = (ev) => {
             try { ev.preventDefault(); } catch (e) {}
             try { ev.stopPropagation(); } catch (e) {}
-            if (submenu.style.display === 'flex') {
-                submenu.style.display = 'none';
-                wrap.classList.remove('is-open');
-                btn.setAttribute('aria-expanded', 'false');
+            if (options.buildPicker) {
+                show();
+                submenu.querySelector('[data-template-back], [data-template-search], [data-template-use]:enabled')?.focus({ preventScroll: true });
+            } else if (submenu.style.display === 'flex') {
+                close();
             } else {
                 show();
             }
@@ -8584,6 +8616,22 @@ return Number(state.contextInteractionQuietUntil || 0);
             icon: 'text-indent',
             run: async () => { await window.tmCreateSubtask?.(tid); }
         });
+        if (!isOtherBlock && !isRecurringInstance) {
+            actions.push({
+                label: __tmT("taskTemplate.appendSubtasks"),
+                icon: 'stack-plus',
+                buildPicker: onBack => __tmBuildTaskTemplatePicker({
+                    appendSubtasks: true,
+                    useSearch: false,
+                    compact: true,
+                    onBack,
+                    onUse: templateId => {
+                        __tmCloseTaskDetailMoreMenu();
+                        window.tmCreateSubtask(tid, null, templateId);
+                    },
+                }),
+            });
+        }
         actions.push({
             label: __tmT("task.newSiblingTask"),
             icon: 'list-bullets',
@@ -8697,7 +8745,7 @@ return Number(state.contextInteractionQuietUntil || 0);
             const submenu = Array.isArray(item.submenu)
                 ? item.submenu.filter((child) => child && typeof child.run === 'function')
                 : [];
-            if (submenu.length) {
+            if (submenu.length || item.buildPicker) {
                 cleaned.push({ ...item, submenu });
                 return;
             }
@@ -8752,7 +8800,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                 menu.appendChild(separator);
                 return;
             }
-            if (Array.isArray(item.submenu) && item.submenu.length) {
+            if (item.buildPicker || (Array.isArray(item.submenu) && item.submenu.length)) {
                 menu.appendChild(__tmBuildTaskDetailMoreSubmenuItem(item.label, item.icon, () => {
                     return item.submenu.map((child) => __tmBuildTaskDetailMoreMenuItem(child.label, child.icon, child.run, {
                         danger: child.danger === true,
@@ -8761,6 +8809,7 @@ return Number(state.contextInteractionQuietUntil || 0);
                     }));
                 }, {
                     labelHtml: item.labelHtml,
+                    buildPicker: item.buildPicker,
                 }));
                 return;
             }
@@ -20521,6 +20570,7 @@ return Number(state.contextInteractionQuietUntil || 0);
     __tmPhosphorBoldPaths['calendar-dots'] = 'M208,28H188V24a12,12,0,0,0-24,0v4H92V24a12,12,0,0,0-24,0v4H48A20,20,0,0,0,28,48V208a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V48A20,20,0,0,0,208,28ZM68,52a12,12,0,0,0,24,0h72a12,12,0,0,0,24,0h16V76H52V52ZM52,204V100H204V204Zm92-76a16,16,0,1,1-16-16A16,16,0,0,1,144,128Zm48,0a16,16,0,1,1-16-16A16,16,0,0,1,192,128ZM96,176a16,16,0,1,1-16-16A16,16,0,0,1,96,176Zm48,0a16,16,0,1,1-16-16A16,16,0,0,1,144,176Zm48,0a16,16,0,1,1-16-16A16,16,0,0,1,192,176Z';
     __tmPhosphorBoldPaths['calendar-range'] = __tmPhosphorBoldPaths['calendar-dots'];
     __tmPhosphorBoldPaths['stack-simple'] = 'M10.05,110.42l112,64a12,12,0,0,0,11.9,0l112-64a12,12,0,0,0,0-20.84l-112-64a12,12,0,0,0-11.9,0l-112,64a12,12,0,0,0,0,20.84Zm118-60.6L215.81,100,128,150.18,40.19,100Zm122.42,92.23A12,12,0,0,1,246,158.42l-112,64a12,12,0,0,1-11.9,0l-112-64A12,12,0,1,1,22,137.58l106,60.6,106-60.6A12,12,0,0,1,250.42,142.05Z';
+    __tmPhosphorBoldPaths['stack-plus'] = 'M240,200a12,12,0,0,1-12,12h-8v8a12,12,0,0,1-24,0v-8h-8a12,12,0,0,1,0-24h8v-8a12,12,0,0,1,24,0v8h8A12,12,0,0,1,240,200ZM218,117.63,128,170.11,38.05,117.63A12,12,0,0,0,26,138.37l96,56a12,12,0,0,0,12.1,0l96-56A12,12,0,1,0,218,117.63ZM20,80a12,12,0,0,1,6-10.37l96-56a12.06,12.06,0,0,1,12.1,0l96,56a12,12,0,0,1,0,20.74l-96,56a12,12,0,0,1-12.1,0l-96-56A12,12,0,0,1,20,80Zm35.82,0L128,122.11,200.18,80,128,37.89ZM138,212.3,128,218.11,38.05,165.63A12,12,0,0,0,26,186.37l96,56a12,12,0,0,0,12.1,0l16-9.34A12,12,0,1,0,138,212.3Z';
     __tmPhosphorBoldPaths['chat-circle-text'] = 'M172,108a12,12,0,0,1-12,12H96a12,12,0,0,1,0-24h64A12,12,0,0,1,172,108Zm-12,28H96a12,12,0,0,0,0,24h64a12,12,0,0,0,0-24Zm76-8A108,108,0,0,1,78.77,224.15L46.34,235A20,20,0,0,1,21,209.66l10.81-32.43A108,108,0,1,1,236,128Zm-24,0A84,84,0,1,0,55.27,170.06a12,12,0,0,1,1,9.81l-9.93,29.79,29.79-9.93a12.1,12.1,0,0,1,3.8-.62,12,12,0,0,1,6,1.62A84,84,0,0,0,212,128Z';
     __tmPhosphorBoldPaths['calendar-x'] = 'M160.49,136.49,145,152l15.52,15.51a12,12,0,0,1-17,17L128,169l-15.51,15.52a12,12,0,0,1-17-17L111,152,95.51,136.49a12,12,0,1,1,17-17L128,135l15.51-15.52a12,12,0,1,1,17,17ZM228,48V208a20,20,0,0,1-20,20H48a20,20,0,0,1-20-20V48A20,20,0,0,1,48,28H68V24a12,12,0,0,1,24,0v4h72V24a12,12,0,0,1,24,0v4h20A20,20,0,0,1,228,48ZM52,52V76H204V52H188a12,12,0,0,1-24,0H92a12,12,0,0,1-24,0ZM204,204V100H52V204Z';
     __tmPhosphorBoldPaths['arrow-up'] = 'M208.49,120.49a12,12,0,0,1-17,0L140,69V216a12,12,0,0,1-24,0V69L64.49,120.49a12,12,0,0,1-17-17l72-72a12,12,0,0,1,17,0l72,72A12,12,0,0,1,208.49,120.49Z';

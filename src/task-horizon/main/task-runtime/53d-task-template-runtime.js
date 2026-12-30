@@ -54,6 +54,11 @@
         return __tmNormalizeTaskTemplateLibrary(SettingsStore.data.taskTemplateLibrary);
     }
 
+    // The existing task takes the place of a single template root. Multiple roots are separate groups.
+    function __tmTemplateNodesForCreation(nodes, appendSubtasks) {
+        return appendSubtasks && nodes.length === 1 ? nodes[0].children : nodes;
+    }
+
     function __tmNormalizeTaskTemplateDraft(value) {
         if (!value || typeof value !== 'object' || !Array.isArray(value.nodes)) return null;
         const template = __tmNormalizeTaskTemplateLibrary({ items: [{ id: value.templateId, name: value.name,
@@ -90,6 +95,7 @@
         if (qa.templateInstance) __tmSaveQuickAddDraft('', {
             scope: __tmTemplateDraftScope(qa), remark: '', template: qa.templateInstance,
         });
+        if (qa.appendSubtasks) return;
         const current = state.quickAdd === qa;
         const directDraft = current ? null : __tmGetQuickAddDraft(qa.draftScope);
         __tmSaveQuickAddDraft(current ? document.getElementById('tmQuickAddInput')?.value || '' : directDraft?.value || '', {
@@ -107,8 +113,15 @@
         }
     }
 
+    function __tmTemplatePreviewSteps(qa) {
+        const instance = qa.templateInstance;
+        return qa.appendSubtasks && instance.execution
+            ? instance.execution.steps.filter(step => step.status !== 'done')
+            : __tmTemplatePlan(instance);
+    }
+
     function __tmTemplateCount(qa = state.quickAdd) {
-        return qa?.templateInstance ? __tmTemplatePlan(qa.templateInstance).length : null;
+        return qa?.templateInstance ? __tmTemplatePreviewSteps(qa).length : null;
     }
 
     function __tmRenderQuickAddTemplate() {
@@ -148,6 +161,11 @@
             });
             panel.addEventListener('input', updateTopic);
             panel.addEventListener('click', event => {
+                const change = event.target.closest('[data-template-change]');
+                if (change) {
+                    window.tmQuickAddOpenTemplatePicker(change);
+                    return;
+                }
                 if (event.target.closest('[data-template-plain]') && qa.templateInstance) {
                     qa.templateInstance = null;
                     __tmRenderQuickAddTemplate();
@@ -193,25 +211,55 @@
             return;
         }
         const active = document.activeElement;
+        const scrollTop = panel.querySelector('.tm-task-template-preview-tree')?.scrollTop || 0;
+        const focusId = panel.contains(active) && (active.dataset.templateInclude || active.dataset.templateFold);
         const editingTopic = panel.contains(active) && active.matches('[data-template-topic]');
         const selection = editingTopic ? [active.selectionStart, active.selectionEnd] : null;
         const collapsed = new Set(instance.collapsedIds);
         const excluded = new Set(instance.excludedIds);
         const executing = !!instance.execution;
         let rows = '';
+        let rowIndex = 0;
         const visit = (nodes, depth = 0) => nodes.forEach(node => {
             const title = node.title.split('{{主题}}').join(instance.topic);
+            const inputId = 'tmTemplateInclude-' + rowIndex++;
             rows += `<div class="tm-task-template-row" style="--template-depth:${depth}">${node.children.length
                 ? `<button type="button" class="tm-task-template-fold" data-template-fold="${esc(node.id)}" aria-label="${esc(title)}" aria-expanded="${!collapsed.has(node.id)}">${__tmRenderLucideIcon(collapsed.has(node.id) ? 'chevron-right' : 'caret-down')}</button>`
-                : '<span class="tm-task-template-fold"></span>'}<input type="checkbox" data-template-include="${esc(node.id)}" ${excluded.has(node.id) ? '' : 'checked'} ${executing ? 'disabled' : ''} aria-label="${esc(title)}"><span${excluded.has(node.id) ? ' class="is-excluded"' : ''}>${esc(title)}</span></div>`;
+                : '<span class="tm-task-template-fold"></span>'}
+                <input type="checkbox" id="${inputId}" data-template-include="${esc(node.id)}" ${excluded.has(node.id) ? '' : 'checked'} ${executing ? 'disabled' : ''} aria-label="${esc(title)}">
+                <label for="${inputId}"${excluded.has(node.id) ? ' class="is-excluded"' : ''}>${esc(title)}</label></div>`;
             if (!collapsed.has(node.id)) visit(node.children, depth + 1);
         });
         visit(instance.nodes);
-        panel.innerHTML = `<div class="tm-task-template-preview-head"><strong>${esc(instance.name)}</strong><div class="tm-task-template-preview-actions"><button type="button" class="tm-task-template-direct" data-template-plain>${__tmRenderLucideIcon('list-bullets')}<span>${__tmT("taskTemplate.direct")}</span></button><label><input type="checkbox" data-template-include="all" ${executing ? 'disabled' : ''}>${__tmT("taskTemplate.selectAll")}</label></div></div><div class="tm-task-template-preview-tree">${rows}</div><label class="tm-task-template-topic">${__tmT("taskTemplate.topic")}<input type="text" data-template-topic maxlength="120" value="${esc(instance.topic)}" ${executing ? 'disabled' : ''}></label>${instance.execution?.error ? `<p class="tm-task-template-error" role="alert">${esc(instance.execution.error)}</p>` : ''}`;
+        const entries = __tmTemplateFlat(instance.nodes);
+        const showTopic = !qa.appendSubtasks || entries.some(({ node }) => node.title.includes('{{主题}}'));
+        const action = qa.appendSubtasks
+            ? `<button type="button" class="tm-task-template-direct" data-template-change ${executing || qa.initializing ? 'disabled' : ''}>${__tmT("taskTemplate.change")}</button>`
+            : `<button type="button" class="tm-task-template-direct" data-template-plain>${__tmRenderLucideIcon('list-bullets')}<span>${__tmT("taskTemplate.direct")}</span></button>`;
+        const target = qa.appendSubtasks ? __tmT("taskTemplate.appendTarget", { title: qa.parentTitle }) : '';
+        panel.innerHTML = `
+            ${target ? `<div class="tm-task-template-target" title="${esc(target)}">${esc(target)}</div>` : ''}
+            <div class="tm-task-template-preview-head">
+                <strong>${esc(instance.name)}</strong>
+                <div class="tm-task-template-preview-actions">${action}<label><input type="checkbox" data-template-include="all" ${executing ? 'disabled' : ''}>${__tmT("taskTemplate.selectAll")}</label></div>
+            </div>
+            <div class="tm-task-template-preview-tree">${rows}</div>
+            ${showTopic ? `<label class="tm-task-template-topic">${__tmT("taskTemplate.topic")}<input type="text" data-template-topic maxlength="120" value="${esc(instance.topic)}" ${executing ? 'disabled' : ''}></label>` : ''}
+            ${instance.execution?.error ? `<p class="tm-task-template-error" role="alert">${esc(instance.execution.error)}</p>` : ''}`;
         const all = panel.querySelector('[data-template-include="all"]');
-        const total = __tmTemplateFlat(instance.nodes).length;
+        const total = entries.length;
         all.checked = excluded.size === 0;
         all.indeterminate = excluded.size > 0 && excluded.size < total;
+        if (qa.appendSubtasks) {
+            const steps = __tmTemplatePreviewSteps(qa);
+            const direct = steps.filter(step => !step.parentId).length;
+            modal.querySelector('.tm-task-template-count').textContent = __tmT('taskTemplate.appendCount', { direct, nested: steps.length - direct });
+        }
+        panel.querySelector('.tm-task-template-preview-tree').scrollTop = scrollTop;
+        if (focusId) {
+            const attr = active.hasAttribute('data-template-fold') ? 'data-template-fold' : 'data-template-include';
+            panel.querySelector(`[${attr}="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
+        }
         if (editingTopic) {
             const topic = panel.querySelector('[data-template-topic]');
             topic.focus({ preventScroll: true }); topic.setSelectionRange(...selection);
@@ -219,46 +267,86 @@
         __tmRefreshQuickAddInputLayout(modal);
     }
 
-    window.tmQuickAddOpenTemplatePicker = function() {
+    function __tmBuildTaskTemplatePicker({ appendSubtasks, onUse, onBack, onManage, disabled = false, useSearch = true, compact = false }) {
+        const picker = document.createElement('div');
+        picker.className = `tm-task-template-picker${compact ? ' tm-task-template-picker--compact' : ''}`;
+        const rowClass = compact ? 'tm-multi-bulkbar__menu-item' : 'tm-quick-add-menu-row';
+        const backIcon = compact
+            ? `<span class="tm-multi-bulkbar__menu-icon">${__tmRenderLucideIcon('arrow-left')}</span>`
+            : __tmRenderLucideIcon('arrow-left');
+        const manageIcon = compact
+            ? `<span class="tm-multi-bulkbar__menu-icon">${__tmRenderLucideIcon('settings')}</span>`
+            : __tmRenderLucideIcon('settings');
+        const items = __tmTaskTemplateLibrary().items.map(item => ({
+            id: item.id, name: item.name, count: __tmTemplateFlat(__tmTemplateNodesForCreation(item.nodes, appendSubtasks)).length,
+        }));
+        picker.innerHTML = `
+            ${onBack ? `<button type="button" class="${rowClass}" data-template-back>${backIcon}<span>${__tmT("quickbar.more")}</span></button>` : ''}
+            ${useSearch ? `<input type="search" class="tm-prompt-input" data-template-search placeholder="${esc(__tmT("taskTemplate.search"))}" aria-label="${esc(__tmT("taskTemplate.search"))}">` : ''}
+            <div data-template-options></div>
+            ${onManage ? `<button type="button" class="${rowClass}" data-template-manage>${manageIcon}<span>${__tmT("taskTemplate.manage")}</span></button>` : ''}`;
+        const search = picker.querySelector('[data-template-search]');
+        const render = () => {
+            const query = search ? search.value.trim().toLowerCase() : '';
+            picker.querySelector('[data-template-options]').innerHTML = items.filter(item => item.name.toLowerCase().includes(query))
+                .map(item => `<button type="button" class="${rowClass}${compact ? ' tm-task-template-choice' : ''}" data-template-use="${esc(item.id)}" ${!item.count || disabled || __tmRunningTaskTemplateIds.has(item.id) ? 'disabled' : ''}><span>${esc(item.name)}</span><small>${item.count || __tmT("taskTemplate.noSubtasks")}</small></button>`).join('')
+                || `<p class="tm-task-template-empty">${__tmT(items.length ? "taskTemplate.noMatches" : "taskTemplate.noTemplates")}</p>`;
+        };
+        if (search) {
+            search.addEventListener('input', render);
+            search.addEventListener('keydown', event => {
+                if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                picker.querySelector('[data-template-use]:enabled')?.click();
+            });
+        }
+        picker.addEventListener('click', event => {
+            const button = event.target.closest('button');
+            if (!button || button.disabled) return;
+            event.stopPropagation();
+            if (button.dataset.templateUse) onUse(button.dataset.templateUse);
+            else if (button.hasAttribute('data-template-back')) onBack();
+            else if (button.hasAttribute('data-template-manage')) onManage();
+        });
+        render();
+        return picker;
+    }
+
+    window.tmQuickAddOpenTemplatePicker = function(anchor = document.getElementById('tmQuickAddMoreBtn')) {
         const qa = state.quickAdd;
-        const anchor = document.getElementById('tmQuickAddMoreBtn');
         if (!qa || !anchor || qa.templateSubmitting) return;
         __tmOpenInlineEditor(anchor, ({ editor, close }) => {
-            editor.classList.add('tm-task-template-picker');
-            const library = __tmTaskTemplateLibrary();
-            editor.innerHTML = `<input type="search" class="tm-prompt-input" data-template-search placeholder="${esc(__tmT("taskTemplate.search"))}" aria-label="${esc(__tmT("taskTemplate.search"))}"><div data-template-options></div><button type="button" class="tm-quick-add-menu-row" data-template-manage>${__tmRenderLucideIcon('settings')}<span>${__tmT("taskTemplate.manage")}</span></button>`;
-            const render = () => {
-                const query = editor.querySelector('[data-template-search]').value.trim().toLowerCase();
-                const items = library.items.filter(item => item.name.toLowerCase().includes(query));
-                editor.querySelector('[data-template-options]').innerHTML = items.map(item => `<button type="button" class="tm-quick-add-menu-row" data-template-use="${esc(item.id)}" ${qa.templateInstance?.execution || __tmRunningTaskTemplateIds.has(item.id) ? 'disabled' : ''}><span>${esc(item.name)}</span><small>${__tmTemplateFlat(item.nodes).length}</small></button>`).join('')
-                    || `<p class="tm-task-template-empty">${__tmT("taskTemplate.noTemplates")}</p>`;
-            };
-            editor.addEventListener('input', render);
-            editor.addEventListener('click', async event => {
-                const use = event.target.closest('[data-template-use]');
-                if (use && !use.disabled) {
+            editor.appendChild(__tmBuildTaskTemplatePicker({
+                appendSubtasks: qa.appendSubtasks, disabled: !!qa.templateInstance?.execution,
+                onUse: async id => {
                     close();
-                    await window.tmQuickAddUseTemplate(use.dataset.templateUse);
-                } else if (event.target.closest('[data-template-manage]')) {
-                    close(); window.tmOpenTaskTemplateManager();
-                }
-            });
-            render();
+                    await window.tmQuickAddUseTemplate(id);
+                    if (state.quickAdd === qa) state.quickAddModal?.querySelector('[data-template-change]')?.focus({ preventScroll: true });
+                },
+                onManage: qa.appendSubtasks ? null : () => { close(); window.tmOpenTaskTemplateManager(); },
+            }));
         }, { autoFocus: !__tmIsMobileDevice() });
     };
 
-    window.tmQuickAddUseTemplate = async function(templateId) {
-        const qa = state.quickAdd;
+    function __tmResolveQuickAddTemplate(qa, templateId) {
         const id = String(templateId || '').trim();
-        if (!qa || !id || __tmRunningTaskTemplateIds.has(id)) return false;
+        if (!qa || !id || __tmRunningTaskTemplateIds.has(id)) return null;
         const template = __tmTaskTemplateLibrary().items.find(item => item.id === id);
-        if (!template) return false;
+        if (!template) return null;
         const savedDraft = __tmGetQuickAddDraft(__tmTemplateDraftScope(qa, template.id));
         const savedInstance = savedDraft?.template ? __tmNormalizeTaskTemplateDraft(savedDraft.template) : null;
-        qa.templateInstance = savedInstance && (savedInstance.execution || savedInstance.revision === template.revision)
-            ? savedInstance
-            : __tmNormalizeTaskTemplateDraft({ templateId: template.id, name: template.name, revision: template.revision,
-                topic: template.defaultTopic, nodes: template.nodes });
+        if (savedInstance && (savedInstance.execution || savedInstance.revision === template.revision)) return savedInstance;
+        const nodes = __tmTemplateNodesForCreation(template.nodes, qa.appendSubtasks);
+        if (!nodes.length) return null;
+        return __tmNormalizeTaskTemplateDraft({ templateId: template.id, name: template.name, revision: template.revision,
+            topic: template.defaultTopic, nodes });
+    }
+
+    window.tmQuickAddUseTemplate = async function(templateId) {
+        const qa = state.quickAdd;
+        const instance = __tmResolveQuickAddTemplate(qa, templateId);
+        if (!instance) return false;
+        qa.templateInstance = instance;
         if (qa.reminderDraft) {
             qa.reminderDraft = null;
             hint(__tmT("taskTemplate.reminderAfterCreation"), 'warning');
@@ -693,7 +781,11 @@
                 const submitted = __tmGetQuickAddDraft(scope);
                 __tmClearQuickAddDraft(submitted);
                 if (images.length) __tmClearSubmittedQuickAddImages(qa.draftScope, images);
-                hint(__tmT("task.createdTasks", { length: count }), 'success');
+                if (qa.appendSubtasks) {
+                    const direct = instance.execution.steps.filter(step => !step.parentId).length;
+                    try { globalThis.__tmProjectVisibleTaskDetailSubtasks?.([qa.sourceTaskId], { expand: true }); } catch (e) {}
+                    hint(__tmT("taskTemplate.appendSuccess", { total: count, direct }), 'success');
+                } else hint(__tmT("task.createdTasks", { length: count }), 'success');
             } catch (error) {
                 const done = instance.execution?.steps?.filter(step => step.status === 'done').length || 0;
                 const total = instance.execution?.steps?.length || __tmTemplatePlan(instance).length;

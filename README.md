@@ -6,6 +6,24 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.9.1
+
+**Task templates**
+
+- Added **Add subtasks from template** to the task details More menu. Choose a template, preview and select branches, replace the topic, or switch templates. For a single-root template, the current task becomes the parent; multi-root templates keep their groups and hierarchy.
+- New subtasks appear under the current task, and its subtasks section refreshes and expands automatically. If adding is interrupted, the remaining tasks can be resumed. The compact template menu matches the Copy submenu and works on desktop and mobile.
+
+**Task dates**
+
+- When a parent task rolls up dates from subtasks, its dates now appear gray in checklist, table, timeline, Kanban, whiteboard, and task details. Manual dates keep their normal color, and schedules or reminders shown beside rolled-up dates keep their regular color.
+
+**Timeline**
+
+- Refined row spacing and vertical alignment across font sizes and smaller row heights so the left task rows stay aligned with Gantt bars and their contents remain fully visible.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.9.0
 
 **Timeline**
@@ -18,9 +36,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 - Added optional task-tree deduplication with display priority for sub-boards. When multiple sub-boards match the same task tree, only the highest-priority board displays it. Priority can follow sub-board order or use a custom order, while full parent trees and shared branches remain supported.
 - Improved progressive loading so a board set does not briefly show empty columns before task batches arrive.
 - Improved scrolling in the board set manager on small screens.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.8.9
 

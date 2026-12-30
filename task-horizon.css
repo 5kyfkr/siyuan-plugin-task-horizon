@@ -6,6 +6,7 @@
     --tm-hover-bg: #f8f9fa;
     --tm-gantt-weekend-bg: rgba(0,0,0,0.12);
     --tm-secondary-text: #666666;
+    --tm-rollup-date-color: #a9a9a9;
     --tm-modal-overlay: rgba(0,0,0,0.5);
     --tm-shadow: 0 10px 40px rgba(0,0,0,0.2);
     --tm-header-bg: #f8f9fa;
@@ -47,7 +48,6 @@
     --tm-row-height-max: 42px;
     --tm-row-height: clamp(var(--tm-row-height-min), calc(var(--tm-font-size) * var(--tm-row-height-scale) + var(--tm-row-height-offset)), var(--tm-row-height-max));
     --tm-gantt-bar-height: clamp(12px, calc(var(--tm-row-height) * 0.6), 22px);
-    --tm-gantt-card-height: clamp(28px, calc(var(--tm-row-height) - 6px), 36px);
     --tm-gantt-card-radius: 8px;
     --tm-gantt-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 6px 18px rgba(15, 23, 42, 0.06);
     --tm-gantt-card-border: rgba(148, 163, 184, 0.22);
@@ -179,6 +179,7 @@
     --tm-gantt-weekend-col-bg: rgba(255,255,255,0.048);
     --tm-gantt-month-start-bg: rgba(255,255,255,0.05);
     --tm-secondary-text: #aaaaaa;
+    --tm-rollup-date-color: #707070;
     --tm-modal-overlay: rgba(0,0,0,0.7);
     --tm-shadow: 0 10px 40px rgba(0,0,0,0.5);
     --tm-header-bg: #252525;
@@ -5092,7 +5093,7 @@ html.tm-task-horizon-mobile-dismiss-drag .tm-checklist-detail-card {
 }
 
 .tm-multi-bulkbar__menu-item:hover {
-    background: var(--b3-theme-surface);
+    background: var(--b3-theme-surface, var(--tm-hover-bg));
 }
 
 .tm-multi-bulkbar__menu-item:disabled {
@@ -5192,7 +5193,7 @@ html.tm-task-horizon-mobile-dismiss-drag .tm-checklist-detail-card {
 }
 
 .tm-task-detail-more-menu__submenu.is-open > .tm-task-detail-more-menu__submenu-trigger {
-    background: var(--b3-theme-surface);
+    background: var(--b3-theme-surface, var(--tm-hover-bg));
 }
 
 .tm-task-detail-more-menu__submenu-arrow {
@@ -18675,6 +18676,18 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     color: var(--tm-time-group-overdue-color, var(--tm-danger-color)) !important;
 }
 
+/* Scope rollup dates to their own fields so nested cards keep their own date mode. */
+.tm-task-date-rollup > .tm-checklist-meta-compact-date,
+.tm-task-date-rollup:is(.tm-kanban-card-meta, .tm-kanban-subtask-meta) > .tm-kanban-chip.tm-kanban-chip--date,
+:is(#tmTaskTable, #tmTimelineLeftTable) td.tm-task-meta-cell.tm-task-date-rollup,
+.tm-task-date-rollup > :is([data-tm-detail-date-trigger], [data-tm-detail-time-hub-trigger]) .tm-task-detail-core-chip__text {
+    color: var(--tm-rollup-date-color, #a9a9a9) !important;
+}
+
+.tm-task-date-rollup .tm-task-detail-time-hub-extra {
+    color: var(--foreground);
+}
+
 .tm-checklist-meta-compact > .tm-checklist-meta-compact-doc,
 .tm-checklist-meta-compact > .tm-checklist-meta-compact-h2,
 .tm-checklist-meta-compact > .tm-checklist-meta-compact-custom-field {
@@ -19618,6 +19631,17 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
     }
 }
 
+.tm-body--timeline {
+    /* Capture the table setting on the parent so the panes can safely reuse --tm-row-height. */
+    --tm-inherited-row-height: var(--tm-row-height);
+}
+
+.tm-body--timeline .tm-timeline-left,
+.tm-body--timeline .tm-timeline-right {
+    /* Reserve space for the controls and one line of .tm-task-text plus 4px. */
+    --tm-row-height: max(var(--tm-inherited-row-height), 24px, calc(var(--tm-font-size) * 1.5 + 4px));
+}
+
 .tm-timeline-split {
     flex: 1;
     display: flex;
@@ -19866,6 +19890,8 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 
 .tm-body--timeline .tm-group-row .tm-group-sticky {
+    /* Baseline alignment can add fractional space below an inline-flex label. */
+    vertical-align: top;
     /* The sticky label paints over the collapsed table cell, so it must
        redraw the row separator within its own width. */
     box-shadow: inset 0 -1px 0 var(--tm-table-border-color);
@@ -21014,6 +21040,8 @@ button.tm-task-detail-focus-stat[aria-expanded="true"] {
 }
 
 .tm-gantt-bar {
+    /* Keep a gap between cards even when a row is shorter than the usual 28px card. */
+    --tm-gantt-card-height: min(calc(var(--tm-row-height) - 2px), clamp(28px, calc(var(--tm-row-height) - 6px), 36px));
     position: absolute;
     top: calc((var(--tm-row-height) - var(--tm-gantt-card-height)) / 2);
     transform: none;
@@ -29854,10 +29882,30 @@ button.tm-doc-group-manager__source-main {
 }
 /* Task templates share the quick-add toolbar and host theme. */
 .tm-quick-add-modal[hidden], .tm-quick-add-title-input[hidden] { display: none !important; }
-.tm-task-template-picker { width: min(280px, calc(100vw - 24px)); padding: 6px; }
+.tm-task-template-picker { box-sizing: border-box; width: min(280px, calc(100vw - 40px)); padding: 6px; color: var(--tm-text-color); }
+.tm-task-template-picker button:disabled { opacity: .5; cursor: not-allowed; }
+.tm-task-template-picker--compact { width: max-content; min-width: 176px; max-width: min(280px, calc(100vw - 30px)); padding: 4px; }
+.tm-task-template-picker--compact [data-template-options] { display: flex; flex-direction: column; gap: 2px; }
+.tm-task-template-picker--compact .tm-task-template-choice,
+.tm-task-template-picker--compact [data-template-back],
+.tm-task-template-picker--compact [data-template-manage] { width: 100%; }
+.bc-dropdown-menu.tm-task-detail-more-menu__picker { max-width: none; padding: 0; }
+.tm-task-detail-more-menu__picker .tm-task-template-picker { width: min(250px, calc(100vw - 30px)); }
+.bc-dropdown-menu.tm-task-detail-more-menu.is-picking { max-width: none; }
+.tm-task-detail-more-menu.is-picking > :not(.is-inline-picker),
+.tm-task-detail-more-menu .is-inline-picker > button { display: none; }
+.tm-task-detail-more-menu .is-inline-picker > .tm-task-detail-more-menu__picker {
+    position: static; border: 0; box-shadow: none; background: transparent;
+}
+.tm-task-template-target {
+    margin: 0 26px 8px 0; font-size: 14px; font-weight: 600;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.tm-task-template-count { align-self: center; font-size: 12px; color: var(--tm-secondary-text); }
+.tm-quick-add-keyboard-hint > span { margin-left: auto; }
 .tm-task-template-picker > input { box-sizing: border-box; width: 100%; min-height: 32px; margin-bottom: 5px; }
-.tm-task-template-picker small { margin-left: auto; color: var(--tm-secondary-text); font-size: 11px; }
-.tm-task-template-picker [data-template-options] { max-height: 260px; overflow-y: auto; }
+.tm-task-template-picker small { margin-left: auto; color: var(--tm-secondary-text); font-size: 11px; white-space: nowrap; }
+.tm-task-template-picker [data-template-options] { max-height: min(260px, 100dvh - 128px); overflow-y: auto; }
 .tm-task-template-picker [data-template-manage] { border-top: 1px solid var(--tm-border-color); margin-top: 4px; }
 .tm-task-template-empty { margin: 0; padding: 18px 8px; font-size: 12px; color: var(--tm-secondary-text); }
 .tm-task-template-preview { min-width: 0; padding-top: 4px; }
@@ -29871,7 +29919,8 @@ button.tm-doc-group-manager__source-main {
 .tm-task-template-preview-head label { display: flex; align-items: center; gap: 5px; color: var(--tm-secondary-text); font-size: 11px; }
 .tm-task-template-preview-tree { max-height: min(330px, calc(var(--tm-quick-add-viewport-height, 100dvh) - 290px)); min-height: 35px; overflow-y: auto; overscroll-behavior: contain; }
 .tm-task-template-row { display: flex; align-items: center; gap: 6px; min-height: 32px; padding-left: min(calc(var(--template-depth, 0) * 17px), 35%); font-size: 13px; }
-.tm-task-template-row > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.tm-task-template-row > label { min-width: 0; flex: 1; align-self: stretch; display: flex; align-items: center; overflow-wrap: anywhere; }
+.tm-task-template-row input:enabled + label { cursor: pointer; }
 .tm-task-template-row input[type="checkbox"] { flex-shrink: 0; margin: 0; accent-color: var(--tm-primary-color); }
 .tm-task-template-row .is-excluded { opacity: .45; }
 .tm-task-template-fold { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 15px; width: 15px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--tm-secondary-text); cursor: pointer; }

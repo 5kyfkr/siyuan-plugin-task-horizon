@@ -641,6 +641,7 @@
             start_date: String(snap.startDate || '').trim(),
             completionTime: String(snap.completionTime || '').trim(),
             completion_time: String(snap.completionTime || '').trim(),
+            dateMode: snap.dateMode,
             snapshot: true,
             __tmGhost: true,
             __tmWhiteboardSnapshot: true,
@@ -1466,13 +1467,12 @@
         const reminderText = String(opts.reminderText || '').trim();
         const hasReminder = opts.hasReminder === true || !!reminderText;
         const scheduleText = String(opts.scheduleText || '').trim();
-        const parts = [];
-        if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(source)) parts.push(__tmFormatTaskCardDateValue(source));
-        else if (endValue) parts.push(__tmFormatTaskDetailShortDate(endValue));
-        else if (startValue) parts.push(__tmT("task.start", { value1: __tmFormatTaskDetailShortDate(startValue) }));
-        if (scheduleText) parts.push(scheduleText);
-        if (hasReminder) parts.push(reminderText || __tmT("task.reminded"));
-        return parts;
+        let date = '';
+        if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(source)) date = __tmFormatTaskCardDateValue(source);
+        else if (endValue) date = __tmFormatTaskDetailShortDate(endValue);
+        else if (startValue) date = __tmT("task.start", { value1: __tmFormatTaskDetailShortDate(startValue) });
+        const reminder = hasReminder ? reminderText || __tmT("task.reminded") : '';
+        return { date, extra: [scheduleText, reminder].filter(Boolean).join(' · ') };
     }
 
     function __tmTaskDetailTimeHubHasRepeat(options = {}) {
@@ -1481,22 +1481,27 @@
     }
 
     function __tmTaskDetailTimeHubHasValue(task, options = {}) {
-        return __tmGetTaskDetailTimeHubParts(task, options).length > 0 || __tmTaskDetailTimeHubHasRepeat(options);
+        const { date, extra } = __tmGetTaskDetailTimeHubParts(task, options);
+        return !!(date || extra) || __tmTaskDetailTimeHubHasRepeat(options);
     }
 
     function __tmGetTaskDetailTimeHubLabel(task, options = {}) {
-        const text = __tmGetTaskDetailTimeHubParts(task, options).join(' · ');
+        const { date, extra } = __tmGetTaskDetailTimeHubParts(task, options);
+        const text = [date, extra].filter(Boolean).join(' · ');
         if (text) return text;
         return __tmTaskDetailTimeHubHasRepeat(options) ? __tmT("quickbar.repeat") : __tmT("kernel.dueDate");
     }
 
     function __tmBuildTaskDetailTimeHubFace(task, options = {}) {
-        const text = __tmGetTaskDetailTimeHubParts(task, options).join(' · ');
+        const { date, extra } = __tmGetTaskDetailTimeHubParts(task, options);
+        const text = extra && globalThis.__tmIsTaskDateRollup?.(task)
+            ? `${esc(date)}<span class="tm-task-detail-time-hub-extra">${date ? ' · ' : ''}${esc(extra)}</span>`
+            : esc([date, extra].filter(Boolean).join(' · '));
         const icon = __tmRenderLucideIcon('calendar-check', 'tm-task-detail-core-chip__icon');
         const repeatIcon = __tmTaskDetailTimeHubHasRepeat(options)
             ? __tmRenderLucideIcon('repeat', 'tm-task-detail-core-chip__icon')
             : '';
-        return `${icon}${text ? `<span class="tm-task-detail-core-chip__text">${esc(text)}</span>` : ''}${repeatIcon}`;
+        return `${icon}${text ? `<span class="tm-task-detail-core-chip__text">${text}</span>` : ''}${repeatIcon}`;
     }
 
     let __tmStandaloneTaskTimeHub = null;
@@ -3795,7 +3800,7 @@
                             }).join('')}
                         </div>
                     </div>
-                    <div class="tm-task-detail-core-meta">
+                    <div class="tm-task-detail-core-meta${globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : ''}">
                         <input type="hidden" data-tm-detail="startDate" value="${esc(startValue)}">
                         <button type="button" class="bc-btn bc-btn--sm tm-task-detail-core-chip ${startValue ? 'has-value' : ''}" data-tm-detail-date-trigger="startDate"${detailTip(__tmT("kernel.startDate"), { ariaLabel: false })}${typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(task) ? ' style="display:none"' : ''}>
                             <span class="tm-task-detail-core-chip__face" data-tm-detail-chip-face="startDate">${__tmBuildTaskDetailCoreChipFace('startDate', startValue)}</span>
@@ -5334,6 +5339,7 @@
             try { setTimeout(restore, 30); } catch (e) {}
         };
         const syncMetaChipFaces = () => {
+            root.querySelector('.tm-task-detail-core-meta')?.classList.toggle('tm-task-date-rollup', !!globalThis.__tmIsTaskDateRollup?.(getBoundTask()));
             const checkin = typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(getBoundTask());
             if (checkin) {
                 for (const field of ['startDate', 'completionTime']) setHiddenInputValue(field, getBoundTask()?.[field] || '');
@@ -8981,7 +8987,7 @@
             }
             syncSubtaskVisibilityToggle(task);
         };
-        const projectSubtasksInPlace = (affectedTaskIds = []) => {
+        const projectSubtasksInPlace = (affectedTaskIds = [], options = {}) => {
             const rawBoundId = String(__tmResolveTaskDetailRootTaskId(root) || taskId || '').trim();
             const boundId = __tmResolveTaskDetailEffectiveId(rawBoundId) || rawBoundId;
             if (!boundId || !isSessionActive(boundId)) return null;
@@ -9010,6 +9016,9 @@
             }
             const list = root.querySelector('[data-tm-detail-subtasks]');
             if (!(list instanceof HTMLElement)) return false;
+            if (options.expand && (affected.has(boundId) || affected.has(rawBoundId))) {
+                setSectionExpanded(list.closest('.tm-task-detail-section--subtasks'), true);
+            }
             const nextSignature = buildSubtaskProjectionSignature(task);
             const currentSignature = readSubtaskDomProjectionSignature(list);
             syncSubtaskSectionSummary(task);
@@ -11202,6 +11211,7 @@ return true;
             touched = true;
         };
         const syncTimeHubChip = () => {
+            panel.querySelector('.tm-task-detail-core-meta')?.classList.toggle('tm-task-date-rollup', !!globalThis.__tmIsTaskDateRollup?.(task));
             const startBtn = panel.querySelector('[data-tm-detail-date-trigger="startDate"]');
             if (startBtn instanceof HTMLElement) startBtn.style.display = typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(task) ? 'none' : '';
             const trigger = panel.querySelector('[data-tm-detail-time-hub-trigger]');
@@ -11241,6 +11251,7 @@ return true;
             || Object.prototype.hasOwnProperty.call(nextPatch, 'tomatoHours')) syncFocusSummaryChip();
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'startDate')
             || Object.prototype.hasOwnProperty.call(nextPatch, 'completionTime')
+            || Object.prototype.hasOwnProperty.call(nextPatch, 'dateMode')
             || Object.prototype.hasOwnProperty.call(nextPatch, 'repeatRule')) syncTimeHubChip();
         if (Object.prototype.hasOwnProperty.call(nextPatch, 'repeatRule')
             || Object.prototype.hasOwnProperty.call(nextPatch, 'repeatState')) {
@@ -12314,7 +12325,7 @@ refreshed = !!__tmRefreshChecklistSelectionInPlace(state.modal, 'visible-task-de
     }
     globalThis.__tmDismissVisibleTaskDetailsForDeletedIds = __tmDismissVisibleTaskDetailsForDeletedIds;
 
-    function __tmProjectVisibleTaskDetailSubtasks(affectedTaskIds = []) {
+    function __tmProjectVisibleTaskDetailSubtasks(affectedTaskIds = [], options = {}) {
         const ids = Array.from(new Set((Array.isArray(affectedTaskIds) ? affectedTaskIds : [affectedTaskIds])
             .map((id) => String(id || '').trim())
             .filter(Boolean)));
@@ -12325,7 +12336,7 @@ refreshed = !!__tmRefreshChecklistSelectionInPlace(state.modal, 'visible-task-de
         roots.forEach((root) => {
             try {
                 if (typeof root.__tmTaskDetailProjectSubtasks !== 'function') return;
-                const result = root.__tmTaskDetailProjectSubtasks(ids);
+                const result = root.__tmTaskDetailProjectSubtasks(ids, options);
                 if (result == null) return;
                 matched += 1;
                 if (result !== true) failed += 1;

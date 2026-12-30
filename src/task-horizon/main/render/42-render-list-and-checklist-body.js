@@ -403,7 +403,7 @@
                 const hasCompactMeta = compactMetaParts.size > (compactMetaParts.has('status') ? 1 : 0)
                     || (compactMetaParts.has('status') && statusTagVisible);
                 const compactMeta = compactMetaParts.size > 0
-                    ? `<div class="tm-checklist-meta-compact"${hasCompactMeta ? '' : ' style="display:none;"'}>${compactChecklistMetaFieldOrder.map((key) => compactMetaParts.get(key) || '').join('')}</div>`
+                    ? `<div class="tm-checklist-meta-compact${globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : ''}"${hasCompactMeta ? '' : ' style="display:none;"'}>${compactChecklistMetaFieldOrder.map((key) => compactMetaParts.get(key) || '').join('')}</div>`
                     : '';
                 const titleRowClass = `tm-checklist-title-row${hasChildren ? ' tm-checklist-title-row--has-children' : ''}${hasCompactMeta ? ' tm-checklist-title-row--has-compact-meta' : ''}`;
                 const itemIndentStyle = `--tm-checklist-compact-indent:calc(${depth} * var(--tm-checklist-indent-step));`;

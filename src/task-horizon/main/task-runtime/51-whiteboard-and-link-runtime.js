@@ -8260,6 +8260,7 @@ return false;
         'done',
         'startDate',
         'completionTime',
+        'dateMode',
         'duration',
         'customTime',
         'tomatoEstimateCount',
@@ -8407,6 +8408,7 @@ return false;
             meta.className = isSub ? 'tm-kanban-subtask-meta' : 'tm-kanban-card-meta';
             host.appendChild(meta);
         }
+        meta.classList.toggle('tm-task-date-rollup', !!globalThis.__tmIsTaskDateRollup?.(taskLike));
         meta.replaceChildren();
         if (managedHtml) meta.insertAdjacentHTML('beforeend', managedHtml);
         preservedNodes.forEach((node) => {
@@ -8465,7 +8467,7 @@ return false;
             return 'repeatRule' in patch || 'repeatState' in patch || 'repeat_rule' in patch || 'repeat_state' in patch;
         },
         hasTimePatch(patch) {
-            return ['startDate', 'completionTime', 'taskCompleteAt', 'duration', 'tomatoEstimateCount',
+            return ['startDate', 'completionTime', 'dateMode', 'taskCompleteAt', 'duration', 'tomatoEstimateCount',
                 'tomatoCount', 'tomatoMinutes', 'tomatoHours', 'customTime', 'done']
                 .some(key => Object.prototype.hasOwnProperty.call(patch, key));
         },

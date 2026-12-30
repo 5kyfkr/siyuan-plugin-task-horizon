@@ -34,6 +34,7 @@ vm.runInContext([
     readFunction('__tmNormalizeTaskTemplateLibrary'),
     readFunction('__tmTemplateFlat'),
     readFunction('__tmTaskTemplateLibrary'),
+    readFunction('__tmTemplateNodesForCreation'),
     readFunction('__tmNormalizeTaskTemplateDraft'),
     readFunction('__tmTemplatePlan'),
     `const library = __tmTaskTemplateLibrary();
@@ -46,6 +47,9 @@ vm.runInContext([
        { id:'same', title:'父', offset:9, priority:'high', children:[{id:'same',title:'子',offset:2,children:[]}] },
      ] }] });
      globalThis.result = { names: library.items.map(item => item.name), counts,
+       appendCounts: library.items.map(item => __tmTemplateFlat(__tmTemplateNodesForCreation(item.nodes, true)).length),
+       singleLeaf: __tmTemplateNodesForCreation([{ id: 'only', children: [] }], true),
+       plain: __tmTemplateNodesForCreation(article.nodes, false)[0].id,
        articleRoots: article.nodes.length, weekRoots: week.nodes.length,
        plan: __tmTemplatePlan(draft), ids: __tmTemplateFlat(malformed.items[0].nodes).map(item => item.node.id),
        fields: Object.keys(__tmTemplateFlat(malformed.items[0].nodes)[0].node) };`,
@@ -54,6 +58,9 @@ vm.runInContext([
 const result = JSON.parse(JSON.stringify(context.result));
 assert.deepEqual(result.names, ['功能发布', '文章发布', '每周计划']);
 assert.deepEqual(result.counts, [8, 7, 7]);
+assert.deepEqual(result.appendCounts, [7, 6, 7], 'only a single outer parent is replaced by the current task');
+assert.deepEqual(result.singleLeaf, [], 'a lone task has no subtasks to add');
+assert.equal(result.plain, 'article', 'normal template creation retains the root');
 assert.equal(result.articleRoots, 1);
 assert.equal(result.weekRoots, 2);
 assert.equal(result.plan.length, 4, 'excluding one branch excludes its descendants');

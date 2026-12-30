@@ -36,6 +36,9 @@
                 const startDateCell = row.querySelector('[data-tm-task-time-field="startDate"]');
                 const completionTimeCell = row.querySelector('[data-tm-task-time-field="completionTime"]');
                 if (startDateCell || completionTimeCell) {
+                    const rollup = !!globalThis.__tmIsTaskDateRollup?.(task);
+                    startDateCell?.classList.toggle('tm-task-date-rollup', rollup);
+                    completionTimeCell?.classList.toggle('tm-task-date-rollup', rollup);
                     try { if (startDateCell) startDateCell.textContent = __tmFormatTaskDateFieldDisplayValue(task, 'startDate'); } catch (e) {}
                     try { if (completionTimeCell) completionTimeCell.textContent = __tmFormatTaskDateFieldDisplayValue(task, 'completionTime'); } catch (e) {}
                     try { __tmSyncTimelineDateColumnWidths(modal); } catch (e) {}
@@ -161,6 +164,9 @@ return false;
         const setCell = (field, value, options = {}) => {
             const cell = row.querySelector(`[data-tm-task-time-field="${field}"]`);
             if (!(cell instanceof HTMLElement)) return null;
+            if (field === 'startDate' || field === 'completionTime') {
+                cell.classList.toggle('tm-task-date-rollup', !!globalThis.__tmIsTaskDateRollup?.(task));
+            }
             sawNode = true;
             if (options.html === true) cell.innerHTML = String(value || '');
             else cell.textContent = String(value || '');
@@ -309,6 +315,7 @@ return ok;
         if (!syncNode('tomatoSummaryCompact', compactFocusSummaryHtml, { html: true, shouldExist: !!compactFocusSummaryText })) valid = false;
         if (!syncNode('tomatoEstimateCountCompact', __tmGetTomatoCountDisplayHtml(__tmGetTaskTomatoEstimateCount(task)), { html: true, shouldExist: !!compactTomatoEstimateText })) valid = false;
         if (!syncNode('tomatoCountCompact', compactTomatoCountHtml, { html: true, shouldExist: !!compactTomatoCountText })) valid = false;
+        item.querySelector('.tm-checklist-meta-compact')?.classList.toggle('tm-task-date-rollup', !!globalThis.__tmIsTaskDateRollup?.(task));
         __tmSyncChecklistMetaContainerVisibility(item);
         return valid && (touched || !sawNode);
     }

@@ -140,6 +140,7 @@ async function main() {
                     const bindSubtaskEditors = () => {};
                     const syncSubtaskEditorHeights = () => {};
                     const on = (target, type, listener, options = {}) => target.addEventListener(type, listener, { ...options, signal:abortController.signal });
+                    ${between(detail, '        const setSectionExpanded = ', "        root.querySelectorAll('[data-tm-detail-collapsible-section]')")}
                     ${visibility}
                     const subtaskReorder = __tmBindTaskDetailSubtaskReorder(root, { getTask:getBoundTask, on, signal:abortController.signal });
                     ${projection}
@@ -158,6 +159,16 @@ async function main() {
         const calls = () => page.evaluate(() => fixture.calls.length);
         const reset = async show => page.evaluate(showCompleted => fixture.reset(showCompleted), show);
         const order = (id = 'root') => page.evaluate(id => fixture.order(id), id);
+        await page.evaluate(() => {
+            const root = document.querySelector('#fixture');
+            root.querySelector('section').classList.add('tm-task-detail-section', 'is-collapsed');
+            root.querySelector('[data-tm-detail-subtasks]').hidden = true;
+            root.__tmTaskDetailProjectSubtasks(['a'], { expand: true });
+        });
+        assert.ok(await row('a').isHidden(), 'adding under another task leaves this section collapsed');
+        await page.evaluate(() => document.querySelector('#fixture').__tmTaskDetailProjectSubtasks(['root'], { expand: true }));
+        assert.ok(await row('a').isVisible(), 'adding from a template opens the matching parent section');
+        await reset(false);
         async function startDrag(sourceId, targetId, mode = 'before') {
             const from = await handle(sourceId).boundingBox(), to = await row(targetId).boundingBox();
             const x = from.x + from.width / 2, y = from.y + from.height / 2;

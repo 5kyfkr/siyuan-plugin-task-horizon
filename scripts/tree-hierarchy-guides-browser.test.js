@@ -38,6 +38,7 @@ const runtime = source.slice(0, startup) + `
     window.treeTest = {
         mount(config = {}) {
             state.viewMode = 'timeline';
+            state.groupByDocName = !!config.groupByDocName;
             if (config.hidden) hidden = config.hidden;
             if (config.collapsed) state.collapsedTaskIds = new Set(config.collapsed);
             state.filteredTasks = orderedTasks.filter(value => !hidden.includes(value.id));
@@ -182,6 +183,45 @@ test('timeline table uses the same hierarchy guides through every render path', 
                 modal.style.setProperty('--tm-row-height', '32px');
                 treeTest.mount({ collapsed: [], hidden: [] });
             });
+        }
+    });
+    await t.test('small custom heights keep grouped timeline rows aligned and their contents inside', async () => {
+        const modal = page.locator('main');
+        const originalStyle = await modal.getAttribute('style');
+        try {
+            await page.evaluate(() => treeTest.mount({ groupByDocName: true }));
+            assert.ok(await page.locator('#tmTimelineLeftTable .tm-group-row').count());
+            assert.ok(await page.locator('#tmGanttBody .tm-gantt-bar').count());
+            for (const [font, requested, expected] of [[18, 2, 31], [10, 2, 24], [14, 2, 25], [17, 2, 29.5], [18, 40, 40]]) {
+                const sizes = await modal.evaluate((el, { font, requested }) => {
+                    el.style.setProperty('--tm-font-size', font + 'px');
+                    el.style.setProperty('--tm-row-height', requested + 'px');
+                    const rows = [...el.querySelectorAll('#tmTimelineLeftTable tbody tr')];
+                    const grid = el.querySelectorAll('#tmGanttBody .tm-gantt-row');
+                    return rows.map((row, index) => {
+                        const right = grid[index];
+                        const leftBox = row.getBoundingClientRect();
+                        const rightBox = right.getBoundingClientRect();
+                        const title = row.querySelector('.tm-task-text, .tm-group-sticky').getBoundingClientRect();
+                        const bar = right.querySelector('.tm-gantt-bar')?.getBoundingClientRect();
+                        return {
+                            height: leftBox.height,
+                            aligned: leftBox.top === rightBox.top && leftBox.bottom === rightBox.bottom,
+                            fits: title.top >= leftBox.top && title.bottom <= leftBox.bottom
+                                && (!bar || (bar.top >= rightBox.top && bar.bottom <= rightBox.bottom)),
+                        };
+                    });
+                }, { font, requested });
+                assert.ok(sizes.length > 10);
+                for (const pair of sizes) {
+                    assert.deepEqual(pair, { height: expected, aligned: true, fits: true }, `font ${font}px, requested ${requested}px`);
+                }
+            }
+        } finally {
+            await modal.evaluate((el, style) => {
+                el.style.cssText = style || '';
+                treeTest.mount();
+            }, originalStyle);
         }
     });
     await t.test('buttons fit to the left of the guide and click through native collapse handlers', async () => {

@@ -3287,7 +3287,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             : Promise.resolve(tempId);
     }
 
-    window.tmCreateSubtask = async function(parentTaskId, ev) {
+    window.tmCreateSubtask = async function(parentTaskId, ev, appendTemplateId = '') {
         try {
             ev?.stopPropagation?.();
             ev?.preventDefault?.();
@@ -3306,6 +3306,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             relation: 'subtask',
             sourceTaskId: pid,
             docId: parentTask.docId || parentTask.root_id || '',
+            ...(appendTemplateId ? { appendTemplateId, parentTitle: __tmTemplateTaskTitle(parentTask) } : {}),
         });
     };
 
@@ -4009,7 +4010,10 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             ? __tmTemplateCount() : __tmSplitTaskInputLines(input?.value || '').length;
         const submit = modal.querySelector('#tmQuickAddSubmitBtn');
         if (submit) {
-            submit.textContent = count > 1 ? __tmT("task.add2", { count: count }) : __tmT("settings.add");
+            submit.textContent = count > 1 || state.quickAdd?.appendSubtasks ? __tmT("task.add2", { count: count }) : __tmT("settings.add");
+            if (state.quickAdd?.appendSubtasks && state.quickAdd.templateInstance?.execution) {
+                submit.textContent = __tmT('taskTemplate.resume', { count });
+            }
             if (state.quickAdd?.templateSubmitting) submit.textContent = __tmT("taskTemplate.creating");
             if (state.quickAdd?.uploadingImages) submit.textContent = __tmT("task.uploading2");
             submit.disabled = count === 0 || !!state.quickAdd?.initializing || !!state.quickAdd?.uploadingImages || !!state.quickAdd?.templateSubmitting;
@@ -4116,7 +4120,9 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         if (state.quickAdd?.templateSubmitting) return state.quickAdd;
         const relation = options.relation === 'subtask' || options.relation === 'sibling' ? options.relation : '';
         const sourceTaskId = relation ? String(options.sourceTaskId || '').trim() : '';
-        const dialogTitle = relation === 'subtask' ? __tmT("ai.newSubtask") : relation === 'sibling' ? __tmT("task.newSiblingTask") : __tmT("common.newTask");
+        const appendSubtasks = relation === 'subtask' && !!sourceTaskId && !!options.appendTemplateId;
+        const dialogTitle = appendSubtasks ? __tmT("taskTemplate.appendSubtasks")
+            : relation === 'subtask' ? __tmT("ai.newSubtask") : relation === 'sibling' ? __tmT("task.newSiblingTask") : __tmT("common.newTask");
         try { __tmApplyAppearanceThemeVars(); } catch (e) {}
         if (state.quickAddModal) window.tmQuickAddClose?.();
         state.__quickAddViewportCleanup?.();
@@ -4140,7 +4146,9 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             initializing: true,
             relation,
             sourceTaskId,
-            draftScope: relation ? `${relation}:${sourceTaskId}` : '',
+            appendSubtasks,
+            parentTitle: options.parentTitle || sourceTaskId,
+            draftScope: appendSubtasks ? `appendSubtasks:${sourceTaskId}` : relation ? `${relation}:${sourceTaskId}` : '',
             docId: '',
             docMode: 'doc',
             headingId: String(options.headingId || '').trim(),
@@ -4161,6 +4169,14 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
         };
         const qa = state.quickAdd;
 
+        if (appendSubtasks) {
+            qa.templateInstance = __tmResolveQuickAddTemplate(qa, options.appendTemplateId);
+            if (!qa.templateInstance) {
+                state.quickAdd = null;
+                hint(__tmT("taskTemplate.noSubtasks"), 'warning');
+                return;
+            }
+        }
         const modal = document.createElement('div');
         modal.className = 'tm-quick-add-modal tm-quick-add-modal--composer';
         modal.style.zIndex = '100010';
@@ -4176,6 +4192,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     <div id="tmQuickAddBatchHint" class="tm-quick-add-batch-hint" aria-live="polite" hidden></div>
                 </div>
                 <div class="tm-quick-add-toolbar">
+                    ${appendSubtasks ? '<span class="tm-task-template-count" aria-live="polite"></span>' : ''}
                     <div class="tm-quick-add-tools" inert aria-busy="true">
                         <button type="button" id="tmQuickAddPinBtn" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-pin" onclick="tmQuickAddTogglePinned()" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("kernel.pin")}" title="${globalThis.__taskHorizonHostBridge.i18n.html(qa.pinned ? "ai.unpin" : "kernel.pin")}" aria-pressed="${qa.pinned ? 'true' : 'false'}">
                             ${__tmRenderLucideIcon('pin')}
@@ -4202,7 +4219,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
                     <button type="button" class="tm-btn tm-btn-secondary tm-quick-add-tool tm-quick-add-more" id="tmQuickAddMoreBtn" onclick="tmQuickAddOpenMoreMenu(event)" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("quickbar.more")}" aria-haspopup="menu" aria-expanded="false" aria-controls="tmQuickAddMoreMenu" disabled>${__tmRenderLucideIcon('dots-three')}</button>
                     <button type="button" class="tm-btn tm-btn-primary tm-quick-add-submit" id="tmQuickAddSubmitBtn" onclick="tmQuickAddSubmit()" disabled>${__tmT("settings.add")}</button>
                 </div>
-                <div class="tm-quick-add-keyboard-hint">${__tmT("task.oneTaskPerLine")}<span>${__tmT("task.ctrlEnterToAdd")}</span></div>
+                <div class="tm-quick-add-keyboard-hint">${appendSubtasks ? '' : __tmT("task.oneTaskPerLine")}<span>${__tmT("task.ctrlEnterToAdd")}</span></div>
                 </div>
                 <section id="tmQuickAddFieldSettings" class="tm-quick-add-field-settings" aria-label="${globalThis.__taskHorizonHostBridge.i18n.html("task.fieldSettings")}" hidden></section>
                 <input type="file" id="tmQuickAddImageInput" accept="image/*" multiple hidden>
@@ -4220,7 +4237,7 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             if (!e.repeat) modal.querySelector('#tmQuickAddSubmitBtn')?.click();
         }, true);
         __tmBindQuickAddPickerInputFocus(modal.querySelector('.tm-quick-add-toolbar'));
-        __tmBindQuickAddImages(modal, qa);
+        if (!appendSubtasks) __tmBindQuickAddImages(modal, qa);
         __tmBindQuickAddViewport(modal);
         __tmApplyPopupOpenAnimation(modal, modal.querySelector('.tm-prompt-box'), {
             mode: window.matchMedia?.('(max-width: 640px)')?.matches ? 'sheet' : 'center'
@@ -4299,7 +4316,10 @@ ${API.generateTaskDOM(requestedTaskId, opts.content, opts.done === true, { attrs
             dismissFromBackdrop = false;
         };
 
-        input?.focus({ preventScroll: true });
+        if (appendSubtasks) {
+            __tmRenderQuickAddTemplate();
+            modal.querySelector('#tmQuickAddCloseBtn').focus({ preventScroll: true });
+        } else input?.focus({ preventScroll: true });
 
         try {
             await __tmEnsureSettingsLoaded();

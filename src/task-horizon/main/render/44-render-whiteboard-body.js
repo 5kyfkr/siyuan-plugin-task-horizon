@@ -360,6 +360,7 @@
                     h2Rank: useSnapHeading ? Number(snap.h2Rank) : Number.NaN,
                     startDate: String(snap.startDate || '').trim(),
                     completionTime: String(snap.completionTime || '').trim(),
+                    dateMode: snap.dateMode,
                     done: !!snap.done,
                     __tmGhost: true,
                 });
@@ -393,6 +394,7 @@
                     h2Rank: useSnapHeading ? Number(snap.h2Rank) : Number.NaN,
                     startDate: String(snap.startDate || '').trim(),
                     completionTime: String(snap.completionTime || '').trim(),
+                    dateMode: snap.dateMode,
                     done: !!snap.done,
                     __tmGhost: true,
                 });
@@ -742,6 +744,7 @@
                         h2Id: String(snapMap[tid]?.h2Id || '').trim(),
                         startDate: String(snapMap[tid]?.startDate || '').trim(),
                         completionTime: String(snapMap[tid]?.completionTime || '').trim(),
+                        dateMode: snapMap[tid]?.dateMode,
                         done: !!snapMap[tid]?.done,
                         __tmGhost: true,
                     } : null));
@@ -1141,8 +1144,9 @@
                     const customFieldChips = __tmRenderTaskCardCustomFieldChips(task, whiteboardCardFields, editableMeta);
                     if (customFieldChips) metaParts.push(customFieldChips);
                     if (isGhost) metaParts.push(ghostTip);
-                    const cardMetaHtml = metaParts.length ? `<div class="tm-kanban-card-meta">${metaParts.join('')}</div>` : '';
-                    const subtaskMetaHtml = metaParts.length ? `<div class="tm-kanban-subtask-meta">${metaParts.join('')}</div>` : '';
+                    const dateModeClass = globalThis.__tmIsTaskDateRollup?.(task) ? ' tm-task-date-rollup' : '';
+                    const cardMetaHtml = metaParts.length ? `<div class="tm-kanban-card-meta${dateModeClass}">${metaParts.join('')}</div>` : '';
+                    const subtaskMetaHtml = metaParts.length ? `<div class="tm-kanban-subtask-meta${dateModeClass}">${metaParts.join('')}</div>` : '';
                     const checkboxHtml = __tmRenderTaskCheckboxWrap(tid, task, {
                         checked: __tmIsTaskClosedForDisplay(task),
                         disabled: isGhost || isCollectionOverlay,

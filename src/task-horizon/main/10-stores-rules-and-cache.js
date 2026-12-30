@@ -6685,6 +6685,7 @@
                 headingLevel: String(value.headingLevel || '').trim(),
                 startDate: String(value.startDate || value.start_date || '').trim(),
                 completionTime: String(value.completionTime || value.completion_time || '').trim(),
+                dateMode: globalThis.__tmIsTaskDateRollup?.(value) ? 'rollup' : 'manual',
                 done: !!value.done,
                 priority: String(value.priority || value.custom_priority || '').trim(),
                 customStatus: String(value.customStatus || value.custom_status || '').trim(),
@@ -6932,6 +6933,7 @@
                 headingLevel: String(v.headingLevel || '').trim(),
                 startDate: String(v.startDate || '').trim(),
                 completionTime: String(v.completionTime || '').trim(),
+                dateMode: globalThis.__tmIsTaskDateRollup?.(v) ? 'rollup' : 'manual',
                 done: !!v.done,
                 updatedAt: String(v.updatedAt || Date.now()),
             };
@@ -13838,6 +13840,7 @@
                 headingLevel: String(SettingsStore.data.taskHeadingLevel || 'h2').trim() || 'h2',
                 startDate: String(t.startDate || '').trim(),
                 completionTime: String(t.completionTime || '').trim(),
+                dateMode: globalThis.__tmIsTaskDateRollup?.(t) ? 'rollup' : 'manual',
                 done: !!t.done,
                 updatedAt: String(Date.now()),
             };
@@ -13854,6 +13857,7 @@
                 headingLevel: prev.headingLevel || '',
                 startDate: prev.startDate || '',
                 completionTime: prev.completionTime || '',
+                dateMode: prev.dateMode || 'manual',
                 done: !!prev.done,
             }) !== JSON.stringify({
                 docId: next.docId,
@@ -13868,6 +13872,7 @@
                 headingLevel: next.headingLevel,
                 startDate: next.startDate,
                 completionTime: next.completionTime,
+                dateMode: next.dateMode,
                 done: next.done,
             });
             if (!changed) return false;
