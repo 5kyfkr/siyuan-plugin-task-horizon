@@ -10,7 +10,7 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 
 **Recurring tasks and reminders**
 
-- Fixed recurring tasks failing to advance or completed occurrences failing to undo when Task Horizon still had an older task snapshot. Completion and restore now use live task attributes and the direct block marker, and refresh occurrence IDs derived from stale snapshots before execution. Explicit stale occurrences from Dock Tomato are still rejected so the next occurrence cannot be completed or restored by mistake.
+- Fixed recurring tasks failing to advance or completed occurrences failing to undo when a task was missing from Task Horizon’s frontend task snapshot or the snapshot still contained an older occurrence. Completion and restore now use live task attributes and the direct block marker, and refresh occurrence IDs derived from stale snapshots before execution. Explicit stale occurrences from Dock Tomato are still rejected so the next occurrence cannot be completed or restored by mistake.
 
 <details>
 <summary>Previous releases</summary>

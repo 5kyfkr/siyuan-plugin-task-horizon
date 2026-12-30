@@ -1501,7 +1501,7 @@
                 });
                 const operationId = payload.operationId || 'reminder-' + task.id + '-' + encodeURIComponent(occurrenceId + '|' + payload.occurrenceKey);
                 const result = await globalThis.__tmRequireTaskMutation('setDone')(task.id, true, {
-                    wait: true, operationId, occurrenceId, fsrsRating: 3,
+                    wait: true, operationId, occurrenceId, fsrsRating: 3, __taskBaseline: task,
                     completedAt: payload.completedAt || __tmNowInChinaTimezoneIso(),
                     source: 'tomato-reminder-complete', suppressHint: true,
                     origin: { reminderId: String(payload.blockId || task.id), dateKey: payload.dateKey || String(payload.occurrenceKey || '').slice(0, 10), timeKey: payload.timeKey || String(payload.occurrenceKey || '').slice(11), occurrenceKey: payload.occurrenceKey },
@@ -1516,7 +1516,7 @@
                 if (!task) return { ok: false, applied: false };
                 if (!owner.completionId && task.taskCompleteAt !== owner.completedAt) return { ok: false, applied: false, code: 'CONFLICT' };
                 const result = await globalThis.__tmRequireTaskMutation('setDone')(task.id, false, {
-                    wait: true, occurrenceId: __tmGetTaskOccurrenceId(task),
+                    wait: true, occurrenceId: __tmGetTaskOccurrenceId(task), __taskBaseline: task,
                     restoreCompletionId: owner.completionId || '',
                     origin: { reminderId: payload.blockId || '' }, source: 'tomato-reminder-undo',
                 });

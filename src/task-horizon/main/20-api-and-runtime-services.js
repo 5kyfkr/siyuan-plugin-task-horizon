@@ -8670,19 +8670,30 @@
         if (typeof __tmQueueSetDoneTask !== 'function') {
             return Promise.reject(new Error(__tmT("task.taskCompletionStatusWriteQueueIsNotReady")));
         }
-        const initialTask = __tmMutationGetTask(tid, { includePending: true, preferPending: true });
-        if (!initialTask) return Promise.reject(new Error(__tmT("kernel.noTaskFound")));
-        const explicitOccurrenceId = String(options.occurrenceId || '').trim();
-        const capturedOptions = { ...options,
+        const providedBaseline = options && typeof options.__taskBaseline === 'object' && !Array.isArray(options.__taskBaseline)
+            ? options.__taskBaseline : null;
+        const initialTask = providedBaseline || __tmMutationGetTask(tid, { includePending: true, preferPending: true });
+        if (!initialTask) {
+            return Promise.resolve().then(async () => {
+                const freshBaseline = typeof __tmReadTaskMutationBaseline === 'function'
+                    ? await __tmReadTaskMutationBaseline(tid, { directMarker: true }) : null;
+                if (!freshBaseline) throw new Error(__tmT("kernel.noTaskFound"));
+                return __tmMutationSetDone(tid, done, { ...options, __taskBaseline: freshBaseline });
+            });
+        }
+        const mutationOptions = { ...options };
+        delete mutationOptions.__taskBaseline;
+        const explicitOccurrenceId = String(mutationOptions.occurrenceId || '').trim();
+        const capturedOptions = { ...mutationOptions,
             occurrenceId: explicitOccurrenceId || (typeof __tmGetTaskOccurrenceId === 'function' ? __tmGetTaskOccurrenceId(initialTask) : ''),
             occurrenceIdDerived: !explicitOccurrenceId,
-            timerContext: options.timerContext || globalThis.__tomatoTimerV2?.getSettlementContext?.() || null,
+            timerContext: mutationOptions.timerContext || globalThis.__tomatoTimerV2?.getSettlementContext?.() || null,
         };
         const enqueue = () => {
             const latestTask = __tmMutationGetTask(tid, { includePending: true, preferPending: true }) || initialTask;
             if (typeof __tmIsCheckinTask === 'function' && __tmIsCheckinTask(latestTask)) {
-                if (options.source === 'task-repeat-native-reset') return { completion: { outcome: 'alreadyApplied' } };
-                return window.tmSetTaskCheckin(tid, options.scheduledDate || __tmNormalizeDateOnly(new Date()), !!done, options);
+                if (mutationOptions.source === 'task-repeat-native-reset') return { completion: { outcome: 'alreadyApplied' } };
+                return window.tmSetTaskCheckin(tid, mutationOptions.scheduledDate || __tmNormalizeDateOnly(new Date()), !!done, mutationOptions);
             }
             return __tmQueueSetDoneTask(tid, !!done, latestTask, capturedOptions);
         };
@@ -8694,7 +8705,7 @@
             }
             return enqueue();
         });
-        if (options?.wait !== true) request.catch(() => null);
+        if (mutationOptions?.wait !== true) request.catch(() => null);
         return request;
     }
 
