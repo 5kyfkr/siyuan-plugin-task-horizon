@@ -91,6 +91,7 @@
     "task-checkin-today-filter.test.js",
     "task-checkin-projection.test.js",
     "task-checkin-reminder.test.js",
+    "reminder-stale-snapshot.test.js",
     "project-visibility.test.js",
     "completed-parent-subtree-visibility.test.js",
     "completed-task-visibility-by-group.test.js",

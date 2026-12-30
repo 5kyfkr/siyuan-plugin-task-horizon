@@ -20,6 +20,15 @@ const runtime = source.slice(0, boot) + `
     state.viewMode = 'calendar';
     API.getTasksByDocuments = async () => ({ tasks: [structuredClone(window.row)] });
     API.getTaskById = async () => structuredClone(window.row);
+    API.getBlockKramdown = async () => String(window.row.markdown || '');
+    API.batchGetBlockAttrs = async ids => Object.fromEntries((ids || []).map(id => [id, {
+        'custom-start-date': String(window.row.startDate || ''),
+        'custom-completion-time': String(window.row.completionTime || ''),
+        'custom-task-complete-at': String(window.row.taskCompleteAt || ''),
+        'custom-task-repeat-rule': JSON.stringify(window.row.repeatRule || null),
+        'custom-task-repeat-state': JSON.stringify(window.row.repeatState || null),
+        'custom-task-repeat-history': JSON.stringify(window.row.repeatHistory || []),
+    }]));
     window.seedStore = __tmCacheTaskInState;
     window.normalizeRows = __tmNormalizeCalendarTaskRows;
 })();`;

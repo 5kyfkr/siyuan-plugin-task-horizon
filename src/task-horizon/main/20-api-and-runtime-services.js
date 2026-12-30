@@ -6562,8 +6562,41 @@
         } catch (e) {}
         if (typeof API.getTaskById !== 'function') return null;
         try {
-            const task = __tmNormalizeQueuedKernelTaskSnapshot(await API.getTaskById(tid));
-            return directMarker && task ? await applyDirectMarker(task) : task;
+            let task = __tmNormalizeQueuedKernelTaskSnapshot(await API.getTaskById(tid));
+            if (!task) return null;
+            // The SQL-backed fallback can still contain a persisted task
+            // snapshot from the previous recurrence round. Canonical block
+            // attributes and kramdown are authoritative for mutation planning.
+            try {
+                if (typeof API.batchGetBlockAttrs === 'function') {
+                    const attrsMap = await API.batchGetBlockAttrs([tid]);
+                    const attrs = attrsMap?.[tid];
+                    if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+                        const repeatRule = __tmGetTaskRepeatRule({ repeatRule: attrs[__TM_TASK_REPEAT_RULE_ATTR] || '' });
+                        const repeatState = __tmNormalizeTaskRepeatState(attrs[__TM_TASK_REPEAT_STATE_ATTR] || '');
+                        const repeatHistory = __tmNormalizeTaskRepeatHistory(attrs[__TM_TASK_REPEAT_HISTORY_ATTR] || '', { readOnly: true });
+                        const startDate = __tmReadTaskMetaAttrValue(attrs, 'startDate');
+                        const completionTime = __tmReadTaskMetaAttrValue(attrs, 'completionTime');
+                        const taskCompleteAt = __tmNormalizeTaskCompleteAtValue(__tmReadTaskMetaAttrValue(attrs, 'taskCompleteAt'));
+                        task = {
+                            ...task,
+                            repeatRule,
+                            repeat_rule: repeatRule,
+                            repeatState,
+                            repeat_state: repeatState,
+                            repeatHistory,
+                            repeat_history: repeatHistory,
+                            startDate,
+                            start_date: startDate,
+                            completionTime,
+                            completion_time: completionTime,
+                            taskCompleteAt,
+                            task_complete_at: taskCompleteAt,
+                        };
+                    }
+                }
+            } catch (e) {}
+            return await applyDirectMarker(task);
         } catch (e) {
             return null;
         }
@@ -6586,9 +6619,13 @@
         if (data.previousStatePrepared === true) return;
         const taskId = String(data.taskId || '').trim();
         if (!taskId) throw new Error(__tmT("task.completionStatusQueueIsMissingTheTaskId"));
-        const task = await __tmReadTaskMutationBaseline(taskId);
+        const task = await __tmReadTaskMutationBaseline(taskId, { directMarker: true });
         if (!task) throw new Error(__tmT("task.couldNotReadTheTaskCompletionStatusBaseline"));
         data.baseline = task;
+        if (data.occurrenceIdDerived === true
+            && typeof __tmGetTaskOccurrenceId === 'function') {
+            data.occurrenceId = __tmGetTaskOccurrenceId(task);
+        }
 
         const kernelPreviousDone = task.done === true || task.done === 1 || task.done === '1';
         const nativeDoneHeld = typeof __tmIsRecurringNativeDoneHeld === 'function'
@@ -8635,8 +8672,10 @@
         }
         const initialTask = __tmMutationGetTask(tid, { includePending: true, preferPending: true });
         if (!initialTask) return Promise.reject(new Error(__tmT("kernel.noTaskFound")));
+        const explicitOccurrenceId = String(options.occurrenceId || '').trim();
         const capturedOptions = { ...options,
-            occurrenceId: options.occurrenceId || (typeof __tmGetTaskOccurrenceId === 'function' ? __tmGetTaskOccurrenceId(initialTask) : ''),
+            occurrenceId: explicitOccurrenceId || (typeof __tmGetTaskOccurrenceId === 'function' ? __tmGetTaskOccurrenceId(initialTask) : ''),
+            occurrenceIdDerived: !explicitOccurrenceId,
             timerContext: options.timerContext || globalThis.__tomatoTimerV2?.getSettlementContext?.() || null,
         };
         const enqueue = () => {

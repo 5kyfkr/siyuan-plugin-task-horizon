@@ -3021,6 +3021,7 @@ return finish(false, 'noop');
                     previousStatusId: originalCustomStatus,
                     previousStatePrepared: false,
                     occurrenceId: String(opts.occurrenceId || (typeof __tmGetTaskOccurrenceId === 'function' ? __tmGetTaskOccurrenceId(taskLike) : '')).trim(),
+                    occurrenceIdDerived: opts.occurrenceIdDerived === true,
                     restoreCompletionId: String(opts.restoreCompletionId || '').trim(),
                     restoreState: opts.restoreState || null,
                     restorePatch: opts.restorePatch || null,

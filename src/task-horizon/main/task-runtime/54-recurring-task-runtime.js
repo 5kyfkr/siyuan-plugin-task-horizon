@@ -1469,12 +1469,13 @@
             }),
             getFollowTaskContext({ taskId, host, includeNext = true } = {}) {
                 if (host) return __tmProjectFollowTaskContext({ ...host, id: taskId }, includeNext);
-                return __tmReadTaskMutationBaseline(taskId).then(task => __tmProjectFollowTaskContext(task, includeNext));
+                return __tmReadTaskMutationBaseline(taskId, { directMarker: true })
+                    .then(task => __tmProjectFollowTaskContext(task, includeNext));
             },
             getFollowCompletionHistory: __tmGetFollowCompletionHistory,
             async completeFromReminder(payload = {}) {
                 const taskId = String(payload.taskId || payload.blockId || '').trim();
-                const task = await __tmReadTaskMutationBaseline(taskId);
+                const task = await __tmReadTaskMutationBaseline(taskId, { directMarker: true });
                 if (!task || !SettingsStore.data.enableTomatoIntegration) return { ok: false, applied: false, code: 'UNAVAILABLE' };
                 const requestedOccurrence = payload.taskOccurrenceId || payload.reminder?.taskRepeatState?.occurrenceId;
                 // Recovery is a receipt read. It must never start a second task transaction,
@@ -1511,11 +1512,12 @@
             async restoreCompletion(payload = {}) {
                 const owner = payload.owner || payload;
                 const taskId = String(payload.taskId || owner.taskId || '').trim();
-                const task = await __tmReadTaskMutationBaseline(taskId);
+                const task = await __tmReadTaskMutationBaseline(taskId, { directMarker: true });
                 if (!task) return { ok: false, applied: false };
                 if (!owner.completionId && task.taskCompleteAt !== owner.completedAt) return { ok: false, applied: false, code: 'CONFLICT' };
                 const result = await globalThis.__tmRequireTaskMutation('setDone')(task.id, false, {
-                    wait: true, restoreCompletionId: owner.completionId || '',
+                    wait: true, occurrenceId: __tmGetTaskOccurrenceId(task),
+                    restoreCompletionId: owner.completionId || '',
                     origin: { reminderId: payload.blockId || '' }, source: 'tomato-reminder-undo',
                 });
                 return { ok: result !== false, applied: result !== false, completion: result?.completion };

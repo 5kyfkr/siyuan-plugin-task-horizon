@@ -6,6 +6,15 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.9.2
+
+**Recurring tasks and reminders**
+
+- Fixed recurring tasks failing to advance or completed occurrences failing to undo when Task Horizon still had an older task snapshot. Completion and restore now use live task attributes and the direct block marker, and refresh occurrence IDs derived from stale snapshots before execution. Explicit stale occurrences from Dock Tomato are still rejected so the next occurrence cannot be completed or restored by mistake.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.9.1
 
 **Task templates**
@@ -20,9 +29,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Timeline**
 
 - Refined row spacing and vertical alignment across font sizes and smaller row heights so the left task rows stay aligned with Gantt bars and their contents remain fully visible.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.9.0
 
