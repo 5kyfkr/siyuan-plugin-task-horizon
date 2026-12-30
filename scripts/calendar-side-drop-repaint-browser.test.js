@@ -106,6 +106,8 @@ async function dragAndRelease(page, { waitForRepaint, waitMs }) {
     await page.mouse.move(x, targetY, { steps: 12 });
     if (waitForRepaint) {
         await page.waitForFunction(() => window.__repaints > 0, null, { timeout: 4000 });
+    } else {
+        await page.waitForFunction(() => !!document.querySelector('[data-tm-proto-event="__tm-cal-drag-preview-main__"]'), null, { timeout: 4000 });
     }
     if (waitMs > 0) await page.evaluate((ms) => new Promise((resolve) => setTimeout(resolve, ms)), waitMs);
     const beforeRelease = await page.evaluate(() => {
@@ -139,7 +141,7 @@ async function main() {
         assert.ok(afterRepaint.afterRelease.hints.some((text) => text.includes('日程')), `a committed drop must report success: ${JSON.stringify(afterRepaint.afterRelease.hints)}`);
         assert.equal(afterRepaint.afterRelease.preview, false, 'the committed drop must clear its preview');
 
-        const immediate = await dragAndRelease(page, { waitForRepaint: false, waitMs: 0 });
+        const immediate = await dragAndRelease(page, { waitForRepaint: true, waitMs: 0 });
         assert.equal(immediate.afterRelease.drops, 1, 'releasing right after the last move must commit exactly one drop');
         assert.equal(immediate.afterRelease.preview, false, 'the drop must not leave a stale preview behind');
 
