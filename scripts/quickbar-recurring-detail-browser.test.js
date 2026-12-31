@@ -261,6 +261,11 @@ async function checkDetail(browser, mode) {
     if (mode.endsWith('rapid')) {
         const initial = mode.includes('initial');
         await page.evaluate(([id, delay]) => detailTest.mockDateStorage(id, delay), [taskId, initial ? 'save' : 'identity']);
+        await page.locator('[data-tm-time-hub-clear-date="completionTime"]').click();
+        await page.getByText('请关闭循环后清空截止日期', { exact: true }).waitFor();
+        assert.equal(await page.locator('[data-tm-time-hub-date].is-due').getAttribute('data-tm-time-hub-date'), '2026-12-22', mode);
+        assert.equal(await page.locator('[data-tm-time-hub-clear-date="startDate"]').count(), 1, mode);
+        assert.equal(await page.evaluate(() => !!(detailTest.release || detailTest.applied)), false, mode);
         for (const [day, next] of [[23, '12月30日'], [29, '2027-01-05'], [17, '12月24日'], [30, '2027-01-06'], [24, '12月31日'], [31, '2027-01-07']]) {
             const selected = '2026-12-' + day;
             await page.locator('[data-tm-time-hub-date="' + selected + '"]').click();

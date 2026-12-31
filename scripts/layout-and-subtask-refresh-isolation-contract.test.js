@@ -40,10 +40,12 @@ assert.doesNotMatch(ganttFit, /__tmScheduleViewRefresh|__tmRerenderCurrentViewIn
 
 const collapseAllHandler = segment(settingsActions, 'window.tmCollapseAllTasks = async function()', 'window.tmExpandAllTasks = async function()');
 const expandAllHandler = segment(settingsActions, 'window.tmExpandAllTasks = async function()', 'window.closeSettings = function()');
-const collapseAll = segment(collapseAllHandler, "if (state.viewMode === 'kanban' || state.viewMode === 'whiteboard')", 'const filteredSet');
-const expandAll = segment(expandAllHandler, "if (state.viewMode === 'kanban' || state.viewMode === 'whiteboard')", 'state.collapsedTaskIds = new Set()');
+const boardModes = "const isBoard = state.viewMode === 'kanban' || state.viewMode === 'comboBoard';";
+const collapseAll = segment(collapseAllHandler, boardModes, 'const filteredSet');
+const expandAll = segment(expandAllHandler, boardModes, 'state.collapsedTaskIds = new Set()');
 for (const [label, source] of [['collapse', collapseAll], ['expand', expandAll]]) {
-    assert.match(source, /state\.viewMode === 'kanban'\) __tmSyncKanbanCollapseStateInDom\(state\.modal\)/, `${label} must update the mounted kanban nodes directly`);
+    assert.match(source, /if \(isBoard \|\| state\.viewMode === 'whiteboard'\)/);
+    assert.match(source, /if \(isBoard\) __tmSyncKanbanCollapseStateInDom\(state\.modal\)/, `${label} must update mounted kanban and combination board nodes directly`);
     assert.doesNotMatch(source, /__tmRerenderKanbanInPlace|__tmRerenderCurrentViewInPlace|__tmScheduleViewRefresh|__tmRequestCalendarRefresh|\brender\s*\(/, `${label} must not redraw the kanban or plugin shell`);
 }
 

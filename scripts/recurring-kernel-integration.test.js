@@ -66,6 +66,59 @@ async function run() {
     let lastOperation;
     const execute = (id, data = {}) => context.__tmExecuteTaskCompletion(lastOperation = { id, data: { taskId: IDS.firstTask,
         done: true, previousDone: false, completedAt: '2026-10-21T09:00:00.123+08:00', ...data } });
+    const calendarView = read('calendar-view.js');
+    const cal = vm.createContext({
+        Date, Intl, Map, Set, tmRepeatCore: context.tmRepeatCore, state: { settingsStore: { data: config } },
+        collectCalendarsForTaskSync: () => [],
+        loadScheduleAll: async () => (await host.call('taskHorizonLoadSchedules')).data,
+        saveScheduleAll: async (rows, options) => {
+            const result = await host.call('taskHorizonSaveSchedules', rows, options);
+            assert.equal(result.ok, true);
+            scheduleWrites++;
+        },
+        scheduleCalendarRefresh: ({ main, side }) => { if (main && side) calendarRefreshes++; },
+    });
+    let scheduleWrites = 0, calendarRefreshes = 0;
+    vm.runInContext([
+        calendarView.slice(calendarView.indexOf('    function getScheduleRepeatCore('), calendarView.indexOf('    function setScheduleCache(')),
+        calendarView.slice(calendarView.indexOf('    async function collectTaskCompletionSchedules('), calendarView.indexOf('    function showScheduleEventContextMenu(')),
+        ...['parseDateOnly', 'pad2', 'formatDateKey', 'toMs', 'overlap', 'isAllDayRange', 'getScheduleLinkedBlockId',
+            'getScheduleLinkedTaskId', 'isVirtualRecurringTaskScheduleItem', 'isTaskDateRecurringExceptionScheduleItem',
+            'isTaskDateRecurringExceptionDone', 'isDetachedScheduleOccurrenceItem', 'withScheduleCompletionMutation'].map(name => fn(calendarView, name)),
+    ].join('\n'), cal);
+    context.__tmCalendar = cal;
+    vm.runInContext(fn(recurring, '__tmSynchronizeCompletionLinks') + '\n' +
+        fn(read('src/task-horizon/main/40-render-runtime.js'), '__tmReassignCompletedScheduleToRecurringInstance'), context);
+    const sync = async result => {
+        const link = await context.__tmSynchronizeCompletionLinks(result.task, result.completion);
+        assert.equal(link.ok, true, link.message);
+    };
+    const schedule = (id, start, end, extra) => ({ id, taskId: IDS.firstTask, title: id, start, end, ...extra });
+    const stamp = day => Date.parse('2026-10-' + day + 'T09:00:00');
+    const seed = [
+        schedule('early', '2026-10-18T23:00:00', '2026-10-19T02:00:00'),
+        schedule('first', '2026-10-19T00:00:00', '2026-10-20T00:00:00', { allDay: true }),
+        schedule('middle', '2026-10-20T09:00:00', '2026-10-20T11:00:00'),
+        schedule('last', '2026-10-21T23:59:00', '2026-10-22T00:30:00'),
+        schedule('next', '2026-10-22T00:00:00', '2026-10-22T01:00:00'),
+        schedule('independent', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { completionMode: 'independent' }),
+        schedule('already-done', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { scheduleDone: true }),
+        schedule('prior-completion', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { completionId: 'prior', sourceTaskId: IDS.firstTask }),
+        schedule('checkin', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { taskCheckinDate: '2026-10-20' }),
+        schedule('detached', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { detachedTaskOccurrence: true }),
+        schedule('other', '2026-10-20T09:00:00', '2026-10-20T10:00:00', { taskId: IDS.secondTask }),
+        schedule('daily', '2026-10-01T09:00:00', '2026-10-01T10:00:00', {
+            repeatRule: { enabled: true, type: 'daily', trigger: 'due', anchorDate: '2026-10-01' },
+            skippedOccurrences: [stamp(20)], completionRefs: { [stamp(18)]: { sourceTaskId: IDS.firstTask, completionId: 'prior' } },
+        }),
+    ];
+    assert.equal((await host.call('taskHorizonSaveSchedules', seed)).ok, true);
+    const readSchedules = async () => Object.fromEntries((await cal.loadScheduleAll()).map(row => [row.id, row]));
+    const targets = async history => Array.from(await cal.collectTaskCompletionSchedules(IDS.firstTask, history), item => item.scheduleId);
+    assert.deepEqual(await targets({ sourceStart: '2026-10-20' }), ['middle'], 'start-only plans cover that local day');
+    assert.deepEqual(await targets({ sourceDue: '2026-10-20' }), ['middle'], 'due-only plans cover that local day');
+    assert.deepEqual(await targets({}), [], 'missing plan dates cannot claim schedules');
+    assert.deepEqual(await targets({ sourceStart: '2026-10-21', sourceDue: '2026-10-19' }), [], 'invalid ranges cannot claim schedules');
     const before = transactionCount();
     const initialTask = await context.__tmReadTaskMutationBaseline();
     assert.equal(initialTask.customStatus, 'todo');
@@ -79,17 +132,46 @@ async function run() {
     assert.equal(completion.task.completionTime, '2026-10-22');
     assert.equal(completion.task.repeatHistory[0].id, 'real-completion');
     assert.equal(undos[0].completionId, 'real-completion');
+    await sync(completion);
+    const linked = await readSchedules();
+    assert.deepEqual(Object.values(linked).filter(row => row.completionId === 'real-completion').map(row => row.id), ['first', 'middle', 'last']);
+    for (const id of ['first', 'middle', 'last']) {
+        assert.equal(linked[id].taskId, 'repeatinst:' + IDS.firstTask + ':real-completion');
+        assert.equal(linked[id].completionId, 'real-completion');
+    }
+    assert.deepEqual(Object.keys(linked.daily.completionRefs).sort(), [18, 19, 21].map(day => String(stamp(day))));
+    assert.equal(linked.daily.completionRefs[stamp(19)].completionId, 'real-completion');
+    assert.equal(linked.daily.completionRefs[stamp(21)].completionId, 'real-completion');
+    assert.equal(scheduleWrites, 1, 'all matching schedules share one write');
+    assert.equal(calendarRefreshes, 1);
+    const late = { ...seed[2], id: 'created-later' };
+    await host.call('taskHorizonSaveSchedules', [late], { op: 'add', scheduleId: late.id });
+    // Schedule duration reconciliation can update the estimate outside the completion transaction.
+    const beforeRetry = transactionCount();
     const retry = await execute('real-completion');
+    await sync(retry);
+    assert.equal(scheduleWrites, 1, 'repair cannot claim later schedules in an overlapping round');
     assert.equal(retry.completion.outcome, 'alreadyApplied');
     assert.equal(lastOperation.data.committedPatch.done, false, 'a duplicate must acknowledge the current round instead of publishing its stale optimistic check');
     assert.equal(lastOperation.data.committedPatch.completionTime, '2026-10-22');
-    assert.equal(transactionCount() - before, 1);
+    assert.equal(transactionCount(), beforeRetry, 'retry must not submit another task transaction');
     const journalFiles = () => [...host.storage.keys()].filter(path => path.startsWith('recurring-transitions-v1/'));
     assert.deepEqual(journalFiles(), [], 'recurrence completion must not create a sidecar journal');
     await assert.rejects(host.call('taskHorizonReconcileRecurringTransitions'), /RPC should be bound/);
     const undo = await execute('real-undo', { done: false, restoreCompletionId: 'real-completion' });
     assert.equal(undo.task.completionTime, '2026-10-21');
     assert.equal(undo.task.repeatHistory.length, 0);
+    await sync(undo);
+    const restored = await readSchedules();
+    for (const id of ['first', 'middle', 'last', 'created-later']) {
+        assert.equal(restored[id].taskId, IDS.firstTask);
+        assert.ok(!restored[id].completionId);
+    }
+    assert.equal(restored['already-done'].scheduleDone, true, 'a previous independent check survives complete and restore');
+    assert.equal(restored['prior-completion'].completionId, 'prior', 'a previous completion keeps its own receipt');
+    assert.deepEqual(Object.keys(restored.daily.completionRefs), [String(stamp(18))]);
+    assert.equal(scheduleWrites, 2);
+    assert.equal(calendarRefreshes, 2);
     assert.deepEqual(journalFiles(), [], 'undo must not create a sidecar journal');
     host.failTransactionOnce();
     const localsBefore = local.length;
@@ -241,6 +323,79 @@ async function run() {
     await persist(IDS.firstTask, { customStatus: 'todo' });
     await finish('back-to-todo');
     assert.equal((await context.__tmReadTaskMutationBaseline()).customStatus, 'todo');
+
+    // The local clock above is fixed at October 21. Enabling recurrence must
+    // supply the plan date even when schedules cannot write back to the task.
+    config.calendarScheduleDatesFollowSchedule = false;
+    context.__tmResolveTaskForRepeat = context.__tmReadTaskMutationBaseline;
+    vm.runInContext(fn(recurring, '__tmBuildTaskRepeatRuleMetaPatch') + '\n' + fn(recurring, '__tmApplyTaskRepeatRule'), context);
+    await persist(IDS.firstTask, { startDate: '', completionTime: '', repeatRule: { type: 'none' }, repeatState: {}, repeatHistory: [] });
+    await context.__tmApplyTaskRepeatRule(IDS.firstTask, { type: 'daily', trigger: 'due' });
+    const seeded = await context.__tmReadTaskMutationBaseline();
+    assert.equal(seeded.completionTime, '2026-10-21');
+    assert.equal(seeded.repeatState.lastInstanceDue, seeded.completionTime);
+    const dueHint = '请关闭循环后清空截止日期';
+    const beforeClear = [transactionCount(), undos.length, local.length];
+    context.__tmGetCalendarFlatTaskByIdSync = () => seeded;
+    for (const patch of [{ completionTime: '' }, { startDate: '', completionTime: '' }]) {
+        await assert.rejects(context.window.tmUpdateTaskDates(IDS.firstTask, patch), { message: dueHint });
+    }
+    const rejectClear = async input => {
+        const result = await host.call('taskHorizonMutateTask', input);
+        assert.equal(result.data.outcome, 'rejected', input.action);
+        assert.equal(result.data.error.code, 'INVALID_ARGUMENT');
+        assert.equal(result.data.error.message, dueHint);
+    };
+    const clearDue = { action: 'patch', taskID: IDS.firstTask, patch: { completionTime: '' } };
+    await rejectClear(clearDue);
+    await rejectClear({ action: 'attrs', taskID: IDS.firstTask,
+        attrs: { 'custom-completion-time': '', 'custom-task-repeat-state': '{}' } });
+    await rejectClear({ action: 'blockOperation', operation: { action: 'setAttrs', id: IDS.firstTask,
+        attrs: { 'custom-completion-time': '', 'custom-task-repeat-history': '[]' } } });
+    assert.deepEqual([transactionCount(), undos.length, local.length], beforeClear);
+    const unchanged = await context.__tmReadTaskMutationBaseline();
+    assert.equal(unchanged.completionTime, seeded.completionTime);
+    assert.deepEqual(unchanged.repeatState, seeded.repeatState);
+    const checked = await execute('undated-kanban', { source: 'kanban' });
+    await sync(checked);
+    assert.equal(checked.task.repeatHistory[0].sourceDue, '2026-10-21');
+    assert.equal(checked.task.repeatHistory[0].completedAt, '2026-10-21T09:00:00.123+08:00');
+    assert.equal(checked.task.completionTime, '2026-10-22');
+    const todaySchedules = await readSchedules();
+    assert.equal(todaySchedules.last.completionId, 'undated-kanban');
+    assert.equal(todaySchedules.daily.completionRefs[stamp(21)].completionId, 'undated-kanban');
+    assert.ok(!todaySchedules.next.completionId);
+    await sync(await execute('undo-undated', { done: false, restoreCompletionId: 'undated-kanban' }));
+    const reopened = await readSchedules();
+    assert.ok(!reopened.last.completionId && !reopened.daily.completionRefs[stamp(21)]);
+    await context.__tmApplyTaskRepeatRule(IDS.firstTask, { enabled: false, type: 'none' });
+    const ordinary = await context.__tmReadTaskMutationBaseline();
+    assert.equal(ordinary.repeatRule.enabled, false);
+    assert.equal(ordinary.completionTime, '2026-10-21', 'disabling recurrence preserves the current planned date');
+    context.__tmGetCalendarFlatTaskByIdSync = () => ordinary;
+    await context.window.tmUpdateTaskDates(IDS.firstTask, { completionTime: '' });
+    assert.equal((await context.__tmReadTaskMutationBaseline()).completionTime, '');
+    for (const repeatRule of [{ type: 'daily', trigger: 'complete' }, { type: 'fsrs' }]) {
+        await persist(IDS.firstTask, { repeatRule, startDate: '2026-10-20', completionTime: '2026-10-21' });
+        const dated = await context.__tmReadTaskMutationBaseline();
+        context.__tmGetCalendarFlatTaskByIdSync = () => dated;
+        await assert.rejects(context.window.tmUpdateTaskDates(IDS.firstTask, { completionTime: '' }), { message: dueHint });
+        await rejectClear(clearDue);
+        await context.window.tmUpdateTaskDates(IDS.firstTask, { startDate: '' });
+        const withoutStart = await context.__tmReadTaskMutationBaseline();
+        assert.equal(withoutStart.startDate, '');
+        assert.equal(withoutStart.completionTime, '2026-10-21');
+    }
+    await context.__tmApplyTaskRepeatRule(IDS.firstTask, { type: 'daily', trigger: 'checkin' });
+    const checkin = await context.__tmReadTaskMutationBaseline();
+    assert.equal(checkin.repeatRule.trigger, 'checkin');
+    assert.equal(checkin.completionTime, '');
+    assert.equal(checkin.repeatRule.anchorDate, '2026-10-21');
+    await context.__tmApplyTaskRepeatRule(IDS.firstTask, { type: 'daily', trigger: 'due' });
+    const disableAndClear = await host.call('taskHorizonMutateTask', { action: 'attrs', taskID: IDS.firstTask,
+        attrs: { 'custom-completion-time': '', 'custom-task-repeat-rule': '' } });
+    assert.equal(disableAndClear.data.outcome, 'committed');
+    assert.equal((await context.__tmReadTaskMutationBaseline()).completionTime, '');
     console.log('real kernel completion, retry, undo, failure, conflict, hold release, deadline edits and latest fields passed');
 }
 

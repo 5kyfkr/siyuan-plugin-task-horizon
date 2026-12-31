@@ -1690,6 +1690,12 @@
         </button>`;
     }
 
+    function __tmBlockRecurringDueDateClear(task) {
+        if (!__tmGetTaskRepeatRule(task).enabled) return false;
+        hint(__tmT("task.recurringDueDateRequired"), 'info');
+        return true;
+    }
+
     function __tmHandleRollupDateClick(ev) {
         const fields = ev.target.closest('.tm-task-time-hub__date-fields:disabled');
         if (!fields || !ev.target.closest('.tm-task-time-hub__calendar, .tm-task-time-hub__calendar-head, [data-tm-time-hub-date-card]')) return false;
@@ -2651,6 +2657,7 @@
             if (clearBtn) {
                 try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
                 const field = String(clearBtn.getAttribute('data-tm-time-hub-clear-date') || '').trim();
+                if (field === 'completionTime' && __tmBlockRecurringDueDateClear(task)) return;
                 if (singleDate || field === 'startDate' || field === 'completionTime') await updateDateField(field, '');
                 return;
             }
@@ -8108,6 +8115,7 @@
                     try { ev.preventDefault(); } catch (e) {}
                     try { ev.stopPropagation(); } catch (e) {}
                     const field = String(clearBtn.getAttribute('data-tm-time-hub-clear-date') || '').trim();
+                    if (field === 'completionTime' && __tmBlockRecurringDueDateClear(getBoundTask())) return;
                     if (field === 'startDate' || field === 'completionTime') await updateDateField(field, '');
                     return;
                 }

@@ -26,6 +26,7 @@ const facade = {
     summary: '__tmGetTaskRepeatSummary',
     completionPlan: '__tmBuildTaskCompletionPlan',
     occurrenceId: '__tmGetTaskOccurrenceId',
+    normalizeRule: '__tmNormalizeTaskRepeatRule',
     normalizeState: '__tmNormalizeTaskRepeatState',
     now: '__tmNowInChinaTimezoneIso',
     hasReminderIntent: '__tmSemanticHasReminderIntent',

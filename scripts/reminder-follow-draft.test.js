@@ -96,8 +96,15 @@ this.preview = __tmPreviewFollowReminderDateChange;`, context);
 
     await assert.rejects(
         () => context.applyFollowDraft({ taskId: 'task-1', completionTime: '', repeatRule: null }),
+        { message: '请关闭循环后清空截止日期' },
+    );
+    const savedRule = task.repeatRule;
+    task.repeatRule = { enabled: false, type: 'none' };
+    await assert.rejects(
+        () => context.applyFollowDraft({ taskId: 'task-1', completionTime: '' }),
         /截止日不能为空/,
     );
+    task.repeatRule = savedRule;
 
     task.startDate = '2026-07-01';
     task.completionTime = '2026-07-18';

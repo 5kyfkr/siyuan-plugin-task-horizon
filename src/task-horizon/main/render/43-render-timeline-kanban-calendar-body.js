@@ -1871,6 +1871,15 @@
                 `;
             };
 
+            // Without a visible document or heading, ordinary cards need a
+            // sibling group of their own whenever a pinned header is shown.
+            const renderUngroupedSection = (key, items, renderRoots, docId = '') => {
+                const collapsed = state.collapsedGroups?.has(key) === true;
+                const title = renderGroupTitle(key, __tmT("task.ungrouped"), items.length, 'var(--tm-secondary-text)', { collapsed });
+                const body = renderKanbanGroupItems(() => renderRoots(items), collapsed, docId);
+                return `<div class="tm-kanban-group">${title}${body}</div>`;
+            };
+
             if (isCustomBoard) {
                 if (state.__tmCustomBoardLoading === true && !customBoardColumns.length) {
                     return `<div class="tm-body tm-body--kanban tm-body--custom-board tm-body--custom-board-loading${bodyAnimClass}" data-tm-board-group="${esc(SettingsStore.data.currentGroupId || 'all')}" data-kanban-appearance="${kanbanAppearance}"${laneStrengthStyle}>
@@ -2014,7 +2023,9 @@
                     };
                     const prepareActiveGroups = () => {
                     if (customBoardGroupMode === 'none') {
-                        return () => renderRoots(groupedRootTasks);
+                        return () => pinnedRootTasks.length && groupedRootTasks.length
+                            ? renderUngroupedSection('custom:' + boardId + ':ungrouped', groupedRootTasks, renderRoots)
+                            : renderRoots(groupedRootTasks);
                     }
                     const groups = new Map();
                     groupedRootTasks.forEach((task, index) => {
@@ -2608,11 +2619,16 @@
                         const enableH2 = ((!!SettingsStore.data.docH2SubgroupEnabled || headingMode) && !o.forceNoHeading)
                             && hasDocHeading(docId, items);
                         let body = '';
-                        if (!enableH2) {
+                        if (isCollapsed && progressiveKanbanRender) {
+                            // Skip the entire document before allocating any slots to its headings.
+                            body = renderKanbanGroupItems('', true);
+                        } else if (!enableH2) {
                             if (!orderedByDoc.has(docId)) orderedByDoc.set(docId,
                                 sortKanbanGroupItems(items.slice(), allowDocFlowForKanban ? __tmCompareTasksByDocFlow : sortByIdx));
                             const groupItems = orderedByDoc.get(docId);
-                            body = groupItems.length ? renderKanbanGroupItems(() => renderRoots(groupItems), isCollapsed, showDocTitle ? '' : docId) : '';
+                            body = !showDocTitle && allPinned.length
+                                ? renderUngroupedSection(`${groupKey}__ungrouped`, groupItems, renderRoots, docId)
+                                : renderKanbanGroupItems(() => renderRoots(groupItems), isCollapsed, showDocTitle ? '' : docId);
                         } else {
                             const headingLevel = String(SettingsStore.data.taskHeadingLevel || 'h2').trim() || 'h2';
                             const headingLabelMap = { h1: __tmT("task.heading"), h2: __tmT("task.heading2"), h3: __tmT("task.heading3"), h4: __tmT("task.heading4"), h5: __tmT("task.heading5"), h6: __tmT("task.heading6") };
@@ -2834,9 +2850,10 @@
                         const pinnedTitle = renderPinnedGroupTitle(pinnedGroupKey, allPinned.length);
                         result += `<div class="tm-kanban-group">${pinnedTitle}${pinnedBody}</div>`;
                     }
-                    // 渲染普通任务
-                    if (allNormal.length > 0) {
-                        result += renderRoots(allNormal);
+                    if (allNormal.length) {
+                        result += allPinned.length
+                            ? renderUngroupedSection(`kanban_${c.id}_ungrouped`, allNormal, renderRoots)
+                            : renderRoots(allNormal);
                     }
                     return result;
                 };

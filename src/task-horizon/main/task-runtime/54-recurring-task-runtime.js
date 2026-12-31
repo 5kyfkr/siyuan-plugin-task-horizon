@@ -271,6 +271,20 @@
                 || __tmFindStatusOptionById((data.done ? doneStatus : undoneStatus).customStatus)?.marker
                 || (data.done ? 'X' : ' ')),
         });
+        if (plan.receipt.recurring && plan.receipt.completedOccurrence) {
+            // Persist the targets with the task, but only link them after its write commits.
+            const entry = plan.patch.repeatHistory.find(item => item.id === plan.receipt.completionId);
+            try {
+                if (!globalThis.__tmCalendar) await globalThis.__taskHorizonEnsureCalendarAssets?.();
+                const linkedSchedules = await globalThis.__tmCalendar?.collectTaskCompletionSchedules?.(task.id, entry);
+                if (linkedSchedules?.length) {
+                    entry.origin = { ...entry.origin, linkedSchedules };
+                    plan.receipt.origin = entry.origin;
+                }
+            } catch (error) {
+                plan.receipt.scheduleLinkError = String(error?.message || error);
+            }
+        }
         data.completion = plan.receipt;
         if (!Object.keys(plan.patch).length) {
             const marker = __tmResolveTaskMarker(task);
@@ -329,7 +343,10 @@
         const attempt = async (run) => { try { if (await run() === false) throw new Error(__tmT("task.linkedStateWasNotSaved")); } catch (error) { errors.push(String(error?.message || error)); } };
         if (receipt.completionId) {
             const entry = task.repeatHistory?.find(item => item.id === receipt.completionId);
-            if (entry && receipt.origin?.scheduleId) await attempt(() => __tmReassignCompletedScheduleToRecurringInstance(receipt.origin.scheduleId, task, entry, receipt.origin));
+            if (receipt.scheduleLinkError) errors.push(receipt.scheduleLinkError);
+            if (entry && (receipt.origin?.scheduleId || receipt.origin?.linkedSchedules?.length)) {
+                await attempt(() => __tmReassignCompletedScheduleToRecurringInstance(receipt.origin.scheduleId, task, entry, receipt.origin));
+            }
             const reminder = globalThis.__tomatoReminder;
             if (SettingsStore?.data?.enableTomatoIntegration && (!options.skipOriginReminder || !receipt.origin?.reminderId)) {
                 if (reminder?.capabilities?.completionReceipt === true) await attempt(() => reminder.completeFollowTaskReminder(task.id, { completion: receipt }));
@@ -494,20 +511,24 @@
             repeatRule: nextRule,
             repeatState: nextState,
         };
+        const taskDue = __tmNormalizeDateOnly(task?.completionTime || '');
         // Check-in schedules own their dates through anchorDate.
         if (nextRule.enabled && nextRule.trigger === 'checkin') {
             patch.completionTime = '';
             nextState.lastInstanceDue = '';
-        }
-        if (scheduleChanged && nextRule.trigger !== 'checkin' && __tmMonthRepeatCore?.isExplicit(nextRule)) {
-            const currentKey = __tmNormalizeDateOnly(task.completionTime || task.startDate || nextRule.anchorDate);
-            const firstKey = __tmMonthRepeatCore.nextDateKey(nextRule, currentKey, true);
+        } else if (__tmMonthRepeatCore?.isExplicit(nextRule) && (scheduleChanged || !taskDue)) {
+            const currentKey = nextState.lastInstanceDue || nextState.lastInstanceStart;
+            const firstKey = __tmMonthRepeatCore.nextDateKey(nextRule, currentKey || nextRule.anchorDate, true);
             if (!firstKey) throw new Error(__tmT("task.theMonthlyRecurrenceHasNoValidDatesCheckThe"));
             nextRule.anchorDate = firstKey;
             patch.completionTime = firstKey;
-            nextState.lastInstanceDue = patch.completionTime || '';
-        }
-        if (nextRule.type === 'fsrs') {
+        } else if (!taskDue && nextRule.type === 'weekly' && nextRule.weekdays.length) {
+            const previousDay = __tmShiftTaskRepeatDateKey(nextRule.anchorDate, -1);
+            const firstKey = __tmFindTaskRepeatNextWeeklyDate(previousDay || nextRule.anchorDate, nextRule);
+            const firstDateKey = __tmFormatDateKeyFromDate(firstKey);
+            if (!firstDateKey || (nextRule.until && firstDateKey > nextRule.until)) throw new Error(__tmT("task.theRepeatRuleHasNoValidNextDateCheck"));
+            patch.completionTime = firstDateKey;
+        } else if (nextRule.type === 'fsrs') {
             const dueKey = __tmNormalizeDateOnly(task?.completionTime || task?.startDate || new Date());
             const fsrsTask = {
                 ...task,
@@ -521,6 +542,10 @@
             if (!__tmNormalizeDateOnly(task?.completionTime || '')) patch.completionTime = dueKey;
         }
         if (nextRule.enabled && nextRule.type !== 'none') {
+            // An undated task starts at the first planned date, using local today
+            // as the default anchor when the rule has no date of its own.
+            if (!nextState.lastInstanceDue) patch.completionTime ??= nextRule.anchorDate;
+            if (patch.completionTime !== undefined) nextState.lastInstanceDue = patch.completionTime;
             patch.startDate = '';
             nextState.lastInstanceStart = '';
         }
@@ -1321,7 +1346,9 @@
         });
         const checkin = currentRule?.enabled && currentRule.trigger === 'checkin';
         const completionTime = __tmNormalizeDateOnly(checkin ? task?.completionTime || '' : source.completionTime || '');
-        if (!checkin && !completionTime) throw new Error(__tmT("task.theTaskDueDateCannotBeEmpty"));
+        if (!checkin && !completionTime) {
+            throw new Error(currentRule.enabled ? __tmT("task.recurringDueDateRequired") : __tmT("task.theTaskDueDateCannotBeEmpty"));
+        }
         const currentCompletion = __tmNormalizeDateOnly(task?.completionTime || '');
         const currentStart = __tmNormalizeDateOnly(task?.startDate || '');
         const repeatScope = source.repeatScope === 'future' || source.repeatScope === 'all' ? 'future' : (source.repeatScope === 'one' ? 'one' : '');

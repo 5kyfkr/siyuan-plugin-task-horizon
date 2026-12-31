@@ -35,7 +35,7 @@ runtime = runtime.slice(0, startup) + `
         mount: function(options) {
             __tmCancelProgressiveViewRender();
             const tasks = Array.from({ length: options.count }, (_, i) => ({
-                id: 'task-' + i, root_id: 'doc-one', content: 'Task ' + i,
+                id: 'task-' + i, root_id: 'doc-one', content: 'Task ' + i, docSeq: i,
                 markdown: options.done ? '- [X] Task ' + i : '- [ ] Task ' + i,
                 done: options.done, taskMarker: options.done ? 'X' : ' ',
                 taskCompleteAt: new Date(Date.UTC(2026, 10, 16 - (options.dates ? Math.floor(i / 5) : 0))).toISOString(), children: [],
@@ -43,14 +43,20 @@ runtime = runtime.slice(0, startup) + `
             Object.assign(SettingsStore.data, { currentGroupId: options.groupId || 'all', enableTomatoIntegration: false,
                 kanbanBoardMode: options.board || 'heading', kanbanShowDoneColumn: true,
                 completedTasksInlineInGroups: options.inline !== false && !options.dates, completedTasksGroupBy: 'date',
-                kanbanCardFields: [], kanbanAppearance: 'classic', kanbanFillColumns: false });
+                kanbanCardFields: [], kanbanAppearance: options.lanes ? 'lanes' : 'classic', kanbanCompactMode: !!options.lanes,
+                kanbanColumnWidth: options.lanes ? 350 : 320, kanbanFillColumns: false });
             Object.assign(state, { modal: document.getElementById('host'), viewMode: options.combo ? 'comboBoard' : 'kanban',
                 activeDocId: options.inline === false || options.dates ? 'doc-one' : 'all', showCompletedTasks: true, groupByDocName: false, groupByTime: false,
                 groupByTaskName: false, quadrantEnabled: false, currentRule: null, rule: {}, searchKeyword: '',
-                collapsedGroups: new Set(), expandedCompletedGroups: new Set(),
+                collapsedGroups: new Set(options.collapsed || []), expandedCompletedGroups: new Set(),
                 listRenderLimit: 1,
                 taskTree: [{ id: 'doc-one', name: 'Tasks', tasks }], allDocuments: [{ id: 'doc-one', name: 'Tasks' }],
                 flatTasks: Object.fromEntries(tasks.map(task => [task.id, task])), filteredTasks: tasks, otherBlocks: [] });
+            if (!options.combo) {
+                state.groupByTime = options.group === 'time';
+                state.groupByTaskName = options.group === 'task';
+                state.quadrantEnabled = options.group === 'quadrant';
+            }
             if (options.horizontal) {
                 state.groupByDocName = true;
                 state.__tmHighPriorityInteractionUntil = globalThis.__tmTaskHorizonHighPriorityInteractionUntil = 0;
@@ -69,9 +75,11 @@ runtime = runtime.slice(0, startup) + `
                 SettingsStore.data.kanbanShowDoneColumn = false;
             }
             SettingsStore.data.pinTasksWithinGroups = options.pinWithin === true;
-            if (options.pinned) tasks[4].pinned = tasks[19].pinned = true;
+            const offset = options.pinOffset || 0;
+            if (options.pinCount) tasks.slice(offset, offset + options.pinCount).forEach(task => { task.pinned = true; });
+            else if (options.pinned) tasks[4].pinned = tasks[19].pinned = true;
             if (options.headings) tasks.forEach((task, i) => {
-                const rank = Math.floor(i / 15);
+                const rank = Math.floor(i / (options.headingSize || 15));
                 Object.assign(task, { h2Id: 'title-' + rank, h2: 'Title ' + rank, h2Rank: rank, docSeq: i });
             });
             if (options.nested) {
@@ -321,6 +329,96 @@ runtime = runtime.slice(0, startup) + `
             await page.evaluate(key => largeBoardTest.expand(key), key);
             await page.waitForFunction(() => document.querySelectorAll('.tm-kanban-card').length > 0, null, { timeout: 2000 });
             assert.ok(await page.locator('.tm-kanban-card').count() <= 30);
+        });
+        const cases = [
+            { board: 'heading', horizontal: true, perColumn: 200, lanes: true, nested: true },
+            { board: 'heading', group: 'time' }, { board: 'heading', group: 'task' },
+            { board: 'heading', group: 'quadrant' }, { board: 'heading' },
+            { board: 'status' }, { board: 'time' }, { board: 'quadrant' },
+            ...['none', 'doc', 'time', 'task', 'quadrant'].map(group => ({ combo: true, group })),
+        ];
+        for (const options of cases) await check('collapse reveals deferred siblings ' + JSON.stringify(options), async () => {
+            await page.evaluate(opts => largeBoardTest.mount(opts), { count: 200, pinCount: 80, ...options });
+            const pinned = page.locator('.tm-kanban-group-title[data-group-key$="pinned"]').first();
+            await pinned.waitFor({ state: 'visible' });
+            // Let the initial observer and delayed layout check settle before the click.
+            await page.waitForTimeout(300);
+            const column = page.locator('.tm-kanban-col-body:has([data-group-key$="pinned"])').first();
+            const ordinary = column.locator('.tm-kanban-card[data-id="task-80"]');
+            assert.equal(await ordinary.count(), 0, 'the next group starts outside the loaded prefix');
+            await pinned.click();
+            const visible = column.locator('.tm-kanban-card:visible');
+            await visible.first().waitFor({ state: 'visible', timeout: 2000 });
+            const ids = await visible.evaluateAll(nodes => nodes.map(n => Number(n.dataset.id.slice(5))));
+            assert.ok(ids.length && ids.every(id => id >= 80), 'only unpinned roots should remain visible');
+            assert.equal(await pinned.getAttribute('aria-expanded'), 'false');
+            if (!options.group || options.group === 'none') assert.ok(await ordinary.isVisible());
+        });
+        await check('collapsed document skips its heading subgroups', async () => {
+            const firstKey = 'kanban_todo_doc_20261213000000-0000000';
+            const initial = await page.evaluate(key => largeBoardTest.mount({
+                count: 240, horizontal: true, perColumn: 120, board: 'status', headings: true, collapsed: [key],
+            }), firstKey);
+            assert.equal(initial.renders, 10);
+            const first = page.locator('[data-group-key="' + firstKey + '"]');
+            assert.equal(await first.getAttribute('aria-expanded'), 'false');
+            assert.equal(await first.locator('..').locator('.tm-kanban-card').count(), 0);
+            assert.ok(await page.locator('.tm-kanban-card[data-id="task-120"]').isVisible());
+        });
+        await check('collapse in a horizontally deferred document column', async () => {
+            await page.evaluate(() => {
+                const t = largeBoardTest;
+                t.mount({ count: 3200, horizontal: true, perColumn: 200, pinOffset: 3000, pinCount: 80, lanes: true });
+            });
+            const column = page.locator('.tm-kanban-col[data-col-key="doc:20261213000000-0000015"]');
+            assert.equal(await column.locator('.tm-kanban-deferred').count(), 1);
+            await column.scrollIntoViewIfNeeded();
+            const pin = column.locator('[data-group-key$="_doc_pinned"]');
+            await pin.waitFor({ state: 'visible' });
+            await page.waitForTimeout(300);
+            const next = column.locator('.tm-kanban-card[data-id="task-3080"]');
+            assert.equal(await next.count(), 0);
+            await pin.click();
+            await next.waitFor({ state: 'visible' });
+            assert.ok(await column.locator('[data-group-key$="__ungrouped"]').isVisible());
+            assert.ok(await page.locator('.tm-kanban-deferred').count() > 0, 'leave unseen columns lazy');
+        });
+        for (const combo of [false, true]) await check('bulk collapse and expand ' + combo, async () => {
+            await page.evaluate(async combo => {
+                largeBoardTest.mount({ count: 120, nested: true, pinCount: 70, combo, group: 'none' });
+                largeBoardTest.SettingsStore.data.collapseAllIncludesGroups = true;
+                await tmCollapseAllTasks();
+            }, combo);
+            assert.equal(await page.locator('.tm-kanban-card:visible').count(), 0);
+            await page.waitForFunction(() => !largeBoardTest.state.__tmProgressiveViewRender);
+            assert.equal(await page.locator('.tm-kanban-group-title[aria-expanded="false"]:visible').count(), 2);
+            await page.evaluate(async () => {
+                await tmExpandAllTasks();
+                largeBoardTest.SettingsStore.data.collapseAllIncludesGroups = false;
+            });
+            await page.locator('.tm-kanban-card[data-id="task-1"]').waitFor({ state: 'visible' });
+            assert.equal(await page.locator('.tm-kanban-group-title[aria-expanded="false"]').count(), 0);
+        });
+        for (const combo of [false, true]) await check('reopen a partially loaded heading ' + combo, async () => {
+            await page.evaluate(combo => largeBoardTest.mount({
+                count: 85, horizontal: true, perColumn: 85, headings: true, headingSize: 80, combo,
+            }), combo);
+            const headings = page.locator('.tm-kanban-group-title[data-group-key*="h2"]');
+            assert.equal(await headings.count(), 2);
+            await page.waitForTimeout(300);
+            assert.equal(await page.locator('.tm-kanban-card[data-id="task-80"]').count(), 0);
+            await headings.first().click();
+            await page.locator('.tm-kanban-card[data-id="task-80"]').waitFor({ state: 'visible' });
+            await page.waitForFunction(() => !largeBoardTest.state.__tmProgressiveViewRender);
+            await headings.first().click();
+            for (let i = 0; i < 10; i++) {
+                const count = await page.locator('.tm-kanban-card:visible').count();
+                if (count === 85) break;
+                await page.locator('.tm-kanban-col-body').first().evaluate(el => { el.scrollTop = el.scrollHeight; });
+                await page.waitForFunction(n => document.querySelectorAll('.tm-kanban-card').length > n, count, { timeout: 1500 });
+            }
+            const ids = await page.locator('.tm-kanban-card:visible').evaluateAll(nodes => nodes.map(n => n.dataset.id));
+            assert.deepEqual(ids, Array.from({ length: 85 }, (_, i) => 'task-' + i));
         });
         assert.deepEqual(errors, []);
         for (const combo of [false, true]) await check('late batch cost ' + combo, async () => {

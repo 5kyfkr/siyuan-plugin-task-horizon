@@ -2026,6 +2026,9 @@
             startDate: nextStart || prevStart,
             completionTime: nextEnd || prevEnd,
         });
+        if (hasCompletionTime && !nextEnd && repeatRule.enabled && repeatRule.trigger !== 'checkin') {
+            throw new Error(__tmT("task.recurringDueDateRequired"));
+        }
         if ((shouldPersistStartDate || shouldPersistCompletionTime) && repeatRule.enabled) {
             const state = __tmNormalizeTaskRepeatState(task?.repeatState || task?.repeat_state);
             const planOverride = state.planOverride || { startDate: prevStart, completionTime: prevEnd };

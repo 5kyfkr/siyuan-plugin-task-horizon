@@ -581,6 +581,44 @@ async function testRepeatRuleClearsStartDate() {
     assert.equal(writes[0].options.label, '循环规则');
 }
 
+function testRepeatRuleSeedsMissingDueDate() {
+    const noDates = task({ startDate: '', completionTime: '', repeatRule: '', repeatState: {} });
+    const today = day(new Date());
+    const date = new Date();
+    const tomorrowWeekday = (date.getDay() + 1) % 7;
+    const weeklyRule = { type: 'weekly', trigger: 'due', weekdays: [tomorrowWeekday], anchorDate: today };
+    const monthlyDay = date.getDate() === 31 ? 1 : date.getDate() + 1;
+    const monthlyRule = { type: 'monthly', trigger: 'due', monthlyMode: 'date', monthDays: [monthlyDay], anchorDate: today };
+    const weeklyTomorrow = new Date(date.getTime());
+    weeklyTomorrow.setDate(weeklyTomorrow.getDate() + 1);
+    const weeklyFirst = day(weeklyTomorrow);
+    const monthlyFirstDate = new Date(date.getFullYear(), date.getMonth(), monthlyDay, 12, 0, 0, 0);
+    if (monthlyFirstDate <= date) monthlyFirstDate.setMonth(monthlyFirstDate.getMonth() + 1);
+    const monthlyFirst = day(monthlyFirstDate);
+    for (const [rule, expected] of [
+        [{ type: 'daily', trigger: 'due' }, today],
+        [weeklyRule, weeklyFirst],
+        [monthlyRule, monthlyFirst],
+        [{ type: 'fsrs' }, today],
+    ]) {
+        const patch = context.__tmBuildTaskRepeatRuleMetaPatch(noDates, rule);
+        const created = context.__tmBuildCreateTaskInDocAttrPatchFromPayload({ ...noDates, repeatRule: rule });
+        for (const result of [patch, created]) {
+            assert.equal(result.completionTime, expected, rule.type + ' uses the correct first planned date');
+            assert.equal(result.repeatState.lastInstanceDue, expected);
+        }
+    }
+    const daily = { type: 'daily', trigger: 'due', anchorDate: '2026-12-31' };
+    const build = (dates, rule = daily) => context.__tmBuildTaskRepeatRuleMetaPatch({ ...noDates, ...dates }, rule);
+    assert.equal(build({}).completionTime, daily.anchorDate, 'respect an explicit cycle start');
+    assert.equal(build({ startDate: '2027-01-03' }, { type: 'daily' }).completionTime, '2027-01-03');
+    const existing = build({ completionTime: '2027-01-05' });
+    assert.equal(existing.completionTime, undefined, 'an existing due date is preserved');
+    assert.equal(existing.repeatState.lastInstanceDue, '2027-01-05');
+    assert.equal(build({}, { ...daily, trigger: 'checkin' }).completionTime, '');
+    assert.equal(build({}, { ...daily, enabled: false }).completionTime, undefined);
+}
+
 async function testSkipCompletionBasedRound() {
     const writes = [];
     let current = null;
@@ -643,4 +681,4 @@ async function testSkipCompletionBasedRound() {
     assert.equal(future.startDate, '2026-12-13');
 }
 
-testRepeatRuleClearsStartDate().then(testSkipCompletionBasedRound).then(testExecutor).then(testRestoredEffects).then(testRecoveredCompletionDoesNotReward).then(testHeldOccurrenceResetPreservesCompletion).then(testCompletionLinkRepairUsesCommittedProjection).then(testCapturedIntent).then(() => console.log('recurring transition, dates, identity, undo, index and single-write behavior passed')).catch(error => { console.error(error); process.exitCode = 1; });
+testRepeatRuleClearsStartDate().then(testRepeatRuleSeedsMissingDueDate).then(testSkipCompletionBasedRound).then(testExecutor).then(testRestoredEffects).then(testRecoveredCompletionDoesNotReward).then(testHeldOccurrenceResetPreservesCompletion).then(testCompletionLinkRepairUsesCommittedProjection).then(testCapturedIntent).then(() => console.log('recurring transition, dates, identity, undo, index and single-write behavior passed')).catch(error => { console.error(error); process.exitCode = 1; });

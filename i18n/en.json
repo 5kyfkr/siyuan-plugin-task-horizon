@@ -6160,6 +6160,7 @@
   "task.theTaskIsAlreadyCompletedWaitForTheRecurrence": "The task is already completed; wait for the recurrence advance to finish",
   "task.fsrsAgain": "FSRS Again",
   "task.rescheduledTo": "Rescheduled to {completionTime}",
+  "task.recurringDueDateRequired": "Turn off recurrence before clearing the due date.",
   "task.theTaskDueDateCannotBeEmpty": "The task due date cannot be empty",
   "task.taskReminderLinkage": "Task reminder linkage",
   "task.theTaskWasRescheduledRefreshTheReminder": "The task was rescheduled; refresh the reminder",

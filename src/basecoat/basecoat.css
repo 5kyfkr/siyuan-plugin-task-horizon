@@ -437,34 +437,46 @@
     z-index: 200080;
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
     gap: 10px;
     width: min(260px, calc(100vw - 54px));
+    pointer-events: none;
 }
 
 .bc-toast {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    --tm-toast-radius: var(--tm-topbar-control-radius, var(--radius, 10px));
+    --tm-toast-accent: var(--primary);
+    display: flex;
+    box-sizing: border-box;
+    max-width: 100%;
+    pointer-events: auto;
     align-items: center;
     gap: 4px;
-    padding: 12px 14px;
+    padding: 0 14px;
     border: 1px solid var(--border);
-    border-radius: calc(var(--radius) + 2px);
-    background: var(--popover);
+    border-radius: var(--tm-toast-radius);
+    border-color: color-mix(in srgb, var(--tm-border-color, var(--border)) 84%, transparent);
+    background: color-mix(in srgb, var(--tm-header-bg, var(--popover)) 70%, transparent);
     color: var(--popover-foreground);
-    box-shadow: var(--shadow-sm);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1), inset 0 1px rgba(255, 255, 255, 0.28);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
 }
 
 .bc-toast__content {
     min-width: 0;
+    padding: 12px 0;
+    overflow-wrap: anywhere;
 }
 
 .bc-toast__action {
+    flex-shrink: 0;
     min-height: 30px;
     padding: 0 8px;
     border: 0;
-    border-radius: calc(var(--radius) - 4px);
-    background: transparent;
-    color: var(--primary);
+    border-radius: max(0px, calc(var(--tm-toast-radius, var(--radius, 10px)) - 2px));
+    background: color-mix(in srgb, var(--tm-toast-accent) 10%, transparent);
+    color: var(--tm-toast-accent);
     font: inherit;
     font-size: 12px;
     font-weight: 700;
@@ -473,19 +485,26 @@
 
 .bc-toast__action:hover,
 .bc-toast__action:focus-visible {
-    background: var(--accent);
+    background: color-mix(in srgb, var(--tm-toast-accent) 18%, transparent);
     outline: none;
 }
 
+.bc-toast[data-variant="info"] {
+    --tm-toast-accent: var(--tm-primary-color, var(--primary));
+}
+
 .bc-toast[data-variant="success"] {
+    --tm-toast-accent: var(--tm-success-color, var(--primary));
     border-color: color-mix(in srgb, var(--tm-success-color, #16a34a) 45%, var(--border) 55%);
 }
 
 .bc-toast[data-variant="error"] {
+    --tm-toast-accent: var(--tm-danger-color, var(--destructive));
     border-color: color-mix(in srgb, var(--destructive) 55%, var(--border) 45%);
 }
 
 .bc-toast[data-variant="warning"] {
+    --tm-toast-accent: var(--tm-warning-color, #f59e0b);
     border-color: color-mix(in srgb, #f59e0b 45%, var(--border) 55%);
 }
 

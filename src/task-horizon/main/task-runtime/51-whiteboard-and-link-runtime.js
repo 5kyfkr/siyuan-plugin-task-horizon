@@ -10766,41 +10766,35 @@ return false;
             const clearBtn = document.createElement('button');
             clearBtn.className = 'tm-btn tm-btn-secondary';
             clearBtn.textContent = __tmT("common.clear");
-            clearBtn.onclick = async () => {
+            const save = (value) => {
+                const next = __tmNormalizeDateOnly(value);
+                if (!next && __tmBlockRecurringDueDateClear(task)) {
+                    input.value = __tmNormalizeDateOnly(task.completionTime || '');
+                    return;
+                }
                 close();
                 const patchTask = globalThis.__tmRequireTaskMutation?.('patchTask');
                 if (typeof patchTask !== 'function') {
                     hint(__tmT("task.updateFailedTaskWriteQueueIsNotReadyPatchtask"), 'error');
                     return;
                 }
-                void patchTask(tid, { completionTime: '' }, {
+                void patchTask(tid, { completionTime: next }, {
                     source: 'inline-completion-editor',
                     label: __tmT("kernel.dueDate"),
                 }).catch((error) => {
                     hint(__tmT("task.updateFailed", { message: error.message }), 'error');
                 });
             };
-
-            const save = async () => {
-                const raw = String(input.value || '').trim();
-                const next = raw ? __tmNormalizeDateOnly(raw) : '';
-                close();
-                const patchTask = globalThis.__tmRequireTaskMutation?.('patchTask');
-                if (typeof patchTask !== 'function') throw new Error(__tmT("task.taskWriteQueueIsNotReadyPatchtask"));
-                return patchTask(tid, { completionTime: next }, {
-                    source: 'inline-completion-editor',
-                    label: __tmT("kernel.dueDate"),
-                });
-            };
+            clearBtn.onclick = () => save('');
 
             const actions = document.createElement('div');
             actions.className = 'tm-inline-editor-actions';
             actions.appendChild(clearBtn);
             editor.appendChild(actions);
 
-            input.onchange = () => save();
+            input.onchange = () => save(input.value);
             input.onkeydown = (e) => {
-                if (e.key === 'Enter') save();
+                if (e.key === 'Enter') save(input.value);
             };
         });
     };

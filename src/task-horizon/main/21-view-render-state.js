@@ -565,8 +565,14 @@
                 const desiredNested = __tmGetKanbanProgressiveChildContainer(desiredChild, kind);
                 const liveNested = __tmGetKanbanProgressiveChildContainer(liveChild, kind);
                 if (desiredNested && liveNested) {
-                    if (delta && kind === 'group') liveNested.toggleAttribute('data-tm-kanban-deferred-group-body',
-                        desiredNested.hasAttribute('data-tm-kanban-deferred-group-body'));
+                    if (delta && kind === 'group') {
+                        // A skipped group can still contain an incomplete prefix. Remember
+                        // to resume it even if the rest of this column finishes first.
+                        liveNested.toggleAttribute('data-tm-kanban-deferred-group',
+                            desiredNested.hasAttribute('data-tm-kanban-deferred-group'));
+                        liveNested.toggleAttribute('data-tm-kanban-deferred-group-body',
+                            !liveNested.firstElementChild && desiredNested.hasAttribute('data-tm-kanban-deferred-group-body'));
+                    }
                     if (!__tmMergeKanbanProgressiveChildren(liveNested, desiredNested, addedNodes, delta)) return false;
                 } else if (!!desiredNested !== !!liveNested) {
                     return false;
@@ -957,7 +963,7 @@
         const entry = Array.isArray(job.columns)
             ? job.columns.find((item) => String(item?.key || '').trim() === key)
             : null;
-        if (!entry) return false;
+        if (!entry || entry.done) return false;
         entry.loaded = false;
         __tmScheduleKanbanProgressiveViewportCheck(job, 0);
         return true;

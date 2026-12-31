@@ -19793,10 +19793,8 @@
         if (source === 'schedule' && isRecurringScheduleEventExt(ext)) return ext?.__tmScheduleOccurrenceDone === true;
         if (isDetachedTaskOccurrenceEventExt(ext) || (isDetachedScheduleOccurrenceEventExt(ext) && !isTaskLinkedScheduleEventExt(ext))) return ext?.__tmScheduleOccurrenceDone === true;
         if (isIndependentScheduleEventExt(ext) || ext?.__tmStandaloneSingleSchedule === true) return ext?.__tmScheduleOccurrenceDone === true;
-        // A one-off schedule of a recurring task represents one completion.
-        // The recurrence transaction reassigns only the clicked schedule to
-        // its history instance. Never spread the source task's intermediate
-        // done state (or its cached value) to the other pending schedules.
+        // Only the committed occurrence links determine which schedules are
+        // checked. The task's transient done flag also covers future rounds.
         if (isRecurringTaskLinkedScheduleEventExt(ext)) return ext?.__tmScheduleOccurrenceDone === true;
         const tid = String(ext?.__tmTaskId || ext?.__tmBlockId || '').trim();
         const opt = (options && typeof options === 'object') ? options : {};
@@ -19951,7 +19949,7 @@
                 completionId,
                 occurrenceId: String(receipt.occurrenceId || '').trim(),
                 occurrenceStartMs: Number(ext?.__tmOccurrenceStartMs),
-                refetch: false,
+                linkedSchedules: receipt.origin?.linkedSchedules,
             }) !== false;
         } catch (e) {
             return false;
@@ -20141,7 +20139,7 @@
                     const finalized = await __tmFinalizeRecurringTaskScheduleCompletion(ext, tid, receipt);
                     if (finalized) {
                         const continued = __tmRecurringCompletionContinues(receipt);
-                        if (continued) {
+                        if (continued && !isRecurringScheduleEventExt(ext)) {
                             ext.__tmTaskId = `repeatinst:${String(receipt.taskId || tid)}:${encodeURIComponent(String(receipt.completionId || ''))}`;
                             ext.__tmVirtualTaskSchedule = true;
                             ext.__tmTaskDateReadOnly = true;
@@ -33001,7 +32999,7 @@
                     const eventApi = card && getCalendarEventById(state.calendar || calendar, getCalendarEventIdFromElement(card));
                     const ext = eventApi?.extendedProps;
                     if (ext && (ext.__tmCompletionId || (ext.__tmSource === 'taskdate' && ext.__tmTaskOccurrenceId)
-                        || isRecurringTaskLinkedScheduleEventExt(ext))) {
+                        || isRecurringTaskLinkedScheduleEventExt(ext) || isRecurringScheduleEventExt(ext))) {
                         event.stopPropagation(); // Skip the generic inline tmSetDone handler.
                         void handleCalendarEventCheckboxToggle(target, card, null, ext, ext.__tmTaskId || ext.__tmBlockId, {
                             jsEvent: event, allDay: eventApi.allDay === true, viewType: 'listMonth', eventApi,
@@ -37103,7 +37101,8 @@
                 const titleSettings = (state.settingsStore || state.sideDay?.settingsStore)?.data;
                 const parentTitleClass = titleSettings?.parentTaskNameBoldEnabled === false ? '' : ' tm-parent-task-title';
                 const eventProps = eventApi?.extendedProps || {};
-                const hasOccurrence = !!(eventProps.__tmTaskOccurrenceId || eventProps.__tmCompletionId);
+                const hasOccurrence = !!(eventProps.__tmTaskOccurrenceId || eventProps.__tmCompletionId
+                    || eventProps.__tmLinkedTaskRecurring || (eventProps.__tmScheduleId && isRecurringScheduleEventExt(eventProps)));
                 const done = hasOccurrence ? protoListEventDone(eventApi) : protoListTaskDone(task);
                 const children = isParent ? protoListTaskChildren(task, { includeCanceled: true }) : [];
                 const checkboxTaskId = eventProps.__tmTaskDateReadOnly === true
@@ -38114,6 +38113,10 @@
                             event.preventDefault();
                             event.stopPropagation();
                             const field = clearButton.getAttribute('data-tm-proto-hub-clear-date') === 'end' ? 'end' : 'start';
+                            if (field === 'end' && (ext.__tmTaskOccurrenceId || isCalendarEventRecurring(ext))) {
+                                toast(__tmT("task.recurringDueDateRequired"), 'info');
+                                return;
+                            }
                             timeHubEndpoint = field;
                             setLinkedHubDate('');
                             return;
@@ -43286,7 +43289,7 @@
             const id = completionTaskIds.get(item);
             if (id) {
                 const taskSnapshot = taskSnapshots.get(id) || getCalendarTaskSnapshotById(id);
-                // Recurring tasks complete only the clicked instance. Check-ins
+                // Recurring schedules use their own completion links. Check-ins
                 // keep their original plan day even after a timed drop moves.
                 if (!item.taskCheckinDate && isCalendarTaskRecurringSnapshot(taskSnapshot)) {
                     return occurrenceDone;
@@ -45719,64 +45722,131 @@
         return true;
     }
 
+    // Freeze the matching starts in the completion history. A later repair
+    // must not pick up schedules created for a subsequent, overlapping round.
+    async function collectTaskCompletionSchedules(taskId, history) {
+        const from = parseDateOnly(history.sourceStart || history.sourceDue);
+        const until = parseDateOnly(history.sourceDue || history.sourceStart);
+        if (!taskId || !from || !until || from > until) return [];
+        from.setHours(0, 0, 0, 0);
+        until.setHours(24, 0, 0, 0);
+        const list = await readTaskCompletionSchedules();
+        const matches = [];
+        for (const item of list) {
+            if (getScheduleLinkedTaskId(item) !== taskId || item.completionId || item.taskCheckinDate
+                || getScheduleCompletionTaskId(item) !== taskId || isScheduleCompletionIndependent(item)) continue;
+            const repeating = getScheduleRepeatType(item) !== 'none';
+            if (!repeating && getScheduleSingleCompletionDone(item)) continue;
+            const done = getScheduleCompletedOccurrenceSet(item);
+            const starts = [];
+            // Match each occurrence by its start date. Page long plans within the shared iterator's limit.
+            for (let cursor = from; cursor < until;) {
+                const stop = new Date(cursor);
+                stop.setFullYear(stop.getFullYear() + 1);
+                if (stop > until || !repeating) stop.setTime(+until);
+                for (const { startMs } of collectScheduleOccurrencesInRange(item, cursor, stop, { limit: 2400 })) {
+                    if (startMs >= +cursor && !done.has(String(startMs)) && !item.completionRefs?.[startMs]) starts.push(startMs);
+                }
+                cursor = stop;
+            }
+            if (starts.length) matches.push({ scheduleId: item.id, starts });
+        }
+        return matches;
+    }
+
+    async function readTaskCompletionSchedules() {
+        await state.scheduleWriteTail;
+        const list = await loadScheduleAll({ readOnly: true });
+        if (state.scheduleCache?.lastLoadError) throw new Error(__tmT("calendar.kernelScheduleServiceReadFailed"));
+        return list;
+    }
+
     async function reassignScheduleLinkedTask(scheduleId, nextTaskId, options = {}) {
         return withScheduleCompletionMutation(() => persistScheduleLinkedTaskCompletion(scheduleId, nextTaskId, options));
+    }
+
+    // Update mounted cards before the queued refetch, including side-only hosts.
+    function syncLinkedScheduleCompletionInPlace(changed) {
+        for (const cal of collectCalendarsForTaskSync()) {
+            for (const event of getCalendarEvents(cal)) {
+                const ext = event.extendedProps;
+                const item = changed.get(ext?.__tmScheduleId);
+                if (!item) continue;
+                const ref = item.completionRefs?.[ext.__tmOccurrenceStartMs] || item;
+                if (!ref.completionId && !ext.__tmCompletionId) continue;
+                const done = !!ref.completionId;
+                ext.__tmCompletionId = ref.completionId || '';
+                ext.__tmTaskId = getScheduleLinkedTaskId(item);
+                ext.__tmSourceTaskId = ref.sourceTaskId || ext.__tmTaskId;
+                ext.__tmVirtualTaskSchedule = isVirtualRecurringTaskScheduleItem(item);
+                ext.__tmTaskDateReadOnly = ext.__tmVirtualTaskSchedule;
+                ext.__tmTaskDone = done;
+                ext.__tmScheduleOccurrenceDone = done;
+                applyRenderedEventDoneStateById(event.id, done);
+            }
+        }
     }
 
     async function persistScheduleLinkedTaskCompletion(scheduleId, nextTaskId, options = {}) {
         const id = String(scheduleId || '').trim();
         const taskId = String(nextTaskId || '').trim();
-        if (!id || !taskId) return false;
         const opts = (options && typeof options === 'object') ? options : {};
-        await state.scheduleWriteTail;
-        const list = await loadScheduleAll();
-        const idx = list.findIndex((item) => String(item?.id || '').trim() === id);
-        if (idx < 0) return false;
-        const prevItem = (list[idx] && typeof list[idx] === 'object') ? list[idx] : {};
-        if (opts.sourceTaskId && (prevItem.sourceTaskId || getScheduleLinkedTaskId(prevItem)) !== opts.sourceTaskId) return false;
-        if (normalizeScheduleRepeatType(getScheduleRepeatType(prevItem)) !== 'none') {
-            const key = normalizeScheduleCompletedOccurrenceKey(opts.occurrenceStartMs);
-            if (!key) return false;
-            if (prevItem.completionRefs?.[key]?.completionId === opts.completionId && opts.completionId) return true;
-            if (prevItem.completionRefs?.[key]?.completionId) return false;
-            list[idx] = { ...prevItem, completionRefs: { ...prevItem.completionRefs, [key]: {
-                completionId: opts.completionId, occurrenceId: opts.occurrenceId, sourceTaskId: opts.sourceTaskId,
-            } } };
-        } else {
-            if (prevItem.taskId === taskId && prevItem.completionId === (opts.completionId || '') && prevItem.sourceTaskId === (opts.sourceTaskId || prevItem.sourceTaskId)) return true;
-            if (prevItem.completionId && prevItem.completionId !== opts.completionId) return false;
-            list[idx] = {
-                ...prevItem,
-                taskId,
-                task_id: taskId,
-                linkedTaskId: taskId,
-                linked_task_id: taskId,
-                sourceTaskId: opts.sourceTaskId || getScheduleLinkedTaskId(prevItem),
-                completionId: opts.completionId || '', occurrenceId: opts.occurrenceId || '',
-            };
-        }
-        await saveScheduleAll(list, {
-            reason: 'reassign-schedule-linked-task',
-            op: 'update',
-            scheduleId: id,
-            scheduleIds: [id],
-            rangeStart: list[idx]?.start,
-            rangeEnd: list[idx]?.end,
-        });
-        if (opts.refetch !== false) {
-            try {
-                scheduleCalendarRefresh({
-                    reason: 'reassign-schedule-linked-task',
-                    main: true,
-                    side: true,
-                    flushTaskPanel: true,
-                    rangeStart: list[idx]?.start,
-                    rangeEnd: list[idx]?.end,
-                    version: Number(state.calendarMutationVersion) || 0,
+        const targets = new Map((opts.linkedSchedules || []).map(item => [item.scheduleId, item.starts]));
+        // The clicked occurrence is explicit, even if the user moved it outside the plan.
+        if (id) targets.set(id, [...(targets.get(id) || []), opts.occurrenceStartMs]);
+        if (!targets.size || !taskId) return false;
+        const list = await readTaskCompletionSchedules();
+        const changed = new Map();
+        let applied = !id;
+        for (const item of list) {
+            const starts = targets.get(item.id);
+            if (!starts) continue;
+            const clicked = item.id === id;
+            const sourceTaskId = getScheduleLinkedTaskId(item);
+            if (opts.sourceTaskId && (item.sourceTaskId || sourceTaskId) !== opts.sourceTaskId) continue;
+            if (!clicked && (sourceTaskId !== opts.sourceTaskId || isScheduleCompletionIndependent(item))) continue;
+            if (getScheduleRepeatType(item) !== 'none') {
+                let refs;
+                for (const start of starts) {
+                    const key = normalizeScheduleCompletedOccurrenceKey(start);
+                    const existing = item.completionRefs?.[key]?.completionId;
+                    if (!key || (existing && existing !== opts.completionId)) continue;
+                    if (clicked && start === opts.occurrenceStartMs) applied = true;
+                    if (existing) continue;
+                    if (!refs) refs = { ...item.completionRefs };
+                    refs[key] = { completionId: opts.completionId, occurrenceId: opts.occurrenceId, sourceTaskId: opts.sourceTaskId };
+                }
+                if (refs) changed.set(item.id, { ...item, completionRefs: refs });
+            } else {
+                if (item.completionId && item.completionId !== opts.completionId) continue;
+                if (clicked) applied = true;
+                if (item.taskId === taskId && item.completionId === (opts.completionId || '') && item.sourceTaskId === (opts.sourceTaskId || item.sourceTaskId)) continue;
+                if (!clicked && !starts.includes(toMs(item.start))) continue;
+                changed.set(item.id, {
+                    ...item, taskId, task_id: taskId, linkedTaskId: taskId, linked_task_id: taskId,
+                    sourceTaskId: opts.sourceTaskId || sourceTaskId,
+                    completionId: opts.completionId || '', occurrenceId: opts.occurrenceId || '',
                 });
-            } catch (e) {}
+            }
         }
-        return true;
+        await saveScheduleCompletionChanges(list, changed, 'reassign-schedule-linked-task', opts.refetch);
+        return applied;
+    }
+
+    async function saveScheduleCompletionChanges(list, changed, reason, refetch = true) {
+        if (!changed.size) return;
+        const scheduleIds = [...changed.keys()];
+        await saveScheduleAll(list.map(item => changed.get(item.id) || item), {
+            reason, op: 'update', scheduleIds,
+            scheduleId: scheduleIds.length === 1 ? scheduleIds[0] : '',
+        });
+        try { syncLinkedScheduleCompletionInPlace(changed); } catch (e) {}
+        if (refetch !== false) {
+            scheduleCalendarRefresh({
+                reason, main: true, side: true, flushTaskPanel: true,
+                version: Number(state.calendarMutationVersion) || 0,
+            });
+        }
     }
 
     async function restoreTaskCompletion(taskId, receipt) {
@@ -45785,23 +45855,21 @@
 
     async function persistRestoredTaskCompletion(taskId, receipt) {
         if (!taskId || !receipt?.restoredCompletionId) return false;
-        await state.scheduleWriteTail;
-        const list = await loadScheduleAll();
-        let changed = false;
-        const next = list.map((item) => {
+        const list = await readTaskCompletionSchedules();
+        const changed = new Map();
+        for (const item of list) {
             if (item.sourceTaskId === taskId && item.completionId === receipt.restoredCompletionId) {
-                changed = true;
-                const target = item.sourceTaskId || taskId;
-                return { ...item, taskId: target, task_id: target, linkedTaskId: target, linked_task_id: target,
-                    completionId: '', occurrenceId: '' };
+                changed.set(item.id, { ...item, taskId, task_id: taskId, linkedTaskId: taskId, linked_task_id: taskId,
+                    completionId: '', occurrenceId: '' });
+            } else {
+                if (!item.completionRefs) continue;
+                const refs = Object.entries(item.completionRefs);
+                const kept = refs.filter(([, ref]) => ref.sourceTaskId !== taskId || ref.completionId !== receipt.restoredCompletionId);
+                if (kept.length === refs.length) continue;
+                changed.set(item.id, { ...item, completionRefs: Object.fromEntries(kept) });
             }
-            if (!item.completionRefs) return item;
-            const refs = Object.fromEntries(Object.entries(item.completionRefs).filter(([, ref]) => ref.sourceTaskId !== taskId || ref.completionId !== receipt.restoredCompletionId));
-            if (Object.keys(refs).length === Object.keys(item.completionRefs).length) return item;
-            changed = true;
-            return { ...item, completionRefs: refs };
-        });
-        if (changed) await saveScheduleAll(next, { reason: 'restore-task-completion' });
+        }
+        await saveScheduleCompletionChanges(list, changed, 'restore-task-completion');
         return true;
     }
 
@@ -46094,6 +46162,7 @@
         openScheduleEditorByTaskId,
         deleteScheduleById,
         setScheduleAllDayBottomById,
+        collectTaskCompletionSchedules,
         reassignScheduleLinkedTask,
         restoreTaskCompletion,
         setSettingsStore,

@@ -65,8 +65,8 @@ vm.runInContext([
     extract('handleCalendarEventCheckboxToggle'),
     between('    function isOtherBlockCalendarEvent(', '    function getCalendarCompactEventLeadingLayoutVars('),
     extract('isCalendarForegroundEvent'), extract('syncTaskDoneInPlace'), extract('withScheduleCompletionMutation'),
-    extract('reassignScheduleLinkedTask'), extract('persistScheduleLinkedTaskCompletion'),
-    extract('restoreTaskCompletion'), extract('persistRestoredTaskCompletion'),
+    extract('readTaskCompletionSchedules'), extract('reassignScheduleLinkedTask'), extract('persistScheduleLinkedTaskCompletion'),
+    extract('syncLinkedScheduleCompletionInPlace'), extract('saveScheduleCompletionChanges'), extract('restoreTaskCompletion'), extract('persistRestoredTaskCompletion'),
 ].join('\n'), context);
 context.__tmCalendar.reassignScheduleLinkedTask = (scheduleId, nextTaskId, options) => {
     return context.reassignScheduleLinkedTask(scheduleId, nextTaskId, options);
@@ -80,6 +80,7 @@ context.__tmCalendar.refreshTaskDateSources = (options) => {
 };
 const checked = () => events.map(event => context.resolveCalendarEventDoneState(event.extendedProps));
 
+// Legacy receipts without planned dates carry only the explicitly clicked schedule.
 context.window.tmSetDone = async (id, done, event, options) => {
     assert.equal(id, taskId);
     assert.equal(done, true);

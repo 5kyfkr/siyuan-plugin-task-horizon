@@ -6,11 +6,22 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
-## What's new in 3.9.2
+## What's new in 3.9.3
 
-**Recurring tasks and reminders**
+**Recurring tasks and calendar**
 
-- Fixed recurring tasks failing to advance or completed occurrences failing to undo when a task was missing from Task Horizon’s frontend task snapshot or the snapshot still contained an older occurrence. Completion and restore now use live task attributes and the direct block marker, and refresh occurrence IDs derived from stale snapshots before execution. Explicit stale occurrences from Dock Tomato are still rejected so the next occurrence cannot be completed or restored by mistake.
+- Completing a recurring task from checklist, Kanban, or another task view now completes the linked calendar schedules for that occurrence. Undo restores those schedules, and the main calendar, side calendar, and recurring schedule cards stay in sync.
+- Fixed linked schedule completion selecting the wrong occurrence or affecting a later or overlapping schedule.
+- Recurring tasks without a due date now receive their first planned date automatically. Clearing a recurring task's due date is blocked until recurrence is turned off.
+
+**Kanban and board sets**
+
+- Fixed boards that show a pinned group also including unpinned tasks in that group.
+- Fixed collapsed Kanban and combination board groups and columns failing to resume deferred cards after reopening. Collapse all and expand all now apply consistently to combination boards.
+
+**Polish**
+
+- Improved toast layout and wrapping for long messages on narrow screens.
 
 <details>
 <summary>Previous releases</summary>

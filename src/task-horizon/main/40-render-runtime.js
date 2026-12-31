@@ -3197,6 +3197,16 @@
         return mode;
     }
 
+    function __tmResumeKanbanColumnAfterCollapse(content) {
+        const columnKey = content.closest('.tm-kanban-col[data-col-key]')?.dataset.colKey;
+        // A disclosure change need not fire a scroll event. Request one batch
+        // for this column even if its previous scroll height was above the limit.
+        if (columnKey && __tmRequestKanbanProgressiveColumnLoad(columnKey)) return true;
+        const job = state.__tmProgressiveViewRender;
+        if (job) __tmScheduleKanbanProgressiveViewportCheck(job, 0);
+        return false;
+    }
+
     function __tmSetKanbanTaskCollapsedInDom(taskId, collapsed, modalEl, options = {}) {
         const tid = String(taskId || '').trim();
         const body = __tmGetKanbanBodyForDomSync(modalEl);
@@ -3212,6 +3222,7 @@
             found = true;
             const list = Array.from(section.children || []).find((child) => child?.hasAttribute?.('data-tm-kanban-subtasks-list'));
             if (list instanceof HTMLElement) {
+                if (list.hidden !== isCollapsed) __tmResumeKanbanColumnAfterCollapse(list);
                 if (animate) {
                     __tmSetKanbanDisclosureContent(list, !isCollapsed);
                 } else {
@@ -3269,7 +3280,10 @@
             if (!(group instanceof HTMLElement)) return;
             const items = Array.from(group.children || []).find((child) => child?.hasAttribute?.('data-tm-kanban-group-items'));
             if (items instanceof HTMLElement) {
-                if (!isCollapsed && items.hasAttribute('data-tm-kanban-deferred-group')) hydrateDeferred = true;
+                if (items.hidden !== isCollapsed) {
+                    const pending = __tmResumeKanbanColumnAfterCollapse(items);
+                    if (!pending && !isCollapsed && items.hasAttribute('data-tm-kanban-deferred-group')) hydrateDeferred = true;
+                }
                 if (animate) {
                     __tmSetKanbanDisclosureContent(items, !isCollapsed);
                 } else {
@@ -3560,7 +3574,7 @@
 
     async function __tmReassignCompletedScheduleToRecurringInstance(scheduleId, sourceTask, historyItem, options = {}) {
         const sid = String(scheduleId || '').trim();
-        if (!sid) return false;
+        if (!sid && !options.linkedSchedules?.length) return false;
         let task = (sourceTask && typeof sourceTask === 'object') ? sourceTask : null;
         try {
             const sourceTaskId = String(task?.id || '').trim();
@@ -3584,6 +3598,7 @@
                 completionId: history.id || history.completedAt,
                 occurrenceId: history.occurrenceId || '',
                 occurrenceStartMs: options.occurrenceStartMs,
+                linkedSchedules: options.linkedSchedules,
             });
             return result !== false;
         } catch (e) {

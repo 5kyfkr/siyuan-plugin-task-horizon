@@ -3338,8 +3338,8 @@ if (ev) {
                 return false;
             }
             const sourceTaskId = String(__tmResolveRecurringInstanceSourceTaskId(tid, task) || '').trim();
-            const completedAt = String(task?.recurringCompletedAt || '').trim();
-            if (!sourceTaskId || !completedAt) {
+            const completionId = String(task?.recurringCompletionId || task?.recurringCompletedAt || '').trim();
+            if (!sourceTaskId || !completionId) {
                 if (opts.suppressHint !== true) hint(__tmT("task.noRecurringCompletionRecordFoundToUndo"), 'warning');
                 if (ev?.target) {
                     try { ev.target.checked = true; } catch (e) {}
@@ -3347,7 +3347,7 @@ if (ev) {
                 return false;
             }
             try {
-                const result = await __tmDeleteTaskRepeatHistoryEntry(sourceTaskId, completedAt, {
+                const result = await __tmDeleteTaskRepeatHistoryEntry(sourceTaskId, completionId, {
                     source: String(opts.source || 'recurring-instance-uncomplete').trim() || 'recurring-instance-uncomplete',
                     recordUndo: opts.recordUndo !== false,
                     resetNativeDone: true,

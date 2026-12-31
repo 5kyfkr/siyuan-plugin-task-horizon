@@ -6160,6 +6160,7 @@
   "task.theTaskIsAlreadyCompletedWaitForTheRecurrence": "任务已完成，请等待循环推进完成",
   "task.fsrsAgain": "FSRS 重来",
   "task.rescheduledTo": "已重新安排到 {completionTime}",
+  "task.recurringDueDateRequired": "请关闭循环后清空截止日期",
   "task.theTaskDueDateCannotBeEmpty": "任务截止日不能为空",
   "task.taskReminderLinkage": "任务提醒联动",
   "task.theTaskWasRescheduledRefreshTheReminder": "任务已改期，请刷新提醒",

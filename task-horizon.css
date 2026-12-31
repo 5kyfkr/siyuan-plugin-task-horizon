@@ -23381,6 +23381,10 @@ th[data-col] {
     top: 20px;
     left: 50%;
     transform: translateX(-50%);
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 20px);
+    overflow-wrap: anywhere;
     padding: 10px 20px;
     border-radius: 8px;
     color: white;
@@ -23418,7 +23422,6 @@ th[data-col] {
         right: auto;
         top: calc(env(safe-area-inset-top, 0px) + 97px);
         transform: translateX(-50%);
-        max-width: calc(100vw - 20px);
         animation: slideDown 0.3s ease;
     }
 }

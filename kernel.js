@@ -2214,20 +2214,24 @@
             repeatRule: nextRule,
             repeatState: nextState,
         };
+        const taskDue = __tmNormalizeDateOnly(task?.completionTime || '');
         // Check-in schedules own their dates through anchorDate.
         if (nextRule.enabled && nextRule.trigger === 'checkin') {
             patch.completionTime = '';
             nextState.lastInstanceDue = '';
-        }
-        if (scheduleChanged && nextRule.trigger !== 'checkin' && __tmMonthRepeatCore?.isExplicit(nextRule)) {
-            const currentKey = __tmNormalizeDateOnly(task.completionTime || task.startDate || nextRule.anchorDate);
-            const firstKey = __tmMonthRepeatCore.nextDateKey(nextRule, currentKey, true);
+        } else if (__tmMonthRepeatCore?.isExplicit(nextRule) && (scheduleChanged || !taskDue)) {
+            const currentKey = nextState.lastInstanceDue || nextState.lastInstanceStart;
+            const firstKey = __tmMonthRepeatCore.nextDateKey(nextRule, currentKey || nextRule.anchorDate, true);
             if (!firstKey) throw new Error(__tmT("task.theMonthlyRecurrenceHasNoValidDatesCheckThe"));
             nextRule.anchorDate = firstKey;
             patch.completionTime = firstKey;
-            nextState.lastInstanceDue = patch.completionTime || '';
-        }
-        if (nextRule.type === 'fsrs') {
+        } else if (!taskDue && nextRule.type === 'weekly' && nextRule.weekdays.length) {
+            const previousDay = __tmShiftTaskRepeatDateKey(nextRule.anchorDate, -1);
+            const firstKey = __tmFindTaskRepeatNextWeeklyDate(previousDay || nextRule.anchorDate, nextRule);
+            const firstDateKey = __tmFormatDateKeyFromDate(firstKey);
+            if (!firstDateKey || (nextRule.until && firstDateKey > nextRule.until)) throw new Error(__tmT("task.theRepeatRuleHasNoValidNextDateCheck"));
+            patch.completionTime = firstDateKey;
+        } else if (nextRule.type === 'fsrs') {
             const dueKey = __tmNormalizeDateOnly(task?.completionTime || task?.startDate || new Date());
             const fsrsTask = {
                 ...task,
@@ -2241,6 +2245,10 @@
             if (!__tmNormalizeDateOnly(task?.completionTime || '')) patch.completionTime = dueKey;
         }
         if (nextRule.enabled && nextRule.type !== 'none') {
+            // An undated task starts at the first planned date, using local today
+            // as the default anchor when the rule has no date of its own.
+            if (!nextState.lastInstanceDue) patch.completionTime ??= nextRule.anchorDate;
+            if (patch.completionTime !== undefined) nextState.lastInstanceDue = patch.completionTime;
             patch.startDate = '';
             nextState.lastInstanceStart = '';
         }
@@ -2513,6 +2521,74 @@
         };
     }
 
+    function __tmShiftTaskRepeatDateKey(dateKey, days) {
+        const date = __tmBuildLocalNoonDateFromKey(dateKey);
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+        date.setDate(date.getDate() + Number(days || 0));
+        return __tmFormatDateKeyFromDate(date);
+    }
+
+    function __tmBuildLocalNoonDateFromKey(value) {
+        const key = __tmNormalizeDateOnly(value);
+        if (!key) return null;
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+        if (!m) return null;
+        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+        return Number.isNaN(dt.getTime()) ? null : dt;
+    }
+
+    function __tmFormatDateKeyFromDate(date) {
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    }
+
+    function __tmFindTaskRepeatNextWeeklyDate(baseDate, rule) {
+        const base = baseDate instanceof Date ? new Date(baseDate.getTime()) : __tmBuildLocalNoonDateFromKey(baseDate);
+        if (!(base instanceof Date) || Number.isNaN(base.getTime())) return null;
+        const anchor = __tmBuildLocalNoonDateFromKey(rule?.anchorDate) || base;
+        const baseWeek = __tmGetTaskRepeatMondayStart(base);
+        const anchorWeek = __tmGetTaskRepeatMondayStart(anchor);
+        if (!baseWeek || !anchorWeek) return null;
+        const weekdays = __tmNormalizeTaskRepeatWeekdays(rule?.weekdays, rule?.anchorDate || __tmFormatDateKeyFromDate(anchor));
+        const every = Math.max(1, Number(rule?.every) || 1);
+        if (!weekdays.length) {
+            const next = new Date(base.getTime());
+            next.setDate(next.getDate() + every * 7);
+            return next;
+        }
+        const offsets = weekdays.map((weekday) => (weekday + 6) % 7).sort((left, right) => left - right);
+        const diffWeeks = Math.round((__tmGetTaskRepeatLocalDayOrdinal(baseWeek) - __tmGetTaskRepeatLocalDayOrdinal(anchorWeek)) / 7);
+        let candidateWeek = diffWeeks < 0 ? new Date(anchorWeek.getTime()) : new Date(baseWeek.getTime());
+        if (diffWeeks >= 0) {
+            const remainder = diffWeeks % every;
+            if (remainder !== 0) candidateWeek.setDate(candidateWeek.getDate() + (every - remainder) * 7);
+        }
+        for (let guard = 0; guard < 2; guard += 1) {
+            for (const dayOffset of offsets) {
+                const candidate = new Date(candidateWeek.getTime());
+                candidate.setDate(candidate.getDate() + dayOffset);
+                if (candidate.getTime() > base.getTime() && candidate.getTime() >= anchor.getTime()) return candidate;
+            }
+            candidateWeek.setDate(candidateWeek.getDate() + every * 7);
+        }
+        return null;
+    }
+
+    function __tmGetTaskRepeatMondayStart(dateLike) {
+        const date = dateLike instanceof Date ? new Date(dateLike.getTime()) : __tmBuildLocalNoonDateFromKey(dateLike);
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return null;
+        date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+        date.setHours(12, 0, 0, 0);
+        return date;
+    }
+
+    function __tmGetTaskRepeatLocalDayOrdinal(dateLike) {
+        const date = dateLike instanceof Date ? dateLike : __tmBuildLocalNoonDateFromKey(dateLike);
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return Number.NaN;
+        return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+    }
+
     function __tmBuildFsrsInitialState(taskLike, stateInput = null) {
         const task = (taskLike && typeof taskLike === 'object') ? taskLike : {};
         const state = __tmNormalizeTaskRepeatState(stateInput || task?.repeatState);
@@ -2544,15 +2620,6 @@
         const key = __tmNormalizeDateOnly(value);
         const date = key ? __tmBuildLocalNoonDateFromKey(key) : null;
         return date || __tmFsrsDate(fallback);
-    }
-
-    function __tmBuildLocalNoonDateFromKey(value) {
-        const key = __tmNormalizeDateOnly(value);
-        if (!key) return null;
-        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
-        if (!m) return null;
-        const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
-        return Number.isNaN(dt.getTime()) ? null : dt;
     }
 
     function __tmFsrsDate(value, fallback = null) {
@@ -3068,19 +3135,6 @@
         return __tmNormalizeDateOnly(task?.completionTime) || __tmNormalizeDateOnly(task?.startDate);
     }
 
-    function __tmShiftTaskRepeatDateKey(dateKey, days) {
-        const date = __tmBuildLocalNoonDateFromKey(dateKey);
-        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
-        date.setDate(date.getDate() + Number(days || 0));
-        return __tmFormatDateKeyFromDate(date);
-    }
-
-    function __tmFormatDateKeyFromDate(date) {
-        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-    }
-
     function __tmGetTaskCompletionDateKey(value) {
         const raw = String(value || '').trim();
         if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
@@ -3290,52 +3344,6 @@
         if (!nextKey || nextKey <= key) return '';
         if (rule.until && nextKey > rule.until) return '';
         return nextKey;
-    }
-
-    function __tmFindTaskRepeatNextWeeklyDate(baseDate, rule) {
-        const base = baseDate instanceof Date ? new Date(baseDate.getTime()) : __tmBuildLocalNoonDateFromKey(baseDate);
-        if (!(base instanceof Date) || Number.isNaN(base.getTime())) return null;
-        const anchor = __tmBuildLocalNoonDateFromKey(rule?.anchorDate) || base;
-        const baseWeek = __tmGetTaskRepeatMondayStart(base);
-        const anchorWeek = __tmGetTaskRepeatMondayStart(anchor);
-        if (!baseWeek || !anchorWeek) return null;
-        const weekdays = __tmNormalizeTaskRepeatWeekdays(rule?.weekdays, rule?.anchorDate || __tmFormatDateKeyFromDate(anchor));
-        const every = Math.max(1, Number(rule?.every) || 1);
-        if (!weekdays.length) {
-            const next = new Date(base.getTime());
-            next.setDate(next.getDate() + every * 7);
-            return next;
-        }
-        const offsets = weekdays.map((weekday) => (weekday + 6) % 7).sort((left, right) => left - right);
-        const diffWeeks = Math.round((__tmGetTaskRepeatLocalDayOrdinal(baseWeek) - __tmGetTaskRepeatLocalDayOrdinal(anchorWeek)) / 7);
-        let candidateWeek = diffWeeks < 0 ? new Date(anchorWeek.getTime()) : new Date(baseWeek.getTime());
-        if (diffWeeks >= 0) {
-            const remainder = diffWeeks % every;
-            if (remainder !== 0) candidateWeek.setDate(candidateWeek.getDate() + (every - remainder) * 7);
-        }
-        for (let guard = 0; guard < 2; guard += 1) {
-            for (const dayOffset of offsets) {
-                const candidate = new Date(candidateWeek.getTime());
-                candidate.setDate(candidate.getDate() + dayOffset);
-                if (candidate.getTime() > base.getTime() && candidate.getTime() >= anchor.getTime()) return candidate;
-            }
-            candidateWeek.setDate(candidateWeek.getDate() + every * 7);
-        }
-        return null;
-    }
-
-    function __tmGetTaskRepeatMondayStart(dateLike) {
-        const date = dateLike instanceof Date ? new Date(dateLike.getTime()) : __tmBuildLocalNoonDateFromKey(dateLike);
-        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return null;
-        date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
-        date.setHours(12, 0, 0, 0);
-        return date;
-    }
-
-    function __tmGetTaskRepeatLocalDayOrdinal(dateLike) {
-        const date = dateLike instanceof Date ? dateLike : __tmBuildLocalNoonDateFromKey(dateLike);
-        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return Number.NaN;
-        return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
     }
 
     function __tmFindTaskRepeatNextLunarMonthlyDate(baseDate, rule) {
@@ -3787,7 +3795,7 @@
     const __tmResolveTaskCompletedAtRaw = task => task.taskCompleteAt || task.task_complete_at || '';
     const __tmResolveTaskMarker = task => TaskStatus.fromMarkdown(task.markdown);
     const __tmBuildFsrsReviewPatch = () => { throw new Error('FSRS 评分请使用任务详情中的复习入口'); };
-    return Object.freeze({ rulePatch: __tmBuildTaskRepeatRuleMetaPatch, signature: __tmGetTaskRepeatScheduleSignature, summary: __tmGetTaskRepeatSummary, completionPlan: __tmBuildTaskCompletionPlan, occurrenceId: __tmGetTaskOccurrenceId, normalizeState: __tmNormalizeTaskRepeatState, now: __tmNowInChinaTimezoneIso, hasReminderIntent: __tmSemanticHasReminderIntent });
+    return Object.freeze({ rulePatch: __tmBuildTaskRepeatRuleMetaPatch, signature: __tmGetTaskRepeatScheduleSignature, summary: __tmGetTaskRepeatSummary, completionPlan: __tmBuildTaskCompletionPlan, occurrenceId: __tmGetTaskOccurrenceId, normalizeRule: __tmNormalizeTaskRepeatRule, normalizeState: __tmNormalizeTaskRepeatState, now: __tmNowInChinaTimezoneIso, hasReminderIntent: __tmSemanticHasReminderIntent });
     })();
     /* generated task recurrence: end */
 
@@ -4460,7 +4468,6 @@
             }
             Object.assign(patch, built);
             const checkin = patch.repeatRule.trigger === 'checkin';
-            if (patch.repeatRule.enabled && !checkin && !text(patch.completionTime || before.completionTime)) patch.completionTime = patch.repeatRule.anchorDate;
             const firstDate = checkin ? patch.repeatRule.anchorDate : text(patch.completionTime || before.completionTime).slice(0, 10);
             if (patch.repeatRule.until && patch.repeatRule.until < firstDate) throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("kernel.theRepeatEndDateCannotBeEarlierThanThe"));
         }
@@ -6742,6 +6749,14 @@
         };
     }
 
+    function guardTaskDueDate(value, repeatRule) {
+        if (text(value)) return;
+        const rule = TaskRecurrence.normalizeRule(repeatRule);
+        if (rule.enabled && rule.trigger !== 'checkin') {
+            throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("task.recurringDueDateRequired"));
+        }
+    }
+
     function taskSupportsDateRollup(task) {
         const rule = task?.repeatRule;
         return !(rule && rule.enabled !== false && text(rule.type) && rule.type !== 'none');
@@ -6760,6 +6775,10 @@
         if (task.dateMode === 'rollup' && requestedMode !== 'manual'
             && fields.slice(1).some(field => [field.attr, ...field.aliases].some(key => own(attrs, key)))) {
             throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("kernel.datesAreRolledUpFromSubtasksSwitchToManual"));
+        }
+        const completionKey = [fields[2].attr, ...fields[2].aliases].find(key => own(attrs, key));
+        if (completionKey) {
+            guardTaskDueDate(attrs[completionKey], own(attrs, REPEAT_ATTRS[0]) ? attrs[REPEAT_ATTRS[0]] : task.repeatRule);
         }
     }
 
@@ -7124,6 +7143,9 @@
                 } else if (own(patch, 'startDate') || own(patch, 'completionTime')) {
                     throw new DomainError(ERROR.INVALID_ARGUMENT, __tmT("kernel.datesAreRolledUpFromSubtasksSwitchToManual2"));
                 }
+            }
+            if (own(patch, 'completionTime')) {
+                guardTaskDueDate(patch.completionTime, own(patch, 'repeatRule') ? patch.repeatRule : before.repeatRule);
             }
             let taskMarker = null;
             if (own(patch, 'customStatus') && patch.customStatus) {

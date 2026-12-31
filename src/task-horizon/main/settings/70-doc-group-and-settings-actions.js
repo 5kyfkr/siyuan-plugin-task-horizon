@@ -3939,7 +3939,8 @@
     }
 
     window.tmCollapseAllTasks = async function() {
-        if (state.viewMode === 'kanban' || state.viewMode === 'whiteboard') {
+        const isBoard = state.viewMode === 'kanban' || state.viewMode === 'comboBoard';
+        if (isBoard || state.viewMode === 'whiteboard') {
             const filtered = Array.isArray(state.filteredTasks) ? state.filteredTasks : [];
             const collapsed = __tmKanbanGetCollapsedSet();
             filtered.forEach(t => {
@@ -3952,7 +3953,7 @@
             });
             __tmCollapseAllVisibleGroupsIfEnabled();
             __tmKanbanPersistCollapsed();
-            if (state.viewMode === 'kanban') __tmSyncKanbanCollapseStateInDom(state.modal);
+            if (isBoard) __tmSyncKanbanCollapseStateInDom(state.modal);
             else __tmRerenderWhiteboardInPlace(state.modal);
             return;
         }
@@ -3984,11 +3985,12 @@
     };
 
     window.tmExpandAllTasks = async function() {
-        if (state.viewMode === 'kanban' || state.viewMode === 'whiteboard') {
+        const isBoard = state.viewMode === 'kanban' || state.viewMode === 'comboBoard';
+        if (isBoard || state.viewMode === 'whiteboard') {
             __tmKanbanGetCollapsedSet().clear();
             __tmExpandAllVisibleGroupsIfEnabled();
             __tmKanbanPersistCollapsed();
-            if (state.viewMode === 'kanban') __tmSyncKanbanCollapseStateInDom(state.modal);
+            if (isBoard) __tmSyncKanbanCollapseStateInDom(state.modal);
             else __tmRerenderWhiteboardInPlace(state.modal);
             return;
         }
