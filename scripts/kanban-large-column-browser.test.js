@@ -411,10 +411,16 @@ runtime = runtime.slice(0, startup) + `
             await page.locator('.tm-kanban-card[data-id="task-80"]').waitFor({ state: 'visible' });
             await page.waitForFunction(() => !largeBoardTest.state.__tmProgressiveViewRender);
             await headings.first().click();
+            // Expansion schedules a deferred scroll restore after replacing the
+            // board. Let that frame finish before simulating a user scroll.
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
             for (let i = 0; i < 10; i++) {
                 const count = await page.locator('.tm-kanban-card:visible').count();
                 if (count === 85) break;
-                await page.locator('.tm-kanban-col-body').first().evaluate(el => { el.scrollTop = el.scrollHeight; });
+                await page.locator('.tm-kanban-col-body').first().evaluate(el => {
+                    el.scrollTop = el.scrollHeight;
+                    el.dispatchEvent(new Event('scroll'));
+                });
                 await page.waitForFunction(n => document.querySelectorAll('.tm-kanban-card').length > n, count, { timeout: 1500 });
             }
             const ids = await page.locator('.tm-kanban-card:visible').evaluateAll(nodes => nodes.map(n => n.dataset.id));
