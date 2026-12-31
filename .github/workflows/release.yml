@@ -36,24 +36,17 @@ jobs:
         run: pwsh -ExecutionPolicy Bypass -File ./build.ps1
       - name: Verify packaged artifact and languages
         run: pwsh -ExecutionPolicy Bypass -File ./scripts/verify-package.ps1
-      - name: Read release notes from annotated tag
+      - name: Build bilingual release notes
         if: github.event_name == 'push'
         id: notes
         run: |
-          # A shallow checkout can point the local tag at its commit, losing the annotation.
-          git fetch --depth=1 --no-tags origin "+$GITHUB_REF:$GITHUB_REF"
-          test "$(git rev-parse "$GITHUB_REF^{}")" = "$(git rev-parse HEAD)"
-          if [ "$(git cat-file -t "$GITHUB_REF")" = tag ]; then
-            git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$RUNNER_TEMP/notes.md"
-            echo "path=$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
-            if grep -Fq "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/" "$RUNNER_TEMP/notes.md"; then
-              echo 'has_compare=true' >> "$GITHUB_OUTPUT"
-            fi
-          fi
+          node scripts/build-release-notes.js "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md"
+          echo "path=$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           files: package.zip
           body_path: ${{ steps.notes.outputs.path }}
-          generate_release_notes: ${{ github.event_name == 'push' && steps.notes.outputs.has_compare != 'true' }}
+          generate_release_notes: ${{ github.event_name == 'push' }}
           fail_on_unmatched_files: true
