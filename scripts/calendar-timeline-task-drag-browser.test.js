@@ -92,6 +92,10 @@ async function beginDrag(page, source) {
         const column = await grid.boundingBox();
         await beginDrag(page, row.locator('.tm-task-content-cell'));
         await page.mouse.move(column.x + column.width / 2, scroller.y + scroller.height / 2, { steps: 18 });
+        // The pointer hover sync and the side-panel repaint each run on a
+        // separate animation frame. Wait for both so slower CI runners do not
+        // sample an intermediate preview while the final drop uses the last pointer position.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const preview = grid.locator('[data-tm-proto-event="__tm-cal-drag-preview-main__"]');
         await preview.waitFor();
         const startMinute = Number(await preview.getAttribute('data-tm-proto-minute'));
