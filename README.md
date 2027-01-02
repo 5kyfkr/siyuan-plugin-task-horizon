@@ -6,6 +6,21 @@ Task Horizon is a task workspace for [SiYuan](https://github.com/siyuan-note/siy
 
 The same plugin includes English and Simplified Chinese. Existing installations keep their settings, task data, and activation state.
 
+## What's new in 3.9.4
+
+**Document tabs**
+
+- Create a document with tasks in the current document group or add the first task to an existing document. The tasks and document tab now appear automatically, without refreshing or switching tabs.
+- Deleting a document removes its tab immediately. If you delete only the last task, your settings for empty documents determine whether the tab stays visible.
+- Document tabs now reflect changes to names, aliases, and icons as you make them. The **Document** column in table view and open task details also show the updated name or alias.
+
+**Notifications**
+
+- Toasts now sit closer to the right edge of Task Horizon and follow the panel as you move or resize it in the Dock, split view, or a floating window.
+
+<details>
+<summary>Previous releases</summary>
+
 ## What's new in 3.9.3
 
 **Recurring tasks and calendar**
@@ -22,9 +37,6 @@ The same plugin includes English and Simplified Chinese. Existing installations 
 **Polish**
 
 - Improved toast layout and wrapping for long messages on narrow screens.
-
-<details>
-<summary>Previous releases</summary>
 
 ## What's new in 3.9.1
 

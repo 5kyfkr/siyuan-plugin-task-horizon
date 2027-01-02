@@ -377,7 +377,11 @@
                         const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
                         try {
                             const res = await this.call('/api/query/sql', {
-                                stmt: `SELECT id, content, hpath, box, path FROM blocks WHERE type = 'd' AND id IN (${idList}) LIMIT ${chunk.length}`,
+                                stmt: `
+                                    SELECT d.id, d.content, d.hpath, d.box, d.path, d.ial, d.alias
+                                    FROM blocks d
+                                    WHERE d.type = 'd' AND d.id IN (${idList})
+                                    LIMIT ${chunk.length}`,
                             });
                             if (res.code === 0 && Array.isArray(res.data)) {
                                 res.data.forEach((row) => {
@@ -386,6 +390,10 @@
                                     chunkMap.set(id, {
                                         id,
                                         name: String(row?.content || '').trim() || __tmT("kernel.untitledDocument"),
+                                        alias: String(row?.alias ?? '').trim(),
+                                        icon: typeof __tmReadIalAttrValue === 'function'
+                                            ? String(__tmReadIalAttrValue(row?.ial, 'icon') || '').trim()
+                                            : '',
                                         path: String(row?.hpath || '').trim(),
                                         notebook: String(row?.box || '').trim(),
                                         storagePath: String(row?.path || ''),
@@ -397,7 +405,7 @@
                             if (chunkMap.has(id)) continue;
                             const hpath = await this.getHPathByID(id);
                             const name = String(hpath || '').split('/').filter(Boolean).pop() || id;
-                            chunkMap.set(id, { id, name, path: hpath, notebook: '' });
+                            chunkMap.set(id, { id, name, alias: '', icon: '', path: hpath, notebook: '' });
                         }
                         return chunkMap;
                     });
@@ -1081,14 +1089,8 @@
                         d.updated,
                         d.sort,
                         d.ial as ial,
-                        COALESCE(attr.alias, '') as alias
+                        d.alias as alias
                     FROM blocks d
-                    LEFT JOIN (
-                        SELECT block_id, MAX(value) as alias
-                        FROM attributes
-                        WHERE name = 'alias'
-                        GROUP BY block_id
-                    ) attr ON attr.block_id = d.id
                     WHERE d.type = 'd'
                     ORDER BY d.content
                     LIMIT ${totalLimit}
@@ -25775,13 +25777,19 @@ if (!state.homepageOpen) return;
     function __tmGetDocAliasValue(docOrId) {
         const entry = (docOrId && typeof docOrId === 'object') ? docOrId : null;
         const fallbackEntry = entry ? __tmFindDocMetaById(entry?.id) : __tmFindDocMetaById(docOrId);
-        return __tmNormalizeDocAliasValue(entry?.alias || fallbackEntry?.alias);
+        const value = entry && Object.prototype.hasOwnProperty.call(entry, 'alias')
+            ? entry.alias
+            : fallbackEntry?.alias;
+        return __tmNormalizeDocAliasValue(value);
     }
 
     function __tmGetDocRawName(docOrId, fallback = __tmT("kernel.untitledDocument")) {
         const entry = (docOrId && typeof docOrId === 'object') ? docOrId : null;
         const fallbackEntry = entry ? __tmFindDocMetaById(entry?.id) : __tmFindDocMetaById(docOrId);
-        const name = String(entry?.name || fallbackEntry?.name || '').trim();
+        const value = entry && Object.prototype.hasOwnProperty.call(entry, 'name')
+            ? entry.name
+            : fallbackEntry?.name;
+        const name = String(value || '').trim();
         return name || String(fallback || '').trim() || __tmT("kernel.untitledDocument");
     }
 
@@ -25793,30 +25801,54 @@ if (!state.homepageOpen) return;
     }
 
     function __tmRefreshTaskDocDisplayNames(options = {}) {
-        const targetDocId = String(options?.docId || '').trim();
+        const requested = Array.isArray(options?.docIds)
+            ? options.docIds
+            : (options?.docId ? [options.docId] : []);
+        const targetDocIds = new Set(requested.map((id) => String(id || '').trim()).filter(Boolean));
+        const metaByDocId = options?.metaByDocId instanceof Map ? options.metaByDocId : new Map();
         const visited = new Set();
+        const taskDocId = (task) => {
+            const direct = String(task?.root_id || task?.docId || task?.rootId || '').trim();
+            if (direct) return direct;
+            if (task?.isOtherBlock && String(task?.otherBlockType || '').trim() === 'd') {
+                return String(task?.id || '').trim();
+            }
+            return '';
+        };
         const visitTask = (task) => {
             if (!task || typeof task !== 'object' || visited.has(task)) return;
             visited.add(task);
-            const taskDocId = String(task.docId || task.root_id || '').trim();
-            if (!targetDocId || taskDocId === targetDocId) {
-                try {
-                    const fallbackName = String(task.rawDocName || task.raw_doc_name || task.doc_name || task.docName || __tmT("kernel.untitledDocument")).trim() || __tmT("kernel.untitledDocument");
-                    normalizeTaskFields(task, fallbackName);
-                } catch (e) {}
+            const docId = taskDocId(task);
+            if (docId && (!targetDocIds.size || targetDocIds.has(docId))) {
+                const meta = metaByDocId.get(docId) || __tmFindDocMetaById(docId) || {};
+                const hasName = Object.prototype.hasOwnProperty.call(meta, 'name');
+                const hasAlias = Object.prototype.hasOwnProperty.call(meta, 'alias');
+                const rawName = String(hasName ? meta.name : (task.rawDocName || task.raw_doc_name || task.doc_name || task.docName || __tmT("kernel.untitledDocument"))).trim()
+                    || __tmT("kernel.untitledDocument");
+                const alias = String(hasAlias ? meta.alias : (meta.alias || '')).trim();
+                const displayName = __tmGetDocDisplayName({ id: docId, name: rawName, alias }, rawName) || rawName;
+                task.rawDocName = rawName;
+                task.raw_doc_name = rawName;
+                task.doc_name = rawName;
+                task.docName = displayName;
             }
             if (Array.isArray(task.children)) task.children.forEach(visitTask);
             if (Array.isArray(task.subtasks)) task.subtasks.forEach(visitTask);
         };
-        if (state.flatTasks && typeof state.flatTasks === 'object') {
-            Object.values(state.flatTasks).forEach(visitTask);
-        }
+        const lists = [
+            state.flatTasks && typeof state.flatTasks === 'object' ? Object.values(state.flatTasks) : [],
+            state.pendingInsertedTasks && typeof state.pendingInsertedTasks === 'object' ? Object.values(state.pendingInsertedTasks) : [],
+            Array.isArray(state.filteredTasks) ? state.filteredTasks : [],
+            Array.isArray(state.otherBlocks) ? state.otherBlocks : [],
+        ];
         if (Array.isArray(state.taskTree)) {
             state.taskTree.forEach((doc) => {
-                if (Array.isArray(doc?.tasks)) doc.tasks.forEach(visitTask);
-                if (Array.isArray(doc?.children)) doc.children.forEach(visitTask);
+                if (Array.isArray(doc?.tasks)) lists.push(doc.tasks);
+                if (Array.isArray(doc?.children)) lists.push(doc.children);
             });
         }
+        lists.flat().forEach(visitTask);
+        return visited;
     }
 
     function __tmDecodeHtmlEntities(value) {
@@ -25844,7 +25876,10 @@ if (!state.homepageOpen) return;
     function __tmGetDocIconValue(docOrId) {
         const entry = (docOrId && typeof docOrId === 'object') ? docOrId : null;
         const fallbackEntry = entry ? __tmFindDocMetaById(entry?.id) : __tmFindDocMetaById(docOrId);
-        return __tmNormalizeDocIconValue(entry?.icon || fallbackEntry?.icon);
+        const value = entry && Object.prototype.hasOwnProperty.call(entry, 'icon')
+            ? entry.icon
+            : fallbackEntry?.icon;
+        return __tmNormalizeDocIconValue(value);
     }
 
     function __tmDocIconCodeToEmoji(iconValue) {
@@ -25923,13 +25958,16 @@ if (!state.homepageOpen) return;
         const id = String(docId || '').trim();
         if (!id) return;
         const normalizedAlias = __tmNormalizeDocAliasValue(alias);
+        let changed = false;
         [state.allDocuments, state.taskTree].forEach((list) => {
             if (!Array.isArray(list)) return;
             list.forEach((doc) => {
                 if (String(doc?.id || '').trim() !== id) return;
+                if (String(doc.alias || '').trim() !== normalizedAlias) changed = true;
                 doc.alias = normalizedAlias;
             });
         });
+        if (changed) state.__tmDocumentMetaRevision = (Number(state.__tmDocumentMetaRevision) || 0) + 1;
     }
 
     async function __tmSaveNativeDocAlias(docId, alias) {

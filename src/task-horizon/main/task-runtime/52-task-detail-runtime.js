@@ -3735,7 +3735,7 @@
         let docLocationHtml = '';
         if (docName) {
             docLocationHtml = isOtherBlock
-                ? `<span class="tm-checklist-meta-chip" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.sourceDocument")}">${__tmRenderLucideIcon('file-text')} ${esc(docName)}</span>`
+                ? `<span class="tm-checklist-meta-chip" data-tm-detail="location-doc" title="${globalThis.__taskHorizonHostBridge.i18n.html("task.sourceDocument")}">${__tmRenderLucideIcon('file-text')} ${esc(docName)}</span>`
                 : `<button type="button" class="tm-checklist-meta-chip tm-task-detail-location-chip" data-tm-detail="location-doc"${detailTip(__tmT("task.clickToSwitchDocument"), { ariaLabel: false })}>${__tmRenderLucideIcon('file-text')} ${esc(docName)}</button>`;
         }
         let headingLocationHtml = '';

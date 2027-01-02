@@ -18,6 +18,66 @@ async function checkTextSpacing(page) {
     }
 }
 
+async function checkPanelPlacement(page) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => {
+        document.body.innerHTML = `
+            <div class="tm-modal tm-modal--tab tm-modal--dock" data-task-horizon-shell="1"
+                 data-task-horizon-dock-snapshot="1" style="width:300px;height:600px"><div class="tm-box"></div></div>
+            <div id="host" style="position:fixed;top:52px;right:44px;width:360px;height:680px">
+                <div class="tm-modal tm-modal--tab tm-modal--dock" data-task-horizon-shell="1"><div class="tm-box"></div></div>
+            </div>`;
+        window.__tmRuntimeState = { getModal: () => document.querySelector('#host > .tm-modal') };
+        window.__tmBasecoat.toast({ title: '✅ 已隐藏已完成子任务', duration: 60000 });
+        window.__tmBasecoat.toast({
+            title: '本轮已完成，关联的三条日程也已同步完成', actionLabel: '撤销',
+            onAction: () => { window.panelUndo = true; }, duration: 60000,
+        });
+    });
+    async function checkBounds(label) {
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+        const results = await page.evaluate(() => {
+            const panel = document.querySelector('#host .tm-box').getBoundingClientRect();
+            return Array.from(document.querySelectorAll('.bc-toast'), toast => {
+                const rect = toast.getBoundingClientRect();
+                return { left: rect.left - panel.left, right: panel.right - rect.right, top: rect.top - panel.top };
+            });
+        });
+        assert.equal(results.length, 2, label);
+        for (const gaps of results) {
+            assert.ok(Math.abs(gaps.right - 10) < 0.5, label + ' right inset ' + gaps.right);
+            assert.ok(gaps.left >= 10 && gaps.top >= 0, label + ' must stay inside the panel');
+        }
+    }
+    await checkBounds('right dock');
+    await page.evaluate(() => { document.querySelector('#host').style.right = '92px'; });
+    await checkBounds('dock moved without resizing');
+    await page.evaluate(() => {
+        Object.assign(document.querySelector('#host').style, { right: 'auto', left: '48px', width: '206px', top: '164px' });
+    });
+    await checkBounds('resized left dock');
+    await page.evaluate(() => {
+        const host = document.querySelector('#host');
+        Object.assign(host.style, { left: '320px', width: '480px', top: '48px' });
+        host.innerHTML = '<div class="tm-modal tm-modal--tab tm-modal--split-pane" data-task-horizon-shell="1"><div class="tm-box"></div></div>';
+    });
+    await checkBounds('replaced split pane');
+    await page.evaluate(() => {
+        document.querySelector('#host').innerHTML = '<div class="tm-modal tm-modal--overlay" data-task-horizon-shell="1"><div class="tm-box" style="height:600px"></div></div>';
+    });
+    await checkBounds('floating manager');
+    await page.getByRole('button', { name: '撤销' }).click();
+    assert.equal(await page.evaluate(() => window.panelUndo), true, 'undo survives a manager re-render');
+    await page.locator('.bc-toast').click();
+    assert.equal(await page.locator('.bc-toast').count(), 0);
+    await page.evaluate(() => {
+        document.querySelector('#host').remove();
+        window.__tmBasecoat.toast({ title: '已保存', duration: 60000 });
+    });
+    await page.waitForFunction(() => document.querySelector('.bc-toast').getBoundingClientRect().right === innerWidth - 10,
+        null, { timeout: 2000 });
+}
+
 (async () => {
     const browser = await chromium.launch({ headless: true });
     try {
@@ -51,6 +111,7 @@ async function checkTextSpacing(page) {
             };
         });
         assert.equal(desktop.count, 3);
+        assert.equal(desktop.viewport.right, 1280 - 10, 'use the same right inset on desktop and mobile');
         assert.ok(desktop.short.width < 100, 'short toast should shrink to content, got ' + desktop.short.width);
         assert.ok(desktop.action.width > desktop.short.width, 'action toast should include its action button');
         assert.equal(desktop.action.height, desktop.short.height, 'undo should not increase single-line toast height');
@@ -70,6 +131,11 @@ async function checkTextSpacing(page) {
             assert.ok(Math.abs(item.right - desktop.viewport.right) < 0.5, 'toasts should align to the viewport right edge');
         }
 
+        await page.setViewportSize({ width: 376, height: 800 });
+        const phone = await page.locator('.bc-toast').evaluateAll(toasts =>
+            toasts.map(toast => window.innerWidth - toast.getBoundingClientRect().right));
+        assert.deepEqual(phone, [10, 10, 10], 'keep all phone toasts 10px from the right edge');
+
         await page.setViewportSize({ width: 280, height: 800 });
         const narrow = await page.evaluate(() => {
             const toast = window.__tmBasecoat.toast({ title: 'b'.repeat(180), duration: 60000 });
@@ -80,6 +146,8 @@ async function checkTextSpacing(page) {
             };
         });
         assert.ok(narrow.toast.width <= narrow.viewport.width, 'narrow toast must fit the viewport');
+        assert.equal(narrow.toast.right, 280 - 10);
+        assert.ok(narrow.toast.left >= 10, 'leave space at the opposite edge');
         assert.ok(narrow.toast.height > desktop.short.height, 'narrow long toast should wrap');
         await checkTextSpacing(page);
         const undo = page.getByRole('button', { name: '撤销' });
@@ -98,6 +166,7 @@ async function checkTextSpacing(page) {
         });
         assert.ok(fallback.width < 140, 'fallback hint should shrink to content, got ' + fallback.width);
 
+        await checkPanelPlacement(page);
         console.log('Toast content-width browser checks passed');
     } finally {
         await browser.close();

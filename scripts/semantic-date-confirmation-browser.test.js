@@ -6,6 +6,8 @@ const path = require('node:path');
 const http = require('node:http');
 const { chromium } = require('./i18n-browser-fixture');
 
+// Keep same-year labels compact for the October 2026 fixtures. The long case still uses next year.
+const fixtureTime = new Date(2026, 9, 24, 10);
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const api = read('src/task-horizon/main/20-api-and-runtime-services.js');
@@ -138,6 +140,7 @@ const server = http.createServer((request, response) => {
         const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
+        await page.clock.setFixedTime(fixtureTime);
         await page.goto('http://127.0.0.1:' + server.address().port);
         assert.deepEqual(errors, []);
         const modal = page.locator('.tm-semantic-date-confirm-modal');
@@ -278,6 +281,7 @@ const server = http.createServer((request, response) => {
             const touchPage = await browser.newPage({ viewport, hasTouch: true, isMobile: true });
             touchPage.on('pageerror', error => errors.push(error.message));
             try {
+                await touchPage.clock.setFixedTime(fixtureTime);
                 await touchPage.goto('http://127.0.0.1:' + server.address().port);
                 const metrics = await touchPage.locator('.tm-semantic-date-confirm-modal').evaluate(element => ({
                     frame: (() => {

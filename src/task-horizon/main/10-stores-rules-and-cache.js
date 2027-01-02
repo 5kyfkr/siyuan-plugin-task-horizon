@@ -15572,6 +15572,10 @@
     const __tmPendingCreatedTaskSnapshotRefreshes = new Map();
     const __tmTxTaskRefreshDocIds = new Set();
     const __tmTxTaskRefreshBlockIds = new Set();
+    const __tmDeletedTaskDocIds = new Set();
+    const __tmPendingDeletedTaskDocIds = new Set();
+    let __tmDeletedTaskDocRefreshTimer = null;
+    let __tmDeletedTaskDocRefreshInFlight = false;
     let __tmLocalTimeTxSuppressUntil = 0;
     const __tmLocalTimeTxSuppressTaskIds = new Set();
     const __tmLocalTimeTxSuppressDocIds = new Set();
@@ -17650,6 +17654,9 @@
 
     function __tmMarkRuntimeCleanupRequested() {
         __tmRuntimeCleanupRequested = true;
+        try { if (__tmDeletedTaskDocRefreshTimer) clearTimeout(__tmDeletedTaskDocRefreshTimer); } catch (e) {}
+        __tmDeletedTaskDocRefreshTimer = null;
+        __tmPendingDeletedTaskDocIds.clear();
         state.__tmSnapshotWarmController?.abort();
         __tmTaskReadGeneration += 1;
         __tmTaskReadInFlight.clear();
@@ -18439,6 +18446,7 @@
         const docIds = new Set();
         const blockIds = new Set();
         let structural = false;
+        let taskUpdate = false;
         let truncated = false;
         let operationCount = 0;
         let wholeScopeDirty = false;
@@ -18477,6 +18485,9 @@
                     const action = String(operation?.action || '').trim().toLowerCase();
                     if (action && actions.size < 24) actions.add(action);
                     if (/(?:insert|delete|move|append|prepend|merge|split|turn)/.test(action)) structural = true;
+                    // Converting a paragraph to a checklist can be a single update.
+                    if (action === 'update' && operations === tx.doOperations && typeof operation.data === 'string'
+                        && /data-subtype=["']t["']|data-task=|^\s*[-*+] \[.\]/m.test(operation.data)) taskUpdate = true;
                     addDocIds([operation?.rootID, operation?.rootId, operation?.root_id]);
                     addBlockIds([
                         operation?.id,
@@ -18508,6 +18519,7 @@
             insertedBlockIds,
             deletedBlockIds,
             structural,
+            taskUpdate,
             truncated,
             wholeScopeDirty,
             committed: cmd === 'transactions',
@@ -18681,6 +18693,168 @@
     function __tmShouldIgnoreWsMainTaskRefreshMessage(msg) {
         const cmd = String(msg?.detail?.cmd || msg?.cmd || '').trim().toLowerCase();
         return cmd !== 'transactions';
+    }
+
+    function __tmExtractWsDocumentMetaChanges(msg) {
+        const detail = __tmGetWsMainTaskTxDetail(msg);
+        const cmd = String(detail?.cmd || msg?.cmd || '').trim().toLowerCase();
+        const changes = new Map();
+        const merge = (id0, patch = {}) => {
+            const id = String(id0 || '').trim();
+            if (!__tmIsLikelyBlockId(id)) return;
+            const next = changes.get(id) || { id };
+            Object.entries(patch).forEach(([key, value]) => {
+                if (Object.prototype.hasOwnProperty.call(patch, key)) next[key] = value;
+            });
+            changes.set(id, next);
+        };
+        if (cmd === 'rename') {
+            const data = detail?.data || {};
+            const name = String(data?.title ?? data?.name ?? '').trim();
+            if (name || Object.prototype.hasOwnProperty.call(data, 'title')) {
+                merge(data?.id, { name });
+            }
+            return changes;
+        }
+        if (cmd !== 'transactions') return changes;
+        const transactions = Array.isArray(detail?.data) ? detail.data : [];
+        transactions.forEach((transaction) => {
+            (Array.isArray(transaction?.doOperations) ? transaction.doOperations : []).forEach((operation) => {
+                const action = String(operation?.action || '').trim().toLowerCase();
+                if (action !== 'updateattrs') return;
+                const rootId = String(operation?.rootID || operation?.rootId || operation?.root_id || '').trim();
+                const id = String(operation?.id || '').trim();
+                if (!rootId || !id || rootId !== id) return;
+                let data = operation?.data;
+                if (typeof data === 'string') {
+                    try { data = JSON.parse(data); } catch (e) { data = null; }
+                }
+                if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+                const oldAttrs = data.old && typeof data.old === 'object' ? data.old : {};
+                const newAttrs = data.new && typeof data.new === 'object' ? data.new : {};
+                const patch = {};
+                const hasOldIcon = Object.prototype.hasOwnProperty.call(oldAttrs, 'icon');
+                const hasNewIcon = Object.prototype.hasOwnProperty.call(newAttrs, 'icon');
+                if (hasOldIcon || hasNewIcon) {
+                    const oldIcon = String(oldAttrs.icon ?? '').trim();
+                    const newIcon = String(newAttrs.icon ?? '').trim();
+                    if (oldIcon !== newIcon) patch.icon = newIcon;
+                }
+                const hasOldAlias = Object.prototype.hasOwnProperty.call(oldAttrs, 'alias');
+                const hasNewAlias = Object.prototype.hasOwnProperty.call(newAttrs, 'alias');
+                if (hasOldAlias || hasNewAlias) {
+                    const oldAlias = String(oldAttrs.alias ?? '').trim();
+                    const newAlias = String(newAttrs.alias ?? '').trim();
+                    if (oldAlias !== newAlias) patch.alias = newAlias;
+                }
+                if (Object.keys(patch).length) merge(id, patch);
+            });
+        });
+        return changes;
+    }
+
+    function __tmIsWsDocumentMetaOnlyMessage(msg) {
+        const detail = __tmGetWsMainTaskTxDetail(msg);
+        const cmd = String(detail?.cmd || msg?.cmd || '').trim().toLowerCase();
+        if (cmd === 'rename') return true;
+        if (cmd !== 'transactions' || !Array.isArray(detail?.data) || !detail.data.length) return false;
+        let sawOperation = false;
+        for (const transaction of detail.data) {
+            const operations = Array.isArray(transaction?.doOperations) ? transaction.doOperations : [];
+            if (!operations.length) return false;
+            for (const operation of operations) {
+                sawOperation = true;
+                if (String(operation?.action || '').trim().toLowerCase() !== 'updateattrs') return false;
+                const id = String(operation?.id || '').trim();
+                const rootId = String(operation?.rootID || operation?.rootId || operation?.root_id || '').trim();
+                if (!id || id !== rootId) return false;
+                let data = operation?.data;
+                if (typeof data === 'string') {
+                    try { data = JSON.parse(data); } catch (e) { return false; }
+                }
+                const oldAttrs = data?.old && typeof data.old === 'object' ? data.old : {};
+                const newAttrs = data?.new && typeof data.new === 'object' ? data.new : {};
+                const keys = new Set([...Object.keys(oldAttrs), ...Object.keys(newAttrs)]);
+                if (!keys.size || [...keys].some((key) => key !== 'alias' && key !== 'icon')) return false;
+            }
+        }
+        return sawOperation;
+    }
+
+    function __tmApplyWsDocumentMetaChanges(changes) {
+        if (!(changes instanceof Map) || !changes.size) return { docIds: [], taskIds: [] };
+        const changedDocIds = new Set();
+        const metaByDocId = new Map();
+        const taskPatchesByDocId = new Map();
+        const lists = [state.allDocuments, state.taskTree];
+        changes.forEach((meta, docId) => {
+            const id = String(docId || '').trim();
+            if (!id) return;
+            const doc = __tmFindDocMetaById(id) || {};
+            const nextMeta = { id };
+            ['name', 'alias', 'icon'].forEach((key) => {
+                if (Object.prototype.hasOwnProperty.call(meta, key)) nextMeta[key] = String(meta[key] || '').trim();
+                else if (Object.prototype.hasOwnProperty.call(doc, key)) nextMeta[key] = String(doc[key] || '').trim();
+            });
+            metaByDocId.set(id, nextMeta);
+            lists.forEach((list) => {
+                if (!Array.isArray(list)) return;
+                list.forEach((entry) => {
+                    if (String(entry?.id || '').trim() !== id) return;
+                    ['name', 'alias', 'icon'].forEach((key) => {
+                        if (!Object.prototype.hasOwnProperty.call(meta, key)) return;
+                        const value = String(meta[key] || '').trim();
+                        entry[key] = value;
+                    });
+                });
+            });
+            changedDocIds.add(id);
+            if (Object.prototype.hasOwnProperty.call(meta, 'name') || Object.prototype.hasOwnProperty.call(meta, 'alias')) {
+                const rawName = nextMeta.name || String(doc.name || '').trim() || __tmT("kernel.untitledDocument");
+                const displayName = typeof __tmGetDocDisplayName === 'function'
+                    ? (__tmGetDocDisplayName(nextMeta, rawName) || rawName)
+                    : rawName;
+                taskPatchesByDocId.set(id, {
+                    doc_name: rawName,
+                    raw_doc_name: rawName,
+                    rawDocName: rawName,
+                    docName: displayName,
+                });
+            }
+            try { __tmInvalidateTasksQueryCacheByDocId(id); } catch (e) {}
+            try { __tmClearGroupSessionTaskCache(id); } catch (e) {}
+            try { __tmClearDocSessionTaskCache(id); } catch (e) {}
+        });
+        if (!changedDocIds.size) return { docIds: [], taskIds: [] };
+        state.__tmDocumentMetaRevision = (Number(state.__tmDocumentMetaRevision) || 0) + 1;
+        const touchedTasks = new Set();
+        try {
+            __tmRefreshTaskDocDisplayNames({ docIds: Array.from(changedDocIds), metaByDocId }).forEach((task) => touchedTasks.add(task));
+        } catch (e) {}
+        try { globalThis.__tmTaskStore?.syncDocumentMeta?.(taskPatchesByDocId); } catch (e) {}
+        try { if (typeof __tmRefreshDocTabsInPlace === 'function') __tmRefreshDocTabsInPlace(state.modal); } catch (e) {}
+        try { window.__tmCalendarAllTasksCache = null; } catch (e) {}
+        try { window.__tmCalendarSidebarDocItemsCache = null; } catch (e) {}
+        try { window.__tmCalendarDocsToGroupCache = null; } catch (e) {}
+        const affectedTaskIds = new Set();
+        try {
+            touchedTasks.forEach((task) => {
+                const taskId = String(task?.id || task?.blockId || '').trim();
+                const docId = String(task?.root_id || task?.docId || '').trim();
+                if (taskId && docId) {
+                    affectedTaskIds.add(taskId);
+                    globalThis.__tmApplyVisibleTaskDetailLocationOverride?.(taskId, { docId, docName: task.docName });
+                }
+            });
+        } catch (e) {}
+        try { state.listDomRenderSignature = ''; } catch (e) {}
+        try {
+            if (typeof __tmScheduleViewRefresh === 'function') {
+                __tmScheduleViewRefresh({ mode: 'current', withFilters: true, reason: 'ws-main-document-meta', docIds: Array.from(changedDocIds), taskIds: Array.from(affectedTaskIds) });
+            }
+        } catch (e) {}
+        try { if (state.homepageOpen) __tmScheduleHomepageRefresh?.('ws-main-document-meta'); } catch (e) {}
+        return { docIds: Array.from(changedDocIds), taskIds: Array.from(affectedTaskIds) };
     }
 
     async function __tmResolveDocIdsFromBlockIds(blockIds) {
@@ -20759,6 +20933,7 @@
                 delayMs: 300,
             }, opts.indexReads);
         } catch (e) {}
+        const previousTabs = state.filteredDocIdsForTabs;
         if (commitView && opts.withFilters !== false) __tmRecomputeTaskProjection({ reason: String(opts.reason || 'incremental-doc-refresh').trim() || 'incremental-doc-refresh' });
         restoreRenderWindow();
         try {
@@ -20811,8 +20986,12 @@
                     // from the previous document snapshot, and resolved parents.
                     viewTaskIds = __tmResolveKanbanRefreshTaskIds(viewTaskIds, opts.resolvedTaskIds, previousTaskIdsByDoc);
                 }
+                // An in-place body refresh leaves the document tab bar untouched.
+                const tabsChanged = previousTabs !== state.filteredDocIdsForTabs && docIds.some(id =>
+                    !!previousTabs?.includes(id) !== !!state.filteredDocIdsForTabs?.includes(id));
                 __tmScheduleViewRefresh({
-                    mode: 'current',
+                    mode: tabsChanged ? 'full' : 'current',
+                    allowMountedInactive: tabsChanged,
                     withFilters: false,
                     reason: String(opts.reason || 'incremental-doc-refresh').trim() || 'incremental-doc-refresh',
                     deferIfDetailBusy: opts.deferIfDetailBusy !== false,
@@ -21679,6 +21858,123 @@
         return true;
     }
 
+    function __tmQueueNewTaskDocuments(docIds, loaded) {
+        if (!state.modal?.isConnected || state.viewMode === 'comboBoard') return;
+        const entries = __tmGetCurrentGroupSourceEntries();
+        const { direct, excluded } = __tmGetDocTabKeepIds(SettingsStore.data.currentGroupId, entries);
+        const nested = entries.some(entry => entry.kind === 'notebook' || entry.recursive);
+        const ids = [...docIds].filter(id => {
+            if (loaded.has(id) || excluded.has(id)) return false;
+            if (id === SettingsStore.data.newTaskDocId || direct.has(id)) return true;
+            if (!nested) return false;
+            const known = __tmFindKnownDocById(state.allDocuments, id);
+            return !known || __tmDocMatchesSourceEntries(known, entries);
+        });
+        if (!ids.length) return;
+        __tmScheduleBatchedTaskIncrementalRefreshFromTx(null, {
+            targets: { docIds: new Set(ids) }, structural: true, committed: true,
+        });
+    }
+
+    function __tmScheduleDeletedTaskDocumentRefresh(docIds) {
+        const removed = new Set(Array.from(docIds || [])
+            .map(id => String(id || '').trim())
+            .filter(__tmIsLikelyBlockId));
+        if (!removed.size) return false;
+        const loaded = __tmGetLoadedTaskScopeDocIds();
+        const affectsLoadedScope = [...removed].some(id => loaded.has(id));
+        removed.forEach(id => __tmDeletedTaskDocIds.add(id));
+        if (Array.isArray(state.allDocuments)) {
+            state.allDocuments = state.allDocuments.filter(doc => !removed.has(String(doc?.id || '').trim()));
+        }
+        try { __tmInvalidateTaskSources(removed); } catch (e) {}
+        try { __tmInvalidateTasksQueryCacheByDocId(); } catch (e) {}
+        try { __tmInvalidateDocScopeCache(); } catch (e) {}
+        if (!affectsLoadedScope || !state.modal?.isConnected || __tmRuntimeCleanupRequested) return false;
+        removed.forEach(id => __tmPendingDeletedTaskDocIds.add(id));
+        try { if (__tmDeletedTaskDocRefreshTimer) clearTimeout(__tmDeletedTaskDocRefreshTimer); } catch (e) {}
+        __tmDeletedTaskDocRefreshTimer = setTimeout(() => {
+            __tmDeletedTaskDocRefreshTimer = null;
+            __tmFlushDeletedTaskDocumentRefresh().catch(() => {});
+        }, 80);
+        return true;
+    }
+
+    async function __tmFlushDeletedTaskDocumentRefresh() {
+        if (__tmDeletedTaskDocRefreshInFlight || !__tmPendingDeletedTaskDocIds.size) return false;
+        if (!state.modal?.isConnected || __tmRuntimeCleanupRequested) {
+            __tmPendingDeletedTaskDocIds.clear();
+            return false;
+        }
+        // The removed-ID filter makes an old index snapshot safe. One refresh
+        // is enough, so failures wait for the next host event instead of polling.
+        __tmPendingDeletedTaskDocIds.clear();
+        const current = __tmCaptureRefreshLoadGuard();
+        const isCurrent = () => !__tmRuntimeCleanupRequested && state.modal?.isConnected && current();
+        __tmDeletedTaskDocRefreshInFlight = true;
+        try {
+            await __tmFlushSqlTransactionsSafe('removed-task-documents');
+            if (!isCurrent()) return false;
+            const result = await loadSelectedDocuments({
+                forceRefreshScope: true,
+                skipPersistedScope: true,
+                skipResolvedDocIdsCache: true,
+                forceFreshTasks: true,
+                skipOpenSettings: true,
+                showInlineLoading: false,
+                source: 'ws-main-removed-task-documents',
+            });
+            if (result !== false) __tmPendingDeletedTaskDocIds.clear();
+            return result !== false;
+        } finally {
+            __tmDeletedTaskDocRefreshInFlight = false;
+            if (__tmPendingDeletedTaskDocIds.size && state.modal?.isConnected && !__tmRuntimeCleanupRequested) {
+                try { if (__tmDeletedTaskDocRefreshTimer) clearTimeout(__tmDeletedTaskDocRefreshTimer); } catch (e) {}
+                __tmDeletedTaskDocRefreshTimer = setTimeout(() => {
+                    __tmDeletedTaskDocRefreshTimer = null;
+                    __tmFlushDeletedTaskDocumentRefresh().catch(() => {});
+                }, 80);
+            }
+        }
+    }
+
+    // Only a newly eligible document needs a fresh group scope. The loader
+    // still owns exclusions, date windows, scan limits and empty tab settings.
+    async function __tmRefreshNewTaskDocuments(ids) {
+        const current = __tmCaptureRefreshLoadGuard();
+        const isCurrent = () => !__tmRuntimeCleanupRequested && state.modal?.isConnected && current();
+        const groupId = SettingsStore.data.currentGroupId || 'all';
+        const entries = __tmGetCurrentGroupSourceEntries(groupId);
+        const { persistent, excluded } = __tmGetDocTabKeepIds(groupId, entries);
+        if (!await __tmFlushSqlTransactionsSafe('new-task-documents')) return null;
+        if (!isCurrent()) return false;
+        const countResult = await API.getTaskCountsByDocuments(ids);
+        const map = countResult?.map instanceof Map ? countResult.map : countResult;
+        if (!(map instanceof Map)) return null;
+        const candidates = ids.filter(id => !excluded.has(id)
+            && (map.get(id) > 0 || persistent.has(id) || id === SettingsStore.data.newTaskDocId));
+        if (!isCurrent()) return false;
+        if (!candidates.length) return ids.every(id => map.has(id)) ? false : null;
+        await __tmEnsureDocTabMetadata(candidates, { requirePath: true });
+        if (!isCurrent()) return false;
+        const matches = candidates.filter(id => id === SettingsStore.data.newTaskDocId
+            || __tmDocMatchesSourceEntries(__tmFindKnownDocById(state.allDocuments, id), entries));
+        if (!matches.length) {
+            // A title-only fallback cannot establish notebook or ancestry.
+            return candidates.every(id => __tmFindKnownDocById(state.allDocuments, id)?.storagePath) ? false : null;
+        }
+        const scope = await resolveDocIdsFromGroups({ groupId, forceRefreshScope: true });
+        if (!isCurrent() || !matches.some(id => scope.includes(id))) return false;
+        const loaded = await loadSelectedDocuments({
+            skipRender: true, skipPersistedScope: true, forceFreshTasks: true,
+            preserveExistingSiblingOrder: true, isCurrent, source: 'ws-main-new-task-documents',
+        });
+        if (!isCurrent()) return false;
+        if (loaded === false) return null;
+        __tmScheduleViewRefresh({ mode: 'full', withFilters: false, allowMountedInactive: true, reason: 'new-task-documents' });
+        return true;
+    }
+
     function __tmScheduleBatchedTaskIncrementalRefreshFromTx(payload, options = {}) {
         const opts = (options && typeof options === 'object') ? options : {};
         const targets = opts.targets && typeof opts.targets === 'object'
@@ -21858,6 +22154,24 @@
             if (localWritePending) {
                 refreshDeferredReason = 'local-write-pending';
                 return false;
+            }
+            if (pendingTargets.meta.structural && pendingDocIds.length && state.modal?.isConnected && state.viewMode !== 'comboBoard') {
+                const loaded = __tmGetLoadedTaskScopeDocIds();
+                const missing = pendingDocIds.filter(id => !loaded.has(id));
+                if (missing.length) {
+                    const refreshed = await __tmRefreshNewTaskDocuments(missing);
+                    if (refreshed === null) {
+                        refreshAttempted = true;
+                        __tmTxTaskRefreshAttemptCount++;
+                        if (pendingTargets.generation === __tmTxTaskRefreshGeneration) __tmTxTaskRefreshMeta.indexWaitDocIds = missing;
+                        return false;
+                    }
+                    if (refreshed) {
+                        if (__tmClearPendingTxRefreshTargets(pendingTargets)) __tmClearExternalTaskTxDirty();
+                        __tmScheduleCalendarRefetchFromTx();
+                        return true;
+                    }
+                }
             }
             const classified = await __tmClassifyPendingTaskTxRefresh(pendingTargets);
             if (!classified?.relevant) {
@@ -22187,6 +22501,29 @@
                     __tmWakePendingTaskRefreshAfterIndexCommit(msg);
                     return;
                 }
+                if (cmd === 'create') {
+                    const path = __tmGetWsMainTaskTxDetail(msg).data?.path;
+                    const id = String(path || '').split('/').pop().replace(/\.sy$/, '');
+                    if (__tmIsLikelyBlockId(id)) {
+                        __tmDeletedTaskDocIds.delete(id);
+                        __tmQueueNewTaskDocuments([id], __tmGetLoadedTaskScopeDocIds());
+                    }
+                    return;
+                }
+                if (cmd === 'removedoc') {
+                    const detail = __tmGetWsMainTaskTxDetail(msg);
+                    __tmScheduleDeletedTaskDocumentRefresh(Array.isArray(detail?.data?.ids) ? detail.data.ids : []);
+                    return;
+                }
+                const documentMetaOnly = typeof __tmIsWsDocumentMetaOnlyMessage === 'function'
+                    && __tmIsWsDocumentMetaOnlyMessage(msg);
+                const documentMetaChanges = typeof __tmExtractWsDocumentMetaChanges === 'function'
+                    ? __tmExtractWsDocumentMetaChanges(msg)
+                    : new Map();
+                if (documentMetaChanges.size) {
+                    __tmApplyWsDocumentMetaChanges(documentMetaChanges);
+                    if (cmd === 'rename' || documentMetaOnly) return;
+                }
                 if (__tmShouldIgnoreWsMainTaskRefreshMessage(msg)) return;
                 const txTargets = __tmSummarizeWsMainTaskTx(msg);
                 const docIds = txTargets.docIds;
@@ -22204,7 +22541,10 @@
                     });
                     const loadedDocIds = __tmGetLoadedTaskScopeDocIds();
                     const loadedTargets = Array.from(docIds).filter((docId) => loadedDocIds.has(String(docId || '').trim()));
-                    if (loadedTargets.length < docIds.size) __tmInvalidateUnloadedTaskSources(docIds, loadedDocIds);
+                    if (loadedTargets.length < docIds.size) {
+                        __tmInvalidateUnloadedTaskSources(docIds, loadedDocIds);
+                        if (txTargets.structural || txTargets.taskUpdate) __tmQueueNewTaskDocuments(docIds, loadedDocIds);
+                    }
                     if (!loadedTargets.length) {
                         return;
                     }

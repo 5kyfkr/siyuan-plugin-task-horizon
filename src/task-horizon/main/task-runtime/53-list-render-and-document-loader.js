@@ -6375,10 +6375,19 @@ if (ev) {
         if (force && __tmAllDocumentsFetchPromise) {
             try { await __tmAllDocumentsFetchPromise; } catch (e) {}
         } else if (!force && __tmAllDocumentsFetchPromise) return await __tmAllDocumentsFetchPromise;
+        const requestRevision = Number(state.__tmDocumentMetaRevision) || 0;
         __tmAllDocumentsFetchPromise = Promise.resolve()
             .then(() => API.getAllDocuments())
             .then((docs) => {
-                if (Array.isArray(docs)) state.allDocuments = docs;
+                if (Array.isArray(docs)) {
+                    const currentById = new Map((Array.isArray(state.allDocuments) ? state.allDocuments : [])
+                        .map((doc) => [String(doc?.id || '').trim(), doc]).filter(([id]) => id));
+                    state.allDocuments = docs.map((doc) => {
+                        if (requestRevision === (Number(state.__tmDocumentMetaRevision) || 0)) return doc;
+                        const current = currentById.get(String(doc?.id || '').trim());
+                        return current ? { ...doc, name: current.name, alias: current.alias, icon: current.icon } : doc;
+                    });
+                }
                 __tmAllDocumentsFetchedAt = Date.now();
                 return Array.isArray(state.allDocuments) ? state.allDocuments : [];
             })

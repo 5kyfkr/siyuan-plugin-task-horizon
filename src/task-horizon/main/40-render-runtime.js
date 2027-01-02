@@ -226,6 +226,16 @@
             ${docTabsArchiveButtonPosition === 'after-docs' ? docTabsArchiveButtonHtml : ''}`;
     }
 
+    function __tmRefreshDocTabsInPlace(modalEl = state.modal) {
+        const modal = modalEl instanceof Element ? modalEl : state.modal;
+        const tabs = modal?.querySelector?.('.tm-doc-tabs-scroll');
+        if (!(tabs instanceof HTMLElement)) return false;
+        tabs.innerHTML = __tmRenderDocTabItems(state.viewMode);
+        try { __tmApplyDocTabsVisibilityClasses(modal); } catch (e) {}
+        try { __tmEnsureActiveDocTabVisible(modal); } catch (e) {}
+        return true;
+    }
+
     function __tmRenderNow(renderCleanup = {}) {
         const renderMode = state.attachmentLibraryOpen
             ? 'attachments'

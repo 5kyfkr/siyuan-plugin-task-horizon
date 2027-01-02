@@ -33,6 +33,7 @@ function fixture(entries = [{ id: 'notebook-a', kind: 'notebook' }]) {
         __tmResolvedDocIdsCache: null, __tmResolvedDocIdsPromise: null,
         __tmNormalizeCalendarSearchOptimization: () => ({ enabled: false, days: 90 }),
         __tmNormalizeDocGroupExcludedDocIds: value => Array.isArray(value) ? value : [],
+        __tmDeletedTaskDocIds: new Set(),
         __tmRememberTimedCache: (map, key, value) => map.set(key, value),
         __tmRememberSmallCache: (map, key, value) => map.set(key, value),
         __tmRememberDocScope: (key, ids) => persisted.push({ key, ids: Array.from(ids) }),
@@ -45,7 +46,7 @@ function fixture(entries = [{ id: 'notebook-a', kind: 'notebook' }]) {
     context.API.call = async (url, body) => { calls.push({ url, body }); return respond(url, body); };
     vm.runInContext([
         extract(dialog, '    async function __tmExpandSourceEntryDocIds('),
-        ...['__tmNormalizeDocGroupLoaderIds', '__tmRememberDocGroupResolvedScope',
+        ...['__tmNormalizeDocGroupLoaderIds', '__tmFilterDeletedTaskDocIds', '__tmRememberDocGroupResolvedScope',
             '__tmGetDocGroupResolvedMemoryCache', '__tmFilterDocGroupExcludedIds']
             .map(name => extract(loader, `    function ${name}(`)),
         extract(loader, '    async function __tmResolveOtherBlockSourceDocIdsForDocGroup('),

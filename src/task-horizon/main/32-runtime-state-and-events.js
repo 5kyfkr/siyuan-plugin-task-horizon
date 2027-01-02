@@ -128,10 +128,15 @@
     const sourceChanges = new Map();
     let sourceRevision = 0;
     const invalidateSource = (docIds = null) => {
-        if (docIds !== null && !docIds.length) return;
-        sourceRevision = bumpTaskStoreRevision(docIds || []);
+        const normalizedDocIds = docIds === null
+            ? null
+            : Array.from(new Set((docIds instanceof Set ? Array.from(docIds) : (Array.isArray(docIds) ? docIds : [docIds]))
+                .map(normalizeId)
+                .filter(Boolean)));
+        if (normalizedDocIds !== null && !normalizedDocIds.length) return;
+        sourceRevision = bumpTaskStoreRevision(normalizedDocIds || []);
         if (docIds === null) sourceChanges.clear();
-        for (const id of docIds || ['*']) sourceChanges.set(id, sourceRevision);
+        for (const id of normalizedDocIds || ['*']) sourceChanges.set(id, sourceRevision);
     };
     const sourceVersion = (docIds = null) => {
         if (!sourceRevision) return undefined;
@@ -1612,6 +1617,29 @@
         return touched;
     };
 
+    const syncConfirmedDocumentMetaLocal = (patchesByDocId) => {
+        if (!(patchesByDocId instanceof Map) || !patchesByDocId.size) return [];
+        const touchedTasks = new Set();
+        const touchedDocIds = new Set();
+        confirmedTaskBase.forEach((task) => {
+            if (!task || typeof task !== 'object' || touchedTasks.has(task)) return;
+            const docId = normalizeId(task.root_id || task.docId || task.rootId
+                || (task.isOtherBlock && String(task.otherBlockType || '') === 'd' ? task.id : ''));
+            const patch = patchesByDocId.get(docId);
+            if (!docId || !patch || !Object.keys(patch).length) return;
+            if (applyTaskStorePatch(task, patch)) {
+                touchedTasks.add(task);
+                touchedDocIds.add(docId);
+            }
+        });
+        if (touchedTasks.size) {
+            taskMirrorRevision += 1;
+            try { state.listDomRenderSignature = ''; } catch (e) {}
+            bumpTaskStoreRevision(Array.from(touchedDocIds));
+        }
+        return Array.from(touchedTasks);
+    };
+
     const upsertTaskLocal = (task, options = {}) => {
         const nextTask = (task && typeof task === 'object') ? task : null;
         const tid = normalizeId(nextTask?.id);
@@ -2721,6 +2749,7 @@
         listFlat: () => Object.values(ensureFlatTaskMap()).filter((task) => task && typeof task === 'object'),
         listPending: () => Object.values(ensurePendingInsertedTaskMap()).filter((task) => task && typeof task === 'object'),
         patchLocal: patchTaskLocal,
+        syncDocumentMeta: syncConfirmedDocumentMetaLocal,
         patchPending: patchPendingInsertedTaskLocal,
         mutateLocal: mutateLocalTask,
         upsertLocal: upsertTaskLocal,

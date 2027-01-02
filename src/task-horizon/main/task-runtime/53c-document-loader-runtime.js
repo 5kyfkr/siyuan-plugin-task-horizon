@@ -67,6 +67,14 @@
         return out;
     }
 
+    function __tmFilterDeletedTaskDocIds(docIds = []) {
+        const normalized = __tmNormalizeDocGroupLoaderIds(docIds);
+        const deleted = typeof __tmDeletedTaskDocIds !== 'undefined' && __tmDeletedTaskDocIds instanceof Set
+            ? __tmDeletedTaskDocIds
+            : null;
+        return deleted?.size ? normalized.filter(id => !deleted.has(id)) : normalized;
+    }
+
     function __tmBuildDocGroupLoaderSourceEntries(groupId, groups, currentGroup) {
         const gid = String(groupId || 'all').trim() || 'all';
         const out = [];
@@ -152,7 +160,7 @@
     }
 
     function __tmRememberDocGroupResolvedScope(ctx, ids, cacheSource = 'fresh') {
-        const out = __tmNormalizeDocGroupLoaderIds(ids);
+        const out = __tmFilterDeletedTaskDocIds(ids);
         const entry = {
             key: ctx.memoryKey,
             ids: out.slice(),
@@ -184,7 +192,7 @@
                 if (ctx.skipPersistedScope) return null;
                 if (ctx.opts?.scopeProof) ctx.opts.scopeProof.stale = true;
             }
-            return entry.ids.slice();
+            return __tmFilterDeletedTaskDocIds(entry.ids);
         }
         return null;
     }
@@ -240,6 +248,21 @@
     }
 
     async function __tmResolveDocGroupFreshIds(ctx) {
+        const filterDeleted = (ids = []) => {
+            const normalized = [];
+            const seen = new Set();
+            (Array.isArray(ids) ? ids : []).forEach((id0) => {
+                const id = String(id0 || '').trim();
+                if (id && !seen.has(id)) {
+                    seen.add(id);
+                    normalized.push(id);
+                }
+            });
+            const deleted = typeof __tmDeletedTaskDocIds !== 'undefined' && __tmDeletedTaskDocIds instanceof Set
+                ? __tmDeletedTaskDocIds
+                : null;
+            return deleted?.size ? normalized.filter(id => !deleted.has(id)) : normalized;
+        };
         const collectedIds = [];
         const collectedSeen = new Set();
         const pushCollectedId = (id0) => {
@@ -292,7 +315,7 @@
             out.push(docId);
         });
         const filtered = __tmFilterDocGroupExcludedIds(out, ctx);
-        return filtered;
+        return filterDeleted(filtered);
     }
 
     function __tmScheduleDocGroupScopeVerification(ctx, options, cachedIds, reason = 'doc-scope-cache-corrected') {
@@ -353,7 +376,7 @@
             }
             if (__tmResolvedDocIdsPromise && __tmResolvedDocIdsPromise.key === ctx.memoryKey && __tmResolvedDocIdsPromise.promise) {
                 const pendingIds = await __tmResolvedDocIdsPromise.promise;
-                return Array.isArray(pendingIds) ? pendingIds.slice() : [];
+                return __tmFilterDeletedTaskDocIds(Array.isArray(pendingIds) ? pendingIds : []);
             }
         }
         if (!ctx.forceRefreshScope && !ctx.skipPersistedScope) {
